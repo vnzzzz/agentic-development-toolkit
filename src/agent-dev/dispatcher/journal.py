@@ -7,39 +7,30 @@ No agent execution, network access, or automatic recovery is implemented.
 """
 import hashlib
 import json
+import os
 import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 from uuid import UUID
 
-TERMINAL = ("REPORTED", "FAILED", "CANCELLED", "UNCERTAIN")
+TERMINAL = ("COMPLETED", "FAILED", "CANCELLED", "UNCERTAIN")
 
 
 class JournalError(RuntimeError):
     """Reservation denied; do not launch the worker."""
 
 
-@contextmanager
-def transaction(path):
-    # Explicit transaction works with the Python 3.11+ sqlite API.
-    conn = sqlite3.connect(path, timeout=5, isolation_level=None)
-    try:
-        conn.execute("BEGIN IMMEDIATE")
-        yield conn
-        conn.commit()
-    except BaseException:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-
 def initialize(path):
-    """Explicit setup; normal reserve/finish never silently recreate a lost DB."""
-    with transaction(path) as conn:
+    """Create a fresh journal exclusively. Never reset or reuse an existing path."""
+    # The directory must be trusted and owner-controlled. Keep a failed
+    # initialization on disk for investigation; never silently recreate it.
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    os.close(fd)
+    with existing_transaction(path) as conn:
         conn.execute("""
-            CREATE TABLE IF NOT EXISTS reservations (
+            CREATE TABLE reservations (
                 task_id TEXT PRIMARY KEY NOT NULL,
                 repo TEXT NOT NULL,
                 queue_repo TEXT NOT NULL,
@@ -47,7 +38,7 @@ def initialize(path):
                 task_sha256 TEXT NOT NULL,
                 approval_sha256 TEXT NOT NULL,
                 state TEXT NOT NULL CHECK (
-                    state IN ('RESERVED','REPORTED','FAILED','CANCELLED','UNCERTAIN')
+                    state IN ('RESERVED','COMPLETED','FAILED','CANCELLED','UNCERTAIN')
                 ),
                 reserved_at TEXT NOT NULL,
                 finished_at TEXT,
@@ -56,19 +47,17 @@ def initialize(path):
             )
         """)
         conn.execute("""
-            CREATE UNIQUE INDEX IF NOT EXISTS one_active_reservation
+            CREATE UNIQUE INDEX one_active_reservation
             ON reservations ((1)) WHERE state IN ('RESERVED','UNCERTAIN')
         """)
 
 
-def existing_path(path):
+def existing_path(path, *, readonly=False):
     # A missing DB is a recovery problem, not permission to replay old tasks.
-    from pathlib import Path
-
     resolved = Path(path).resolve(strict=True)
     if not resolved.is_file():
         raise JournalError("journal is not a file")
-    return resolved.as_uri() + "?mode=rw"
+    return resolved.as_uri() + ("?mode=ro" if readonly else "?mode=rw")
 
 
 @contextmanager
@@ -150,3 +139,22 @@ def finish(path, *, task_id, task_sha256, state, now, outcome=None):
         )
         if cursor.rowcount != 1:
             raise JournalError("reservation not found or already finished")
+
+
+def status(path, task_id):
+    """Read a durable reservation without creating or mutating the journal."""
+    if not isinstance(task_id, str) or str(UUID(task_id)) != task_id:
+        raise JournalError("invalid task ID")
+    conn = sqlite3.connect(existing_path(path, readonly=True), uri=True, timeout=5)
+    try:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT task_id, repo, queue_repo, comment_id, task_sha256, approval_sha256, "
+            "state, reserved_at, finished_at, outcome FROM reservations WHERE task_id=?",
+            (task_id,),
+        ).fetchone()
+        if row is None:
+            raise JournalError("task not found")
+        return dict(row)
+    finally:
+        conn.close()

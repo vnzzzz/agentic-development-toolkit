@@ -69,7 +69,9 @@ class SmokePilotTests(unittest.TestCase):
         approved = self.digest(comment)
         result = self.execute(comment, approved)
         self.assertEqual(result["outcome"], "SMOKE_OK")
-        self.assertEqual(self.state(), [("REPORTED", "SMOKE_OK")])
+        self.assertEqual(self.state(), [("COMPLETED", "SMOKE_OK")])
+        record = journal.status(self.db, self.task["task_id"])
+        self.assertEqual((record["state"], record["outcome"]), ("COMPLETED", "SMOKE_OK"))
         self.assertTrue(self.marker.exists())
         self.marker.unlink()
         with self.assertRaises(journal.JournalError):

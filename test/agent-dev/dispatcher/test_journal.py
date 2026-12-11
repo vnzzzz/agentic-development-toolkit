@@ -44,7 +44,7 @@ class JournalTests(unittest.TestCase):
             report["approval_sha256"] if digest is None else digest
         ), now=self.now if now is None else now)
 
-    def finish(self, state="REPORTED", digest=None):
+    def finish(self, state="COMPLETED", digest=None):
         JOURNAL.finish(self.path, task_id=self.report["task_id"],
                        task_sha256=self.report["task_sha256"] if digest is None else digest,
                        state=state, now=self.now)
@@ -68,7 +68,11 @@ class JournalTests(unittest.TestCase):
 
     def test_crash_blocks_retry_and_other_tasks(self):
         self.reserve()
-        JOURNAL.initialize(self.path)
+        before = self.path.read_bytes()
+        with self.assertRaises(FileExistsError):
+            JOURNAL.initialize(self.path)
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(JOURNAL.status(self.path, self.report["task_id"])["state"], "RESERVED")
         for report in (self.report, self.other):
             with self.assertRaises(JOURNAL.JournalError):
                 self.reserve(report)
@@ -96,7 +100,20 @@ class JournalTests(unittest.TestCase):
         self.path.unlink()
         with self.assertRaises(FileNotFoundError):
             self.reserve()
+        with self.assertRaises(FileNotFoundError):
+            JOURNAL.status(self.path, self.report["task_id"])
         self.assertFalse(self.path.exists())
+
+    def test_status_reads_terminal_result_without_writes(self):
+        self.reserve()
+        self.finish()
+        before = self.path.read_bytes()
+        record = JOURNAL.status(self.path, self.report["task_id"])
+        self.assertEqual(record["state"], "COMPLETED")
+        self.assertEqual(record["task_sha256"], self.report["task_sha256"])
+        with self.assertRaises(JOURNAL.JournalError):
+            JOURNAL.status(self.path, self.other["task_id"])
+        self.assertEqual(self.path.read_bytes(), before)
 
     def test_concurrent_reservations_only_one_wins(self):
         barrier = Barrier(2)

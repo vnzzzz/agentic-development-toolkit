@@ -16,7 +16,7 @@ from pathlib import Path
 
 from claude_smoke import classify_smoke, smoke_argv
 from inspect_task import MARKER, fetch_comment, inspect_record, unique_object
-from journal import JournalError, finish, initialize, reserve
+from journal import JournalError, finish, initialize, reserve, status
 from process_runner import run_process
 
 PROMPT = "Reply with exactly DISPATCH_SMOKE_OK and nothing else."
@@ -54,7 +54,7 @@ def execute_smoke(comment, *, expectations, approved_sha256, db, executable,
                              timeout_seconds=report["timeout_seconds"])
     outcome = classify_smoke(result)
     if outcome == "SMOKE_OK":
-        state = "REPORTED"  # durable local result, not a GitHub report
+        state = "COMPLETED"  # local execution, separate from report delivery
     elif outcome == "START_FAILED":
         state = "FAILED"
     else:
@@ -70,6 +70,9 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="action", required=True)
     init = sub.add_parser("init")
     init.add_argument("--journal", type=Path, required=True)
+    show = sub.add_parser("status")
+    show.add_argument("--journal", type=Path, required=True)
+    show.add_argument("--task-id", required=True)
     run = sub.add_parser("run")
     run.add_argument("--journal", type=Path, required=True)
     run.add_argument("--repo", required=True)
@@ -86,11 +89,11 @@ def main(argv=None):
     try:
         os.umask(0o077)
         if args.action == "init":
-            # Fresh initialization is deliberate; do not replace existing state.
-            if args.journal.exists():
-                raise ValueError("journal already exists")
             initialize(args.journal)
             print("SMOKE_JOURNAL_INITIALIZED")
+            return 0
+        if args.action == "status":
+            print(json.dumps(status(args.journal, args.task_id), sort_keys=True))
             return 0
         if min(args.queue_issue, args.comment_id, args.author_id) < 1:
             raise ValueError("invalid local expectations")

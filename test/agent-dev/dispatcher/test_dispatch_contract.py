@@ -67,7 +67,7 @@ class DispatchContractTests(unittest.TestCase):
                     "SELECT queue_repo, comment_id, approval_sha256, state FROM reservations"
                 ).fetchone(), ("example/queue", 12, approved, "RESERVED"))
             JOURNAL.finish(db, task_id=report["task_id"],
-                           task_sha256=report["task_sha256"], state="REPORTED", now=now)
+                           task_sha256=report["task_sha256"], state="COMPLETED", now=now)
             with self.assertRaises(JOURNAL.JournalError):
                 JOURNAL.reserve(db, inspect(task), approved_sha256=approved, now=now)
             # No worker prompt or result content belongs in the state database.

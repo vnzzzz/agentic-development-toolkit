@@ -1,0 +1,100 @@
+import importlib.util
+import sqlite3
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+from pathlib import Path
+from threading import Barrier
+
+PATH = Path(__file__).resolve().parents[3] / "src/agent-dev/dispatcher/journal.py"
+SPEC = importlib.util.spec_from_file_location("journal", PATH)
+JOURNAL = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(JOURNAL)
+
+
+class JournalTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "journal.sqlite"
+        JOURNAL.initialize(self.path)
+        self.now = datetime(2030, 1, 1, tzinfo=timezone.utc)
+        self.report = {
+            "task_id": "00000000-0000-4000-8000-000000000001",
+            "repo": "example/demo", "comment_id": 12, "task_sha256": "a" * 64,
+            "expires_at": "2030-01-02T00:00:00Z", "status": "INSPECTED_NOT_APPROVED",
+        }
+        self.other = dict(self.report, task_id="00000000-0000-4000-8000-000000000002",
+                          comment_id=13, task_sha256="b" * 64)
+
+    def reserve(self, report=None, digest=None, now=None):
+        report = self.report if report is None else report
+        JOURNAL.reserve(self.path, report, approved_sha256=(
+            report["task_sha256"] if digest is None else digest
+        ), now=self.now if now is None else now)
+
+    def finish(self, state="REPORTED", digest=None):
+        JOURNAL.finish(self.path, task_id=self.report["task_id"],
+                       task_sha256=self.report["task_sha256"] if digest is None else digest,
+                       state=state, now=self.now)
+
+    def test_approval_and_expiry(self):
+        with self.assertRaises(JOURNAL.JournalError):
+            self.reserve(digest="b" * 64)
+        with self.assertRaises(JOURNAL.JournalError):
+            self.reserve(now=datetime(2030, 1, 2, tzinfo=timezone.utc))
+        self.reserve()
+
+    def test_crash_blocks_retry_and_other_tasks(self):
+        self.reserve()
+        JOURNAL.initialize(self.path)
+        for report in (self.report, self.other):
+            with self.assertRaises(JOURNAL.JournalError):
+                self.reserve(report)
+
+    def test_finish_then_no_replay(self):
+        self.reserve()
+        with self.assertRaises(JOURNAL.JournalError):
+            self.finish(digest="b" * 64)
+        self.finish()
+        with self.assertRaises(JOURNAL.JournalError):
+            self.finish()
+        for report in (self.report, dict(self.other, comment_id=12),
+                       dict(self.other, task_id=self.report["task_id"])):
+            with self.assertRaises(JOURNAL.JournalError):
+                self.reserve(report)
+        self.reserve(self.other)
+
+    def test_uncertain_blocks_all(self):
+        self.reserve()
+        self.finish("UNCERTAIN")
+        with self.assertRaises(JOURNAL.JournalError):
+            self.reserve(self.other)
+
+    def test_missing_db_never_recreated_by_reserve(self):
+        self.path.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.reserve()
+        self.assertFalse(self.path.exists())
+
+    def test_concurrent_reservations_only_one_wins(self):
+        barrier = Barrier(2)
+
+        def race(report):
+            barrier.wait(timeout=5)
+            try:
+                self.reserve(report)
+                return True
+            except JOURNAL.JournalError:
+                return False
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(race, (self.report, self.other)))
+        self.assertEqual(sum(results), 1)
+        with sqlite3.connect(self.path) as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM reservations").fetchone()[0], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

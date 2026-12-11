@@ -80,7 +80,8 @@ def inspect_record(comment, *, repo, queue_issue, comment_id, author_id,
         raise ValueError("expired task")
     canonical = json.dumps(task, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
     digest = hashlib.sha256(canonical.encode("ascii")).hexdigest()
-    return {"task_id": task["task_id"], "issue": task["issue"], "agent": task["agent"],
+    return {"task_id": task["task_id"], "repo": repo, "queue_issue": queue_issue,
+            "author_id": author_id, "issue": task["issue"], "agent": task["agent"],
             "profile": task["profile"], "base_sha": base_sha, "expires_at": expires,
             "timeout_seconds": task["timeout_seconds"], "task_sha256": digest,
             "comment_id": comment_id, "status": "INSPECTED_NOT_APPROVED"}

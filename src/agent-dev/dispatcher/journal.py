@@ -51,6 +51,7 @@ def initialize(path):
                 ),
                 reserved_at TEXT NOT NULL,
                 finished_at TEXT,
+                outcome TEXT,
                 UNIQUE(queue_repo, comment_id)
             )
         """)
@@ -131,19 +132,21 @@ def reserve(path, report, *, approved_sha256, now):
         raise JournalError("duplicate task/comment or unresolved reservation") from exc
 
 
-def finish(path, *, task_id, task_sha256, state, now):
+def finish(path, *, task_id, task_sha256, state, now, outcome=None):
     """Record a trusted observed terminal result, never inferred from elapsed time.
 
     UNCERTAIN blocks all new reservations; recovery is intentionally not yet
     implemented. Do not mark a still-running process failed or cancelled.
     """
-    if state not in TERMINAL or now.tzinfo is None:
+    if (state not in TERMINAL or now.tzinfo is None
+            or (outcome is not None and (not isinstance(outcome, str)
+                or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", outcome)))):
         raise JournalError("invalid finish state or clock")
     with existing_transaction(path) as conn:
         cursor = conn.execute(
-            "UPDATE reservations SET state=?, finished_at=? "
+            "UPDATE reservations SET state=?, finished_at=?, outcome=? "
             "WHERE task_id=? AND task_sha256=? AND state='RESERVED'",
-            (state, now.astimezone(timezone.utc).isoformat(), task_id, task_sha256),
+            (state, now.astimezone(timezone.utc).isoformat(), outcome, task_id, task_sha256),
         )
         if cursor.rowcount != 1:
             raise JournalError("reservation not found or already finished")

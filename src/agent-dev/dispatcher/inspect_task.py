@@ -100,6 +100,20 @@ def inspect_record(comment, *, repo, queue_issue, comment_id, author_id,
             "approval_sha256": approval_digest, "status": "INSPECTED_NOT_APPROVED"}
 
 
+def fetch_comment(queue_repo, comment_id):
+    if not valid_repo(queue_repo) or type(comment_id) is not int or comment_id < 1:
+        raise ValueError("invalid comment locator")
+    result = subprocess.run(
+        ["gh", "api", "--hostname", "github.com", "--method", "GET",
+         f"repos/{queue_repo}/issues/comments/{comment_id}"],
+        check=True, capture_output=True, timeout=30,
+    )
+    comment = json.loads(result.stdout, object_pairs_hook=unique_object)
+    if not isinstance(comment, dict):
+        raise ValueError("invalid comment")
+    return comment
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
@@ -116,14 +130,7 @@ def main(argv=None):
             or min(args.queue_issue, args.comment_id, args.author_id) < 1):
         parser.error("invalid local expectations")
     try:
-        result = subprocess.run(
-            ["gh", "api", "--hostname", "github.com", "--method", "GET",
-             f"repos/{queue_repo}/issues/comments/{args.comment_id}"],
-            check=True, capture_output=True, timeout=30,
-        )
-        comment = json.loads(result.stdout, object_pairs_hook=unique_object)
-        if not isinstance(comment, dict):
-            raise ValueError("invalid comment")
+        comment = fetch_comment(queue_repo, args.comment_id)
         report = inspect_record(
             comment, repo=args.repo, queue_repo=queue_repo, queue_issue=args.queue_issue,
             comment_id=args.comment_id, author_id=args.author_id,

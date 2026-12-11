@@ -42,6 +42,15 @@ class InspectorTests(unittest.TestCase):
         self.assertNotEqual(result["task_sha256"],
                             self.inspect(dict(self.task, prompt="changed"))["task_sha256"])
 
+    def test_approval_bound_to_transport(self):
+        original = self.inspect()
+        self.args.update(queue_repo="trusted/queue", comment_id=20)
+        moved = self.inspect(comment=dict(self.comment, id=20,
+            issue_url="https://api.github.com/repos/trusted/queue/issues/2"))
+        self.assertEqual(original["task_sha256"], moved["task_sha256"])
+        self.assertNotEqual(original["approval_sha256"], moved["approval_sha256"])
+        self.assertEqual(moved["queue_repo"], "trusted/queue")
+
     def test_invalid_fields(self):
         for change in ({"version": True}, {"issue": True}, {"base_sha": "b" * 40},
                        {"repo": "other/demo"}, {"profile": "admin"}, {"agent": "shell"},

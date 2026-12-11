@@ -35,14 +35,21 @@ def unique_object(pairs):
     return result
 
 
+def canonical_digest(value):
+    canonical = json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("ascii")).hexdigest()
+
+
 def inspect_record(comment, *, repo, queue_issue, comment_id, author_id,
-                   base_sha, profiles, now):
+                   base_sha, profiles, now, queue_repo=None):
     """Validate a snapshot against locally supplied expectations; do not approve."""
-    if not valid_repo(repo) or not re.fullmatch(SHA_PATTERN, base_sha):
+    queue_repo = repo if queue_repo is None else queue_repo
+    if (not valid_repo(repo) or not valid_repo(queue_repo)
+            or not re.fullmatch(SHA_PATTERN, base_sha)):
         raise ValueError("invalid local repository or base SHA")
     if type(comment.get("id")) is not int or comment["id"] != comment_id:
         raise ValueError("unexpected comment ID")
-    if comment.get("issue_url") != f"https://api.github.com/repos/{repo}/issues/{queue_issue}":
+    if comment.get("issue_url") != f"https://api.github.com/repos/{queue_repo}/issues/{queue_issue}":
         raise ValueError("wrong queue")
     user = comment.get("user")
     if not isinstance(user, dict) or type(user.get("id")) is not int or user["id"] != author_id:
@@ -78,39 +85,47 @@ def inspect_record(comment, *, repo, queue_issue, comment_id, author_id,
     expiry = datetime.strptime(expires, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
     if expiry <= now:
         raise ValueError("expired task")
-    canonical = json.dumps(task, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
-    digest = hashlib.sha256(canonical.encode("ascii")).hexdigest()
-    return {"task_id": task["task_id"], "repo": repo, "queue_issue": queue_issue,
+    digest = canonical_digest(task)
+    # Bind the approval to the actual transport record, not just its contents.
+    # A copied task in another issue/repository/comment requires new approval.
+    context = {"version": 1, "queue_repo": queue_repo, "queue_issue": queue_issue,
+               "comment_id": comment_id, "author_id": author_id,
+               "created_at": created, "task_sha256": digest}
+    approval_digest = canonical_digest(context)
+    return {"task_id": task["task_id"], "repo": repo, "queue_repo": queue_repo, "queue_issue": queue_issue,
             "author_id": author_id, "issue": task["issue"], "agent": task["agent"],
             "profile": task["profile"], "base_sha": base_sha, "expires_at": expires,
             "timeout_seconds": task["timeout_seconds"], "task_sha256": digest,
-            "comment_id": comment_id, "status": "INSPECTED_NOT_APPROVED"}
+            "comment_id": comment_id, "created_at": created,
+            "approval_sha256": approval_digest, "status": "INSPECTED_NOT_APPROVED"}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", required=True)
+    parser.add_argument("--queue-repo", help="Separate trusted dispatch repository")
     parser.add_argument("--queue-issue", required=True, type=int)
     parser.add_argument("--comment-id", required=True, type=int)
     parser.add_argument("--author-id", required=True, type=int)
     parser.add_argument("--base-sha", required=True)
     parser.add_argument("--profile", required=True, action="append")
     args = parser.parse_args(argv)
-    if (not valid_repo(args.repo)
+    queue_repo = args.repo if args.queue_repo is None else args.queue_repo
+    if (not valid_repo(args.repo) or not valid_repo(queue_repo)
             or not re.fullmatch(SHA_PATTERN, args.base_sha)
             or min(args.queue_issue, args.comment_id, args.author_id) < 1):
         parser.error("invalid local expectations")
     try:
         result = subprocess.run(
             ["gh", "api", "--hostname", "github.com", "--method", "GET",
-             f"repos/{args.repo}/issues/comments/{args.comment_id}"],
+             f"repos/{queue_repo}/issues/comments/{args.comment_id}"],
             check=True, capture_output=True, timeout=30,
         )
         comment = json.loads(result.stdout, object_pairs_hook=unique_object)
         if not isinstance(comment, dict):
             raise ValueError("invalid comment")
         report = inspect_record(
-            comment, repo=args.repo, queue_issue=args.queue_issue,
+            comment, repo=args.repo, queue_repo=queue_repo, queue_issue=args.queue_issue,
             comment_id=args.comment_id, author_id=args.author_id,
             base_sha=args.base_sha, profiles=args.profile, now=datetime.now(timezone.utc),
         )

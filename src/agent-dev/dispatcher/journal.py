@@ -5,6 +5,8 @@ and protect it from the worker, validate a fresh task snapshot, and obtain
 approval independently. A crash leaves a reservation blocking further work.
 No agent execution, network access, or automatic recovery is implemented.
 """
+import hashlib
+import json
 import re
 import sqlite3
 from contextlib import contextmanager
@@ -40,14 +42,16 @@ def initialize(path):
             CREATE TABLE IF NOT EXISTS reservations (
                 task_id TEXT PRIMARY KEY NOT NULL,
                 repo TEXT NOT NULL,
+                queue_repo TEXT NOT NULL,
                 comment_id INTEGER NOT NULL,
                 task_sha256 TEXT NOT NULL,
+                approval_sha256 TEXT NOT NULL,
                 state TEXT NOT NULL CHECK (
                     state IN ('RESERVED','REPORTED','FAILED','CANCELLED','UNCERTAIN')
                 ),
                 reserved_at TEXT NOT NULL,
                 finished_at TEXT,
-                UNIQUE(repo, comment_id)
+                UNIQUE(queue_repo, comment_id)
             )
         """)
         conn.execute("""
@@ -81,16 +85,24 @@ def existing_transaction(path):
 
 
 def reserve(path, report, *, approved_sha256, now):
-    """Reserve once after external approval of the exact task digest.
+    """Reserve once after external approval of the exact transport-bound digest.
 
     The report must originate from the trusted inspector, not the agent.
     This function does not prove the approval came from a human.
     """
     digest = report["task_sha256"]
+    approval_digest = report["approval_sha256"]
+    context = {"version": 1, "task_sha256": digest, **{
+        key: report[key] for key in ("queue_repo", "queue_issue", "comment_id",
+                                     "author_id", "created_at")
+    }}
+    computed = hashlib.sha256(json.dumps(context, sort_keys=True, ensure_ascii=True,
+                                         separators=(",", ":")).encode("ascii")).hexdigest()
     if (report["status"] != "INSPECTED_NOT_APPROVED"
             or not isinstance(digest, str)
             or not re.fullmatch(r"[0-9a-f]{64}", digest)
-            or approved_sha256 != digest):
+            or approved_sha256 != approval_digest
+            or approval_digest != computed):
         raise JournalError("approval does not match inspected task")
     if now.tzinfo is None:
         raise JournalError("UTC-aware clock required")
@@ -107,8 +119,12 @@ def reserve(path, report, *, approved_sha256, now):
     try:
         with existing_transaction(path) as conn:
             conn.execute(
-                "INSERT INTO reservations VALUES (?, ?, ?, ?, 'RESERVED', ?, NULL)",
-                (task_id, report["repo"], report["comment_id"], digest,
+                "INSERT INTO reservations "
+                "(task_id, repo, queue_repo, comment_id, task_sha256, approval_sha256, "
+                "state, reserved_at, finished_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'RESERVED', ?, NULL)",
+                (task_id, report["repo"], report["queue_repo"], report["comment_id"],
+                 digest, approval_digest,
                  now.astimezone(timezone.utc).isoformat()),
             )
     except sqlite3.IntegrityError as exc:

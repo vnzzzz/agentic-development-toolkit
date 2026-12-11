@@ -19,6 +19,7 @@ validate:
 	bash -n $(SHELL_SCRIPTS)
 	shellcheck $(SHELL_SCRIPTS)
 	bash test/release-version-check.sh
+	python3 -m unittest discover -s test/agent-dev/dispatcher
 
 test: validate
 	devcontainer features test -f agent-dev --remote-user vscode -i $(BASE_IMAGE) .

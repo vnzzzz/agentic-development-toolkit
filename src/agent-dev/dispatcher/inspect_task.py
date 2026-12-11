@@ -21,6 +21,11 @@ REPO_PATTERN = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
 SHA_PATTERN = r"[0-9a-f]{40}"
 
 
+def valid_repo(repo):
+    return (isinstance(repo, str) and re.fullmatch(REPO_PATTERN, repo)
+            and all(part not in (".", "..") for part in repo.split("/")))
+
+
 def unique_object(pairs):
     result = {}
     for key, value in pairs:
@@ -33,7 +38,7 @@ def unique_object(pairs):
 def inspect_record(comment, *, repo, queue_issue, comment_id, author_id,
                    base_sha, profiles, now):
     """Validate a snapshot against locally supplied expectations; do not approve."""
-    if not re.fullmatch(REPO_PATTERN, repo) or not re.fullmatch(SHA_PATTERN, base_sha):
+    if not valid_repo(repo) or not re.fullmatch(SHA_PATTERN, base_sha):
         raise ValueError("invalid local repository or base SHA")
     if type(comment.get("id")) is not int or comment["id"] != comment_id:
         raise ValueError("unexpected comment ID")
@@ -90,7 +95,7 @@ def main(argv=None):
     parser.add_argument("--base-sha", required=True)
     parser.add_argument("--profile", required=True, action="append")
     args = parser.parse_args(argv)
-    if (not re.fullmatch(REPO_PATTERN, args.repo)
+    if (not valid_repo(args.repo)
             or not re.fullmatch(SHA_PATTERN, args.base_sha)
             or min(args.queue_issue, args.comment_id, args.author_id) < 1):
         parser.error("invalid local expectations")
@@ -108,7 +113,7 @@ def main(argv=None):
             comment_id=args.comment_id, author_id=args.author_id,
             base_sha=args.base_sha, profiles=args.profile, now=datetime.now(timezone.utc),
         )
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, RecursionError):
         # No raw server response, prompt, or exception detail in logs.
         print("dispatch inspection rejected or unavailable", file=sys.stderr)
         return 1

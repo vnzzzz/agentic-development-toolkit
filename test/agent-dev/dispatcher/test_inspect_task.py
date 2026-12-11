@@ -63,6 +63,10 @@ class InspectorTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             MODULE.inspect_record(record, **self.args)
 
+    def test_invalid_repo_path(self):
+        for repo in ('../demo', 'example/..', './demo', 'example/.'):
+            self.assertFalse(MODULE.valid_repo(repo))
+
     def test_cli_only_get(self):
         record = dict(self.comment, body=MODULE.MARKER + json.dumps(self.task))
         args = ["--repo", "example/demo", "--queue-issue", "2", "--comment-id", "12",

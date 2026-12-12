@@ -22,6 +22,8 @@ cleanup() {
   exit "$rc"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 printf 'synthetic controller-only marker\n' >"$scratch/controller-only"
 export DISPATCHER_PROBE_CONTROLLER_ONLY=synthetic-not-a-secret
 
@@ -84,7 +86,9 @@ probe='
   test ! -e /run/docker.sock
   if printenv DISPATCHER_PROBE_CONTROLLER_ONLY >/dev/null; then exit 1; fi
   set -- /sys/class/net/*
-  test "$#" = 1 && test "$1" = /sys/class/net/lo
+  test "$#" = 1
+  test "$1" = /sys/class/net/lo
+  grep -Eq "^[^ ]+ / [^ ]+ ro(,| )" /proc/mounts
   test -w /tmp
   touch /tmp/probe
   if touch /var/tmp/dispatcher-write-probe 2>/dev/null; then exit 1; fi
@@ -116,6 +120,7 @@ for _ in $(seq 1 30); do
 done
 [[ $seen == 1 ]]
 timeout 20s docker container kill --signal KILL "$cid" >/dev/null
+[[ $(timeout 20s docker container wait "$cid") == 137 ]]
 timeout 20s docker container inspect "$cid" |
   jq -e '.[0].State | .Running == false and .Pid == 0 and .ExitCode == 137' >/dev/null
 remove_probe

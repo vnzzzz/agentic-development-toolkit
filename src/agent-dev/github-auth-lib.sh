@@ -38,12 +38,16 @@ agent_github_profile_dir() {
 
 agent_github_config_path() {
   local profile=$1
-  printf '%s/config.json\n' "$(agent_github_profile_dir "$profile")"
+  local dir
+  dir=$(agent_github_profile_dir "$profile") || exit 1
+  printf '%s/config.json\n' "$dir"
 }
 
 agent_github_key_path() {
   local profile=$1
-  printf '%s/private-key.pem\n' "$(agent_github_profile_dir "$profile")"
+  local dir
+  dir=$(agent_github_profile_dir "$profile") || exit 1
+  printf '%s/private-key.pem\n' "$dir"
 }
 
 agent_github_assert_no_symlink_components() {

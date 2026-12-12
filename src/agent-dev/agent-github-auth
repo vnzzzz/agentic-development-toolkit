@@ -13,8 +13,9 @@ Usage:
 
 Examples:
   agent-github-auth configure claude 123456
-  cp /path/to/private-key.pem ~/.config/agent-dev/github-apps/claude/private-key.pem
-  chmod 600 ~/.config/agent-dev/github-apps/claude/private-key.pem
+  # Install the key with mode 0600 at the path printed by configure.
+  # Default: ~/.config/agent-dev/github-apps/claude/private-key.pem
+  # Opt-in: /var/lib/agentic-dev/github-apps/claude/private-key.pem
   agent-github-auth claude
   agent-github-auth codex -- codex
 EOF

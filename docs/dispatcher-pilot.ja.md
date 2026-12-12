@@ -31,8 +31,12 @@ Ownerは別の信頼されたterminalから `owner_control.py stop --control-dir
 
 信頼された開発operatorとAgentが明示的に許可されたタスクを実行する前提であり、敵対的な同一UIDのcodeを隔離するsandboxではありません。DispatcherのApp認証とJournalをworkspace外の制限されたmodeで保管し、子processにDispatcher認証変数を継承させません。これは偶発的な継承の防止であり、同一OS userからのアクセス禁止ではありません。強制隔離や別sessionの子孫processまで含む確実な停止を保証しません。停止・timeout・不明状態ではOwnerによる照合まで次のタスクを止めます。既存project guard、最小権限、明示的なtask/profile許可、CLI permissionを利用し、本番、merge、破壊的操作、credential/admin、封印評価の承認境界を迂回しません。信頼されない投稿者や任意remote commandを実行しません。
 
+## Read-only Goal pilot
+
+Claude Code 2.1.341でRead限定toolとstream-json出力によるREADMEの非対話実行が2026-12-12に成功しました。新規`goal_readonly.py`は検証済みflag、ローカル指定workspaceとexact Git origin/HEAD、必須のtask単位Owner permitと既存Journal、6 turn/120秒上限、既存Dispatcher Appによるtask取得を利用します。tracked/index差分とuntracked path名を実行前後で比較しますが、ignored file・既存untracked fileの内容までは検証しません。信頼されたworkspaceのhookは動作するため、敵対的codeのsandboxではありません。Journal・制御directoryはworkspace外に置き、機密fileや信頼されないtaskに使用しないでください。限定された最終結果は非公開制御directoryの`result.json`に保存し、CLIはstatusとdigestのみ出力します。`GOAL_CLI_OK`はCLI正常終了の観測であり、独立した受入やevaluatorによる達成の実証ではありません。任意のモデル出力を自動投稿する機能は未実装です。停止・drift・不明結果では後続予約を拒否し、照合のためJournalとpermitを保持します。
+
 ## 残るgate
 
-導入済みCLIの非対話Goalの契約を検証し、Ownerによる明示許可、限定的な結果報告、停止・異常処理を持つ最小の単一タスク実行cycleを検証します。自動queue取得には別途Ownerが有効化するpolicy（scope、優先順位、pause/stop、受入）が必要で、既定の自動起動は行いません。Pythonは手動検証の前提（Python 3.11以上の完全な標準ライブラリ）で、Feature組込みとreleaseは別作業です。
+既存Toolkit DevContainerで新adapterを検証し、限定的な結果投稿と最小の単一タスクqueue取得を実装します。自動queue取得には別途Ownerが有効化するpolicy（scope、優先順位、pause/stop、受入）が必要で、既定の自動起動は行いません。Pythonは手動検証の前提（Python 3.11以上の完全な標準ライブラリ）で、Feature組込みとreleaseは別作業です。
 
 [GitHub App認証](github-agent-identity.ja.md)、[セキュリティ](../SECURITY.ja.md)を参照してください。

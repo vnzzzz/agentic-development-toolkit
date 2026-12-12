@@ -1,6 +1,10 @@
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3] / "src/agent-dev/dispatcher"
+sys.path.insert(0, str(ROOT))
 
 from result_publisher import PublishError, publish
 
@@ -35,7 +39,7 @@ class PublisherTests(unittest.TestCase):
     def run_publish(self, post=None):
         return publish(self.row, self.report, journal=self.journal,
                        publisher_id=42, list_comments=lambda *_: self.comments,
-                       create_comment=post or self.post)
+                       create_comment=post or self.post, verify_identity=lambda _: None)
 
     def test_post_then_reconcile_without_duplicate(self):
         self.assertEqual(self.run_publish()["comment_id"], 456)
@@ -73,6 +77,16 @@ class PublisherTests(unittest.TestCase):
         with self.assertRaises(PublishError):
             self.run_publish()
         self.assertEqual(self.posts, 1)
+
+    def test_wrong_publisher_identity_never_posts(self):
+        def wrong(_):
+            raise PublishError("identity mismatch")
+        with self.assertRaises(PublishError):
+            publish(self.row, self.report, journal=self.journal, publisher_id=42,
+                    list_comments=lambda *_: self.comments, create_comment=self.post,
+                    verify_identity=wrong)
+        self.assertEqual(self.posts, 0)
+        self.assertEqual(list(self.journal.parent.iterdir()), [self.journal])
 
     def test_wrong_digest_or_nonterminal_never_posts(self):
         self.report["approval_sha256"] = "c"*64

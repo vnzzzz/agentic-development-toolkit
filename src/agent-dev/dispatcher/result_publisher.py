@@ -35,6 +35,16 @@ def gh_json(*args, body=None):
     return json.loads(result.stdout, object_pairs_hook=unique_object)
 
 
+def verify_publisher(publisher_id):
+    # The initial manual pilot supports an explicitly supplied user PAT only.
+    # GitHub App installation identity requires a separate trusted adapter.
+    if not os.environ.get("GH_TOKEN"):
+        raise PublishError("explicit publisher credential required")
+    actor = gh_json("--method", "GET", "user")
+    if not isinstance(actor, dict) or actor.get("id") != publisher_id:
+        raise PublishError("publisher credential identity mismatch")
+
+
 def read_comments(repo, issue):
     pages = gh_json("--method", "GET", "--paginate", "--slurp",
                     f"repos/{repo}/issues/{issue}/comments?per_page=100")
@@ -91,10 +101,11 @@ def matching_comment(comments, *, body, task_id, publisher_id, issue_url):
 
 
 def publish(row, report, *, journal, publisher_id, list_comments=read_comments,
-            create_comment=post_comment):
+            create_comment=post_comment, verify_identity=verify_publisher):
     if type(publisher_id) is not int or publisher_id < 1:
         raise PublishError("invalid publisher identity")
     body = encode_result(row, report)
+    verify_identity(publisher_id)
     repo, issue = report["queue_repo"], report["queue_issue"]
     issue_url = f"https://api.github.com/repos/{repo}/issues/{issue}"
     intent = Path(journal).resolve(strict=True).with_name(

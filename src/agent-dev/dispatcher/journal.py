@@ -21,6 +21,10 @@ TERMINAL = ("COMPLETED", "FAILED", "CANCELLED", "UNCERTAIN")
 class JournalError(RuntimeError):
     """Reservation denied; do not launch the worker."""
 
+    def __init__(self, message, *, code="JOURNAL_REJECTED"):
+        super().__init__(message)
+        self.code = code
+
 
 def initialize(path):
     """Create a fresh journal exclusively. Never reset or reuse an existing path."""
@@ -56,7 +60,7 @@ def existing_path(path, *, readonly=False):
     # A missing DB is a recovery problem, not permission to replay old tasks.
     resolved = Path(path).resolve(strict=True)
     if not resolved.is_file():
-        raise JournalError("journal is not a file")
+        raise JournalError("journal is not a file", code="JOURNAL_NOT_FILE")
     return resolved.as_uri() + ("?mode=ro" if readonly else "?mode=rw")
 
 
@@ -93,7 +97,7 @@ def reserve(path, report, *, approved_sha256, now):
             or not re.fullmatch(r"[0-9a-f]{64}", digest)
             or approved_sha256 != approval_digest
             or approval_digest != computed):
-        raise JournalError("approval does not match inspected task")
+        raise JournalError("approval does not match inspected task", code="APPROVAL_MISMATCH")
     if now.tzinfo is None:
         raise JournalError("UTC-aware clock required")
     expiry = datetime.strptime(report["expires_at"], "%Y-%m-%dT%H:%M:%SZ").replace(
@@ -118,7 +122,8 @@ def reserve(path, report, *, approved_sha256, now):
                  now.astimezone(timezone.utc).isoformat()),
             )
     except sqlite3.IntegrityError as exc:
-        raise JournalError("duplicate task/comment or unresolved reservation") from exc
+        raise JournalError("duplicate task/comment or unresolved reservation",
+                           code="RESERVATION_CONFLICT") from exc
 
 
 def finish(path, *, task_id, task_sha256, state, now, outcome=None):
@@ -154,7 +159,7 @@ def status(path, task_id):
             (task_id,),
         ).fetchone()
         if row is None:
-            raise JournalError("task not found")
+            raise JournalError("task not found", code="TASK_NOT_FOUND")
         return dict(row)
     finally:
         conn.close()

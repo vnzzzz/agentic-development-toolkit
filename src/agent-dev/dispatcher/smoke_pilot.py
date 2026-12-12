@@ -105,10 +105,23 @@ def main(argv=None):
             approved_sha256=args.approved_sha256, db=args.journal,
             executable=args.claude, env=smoke_environment(os.environ),
         )
-    except (OSError, subprocess.SubprocessError, ValueError, TypeError,
-            RecursionError, JournalError, sqlite3.Error):
-        print("smoke rejected or interrupted; inspect journal before any further run",
-              file=sys.stderr)
+    except JournalError as exc:
+        print(exc.code, file=sys.stderr)
+        return 1
+    except FileNotFoundError:
+        print("REQUIRED_FILE_NOT_FOUND", file=sys.stderr)
+        return 1
+    except FileExistsError:
+        print("JOURNAL_ALREADY_EXISTS", file=sys.stderr)
+        return 1
+    except subprocess.SubprocessError:
+        print("TRANSPORT_FAILED", file=sys.stderr)
+        return 1
+    except sqlite3.Error:
+        print("JOURNAL_SQLITE_ERROR", file=sys.stderr)
+        return 1
+    except (OSError, ValueError, TypeError, RecursionError):
+        print("SMOKE_REJECTED_OR_INTERRUPTED", file=sys.stderr)
         return 1
     print(json.dumps(result, sort_keys=True))
     return 0 if result["outcome"] == "SMOKE_OK" else 1

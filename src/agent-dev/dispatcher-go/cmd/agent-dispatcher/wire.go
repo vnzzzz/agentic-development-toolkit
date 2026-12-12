@@ -16,6 +16,9 @@ import (
 const taskMarker="agent-dispatch/v2\n"
 const resultMarker="agent-dispatch-result/v2\n"
 
+var errStaleHead = errors.New("stale HEAD")
+var errTaskExpired = errors.New("task expired")
+
 type Comment struct {
 	ID int64 `json:"id"`
 	Body string `json:"body"`
@@ -82,7 +85,8 @@ func parseTask(c Comment,p Policy,head string,now time.Time)(Task,error) {
 		return t,errors.New("invalid task fields or stale HEAD")
 	}
 	// Policy expiry and task expiry are checked independently at launch.
-	if !now.Before(t.Expires) || !now.Before(p.Expires) {return t,errStopped}
-	if t.BaseSHA!=head {return t,errors.New("stale HEAD")}
+	if !now.Before(p.Expires) {return t,errStopped}
+	if !now.Before(t.Expires) {return t,errTaskExpired}
+	if t.BaseSHA!=head {return t,errStaleHead}
 	return t,nil
 }

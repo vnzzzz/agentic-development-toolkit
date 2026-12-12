@@ -101,19 +101,44 @@ func selectTask(comments []Comment,j *Journal,p Policy,head string,now time.Time
 		if err!=nil{return nil,err}
 		if id!="" {results[id]=true}
 	}
-	var candidates []Task
+	if j.Rejections==nil {j.Rejections=map[int64]Rejection{}}
 	ids:=map[string]bool{}
+	for _,r:=range j.Rejections {
+		if r.TaskID!="" {
+			if results[r.TaskID] {return nil,errors.New("result for rejected task")}
+			ids[r.TaskID]=true
+		}
+	}
+	var candidates []Task
 	for _,c:=range comments {
-		if c.ID<=p.After || c.User.ID!=p.Author || !strings.HasPrefix(c.Body,taskMarker) || known[c.ID]{continue}
-		t,err:=parseTask(c,p,head,now)
-		if errors.Is(err,errStopped){continue}
-		if err!=nil{return nil,err}
-		if r,ok:=j.Records[t.ID];ok {
-			if r.CommentID!=c.ID || r.TaskSHA!=t.SHA{return nil,errors.New("task identity reused")}
+		if r,ok:=j.Rejections[c.ID];ok {
+			if digest([]byte(c.Body))!=r.BodySHA || c.User.ID!=p.Author || c.Created!=c.Updated || c.IssueURL!=issueURL(p) {
+				// Rejected comments are terminal; never treat edits as new work.
+				return nil,errors.New("rejected comment changed")
+			}
 			continue
 		}
-		if ids[t.ID] || results[t.ID]{return nil,errors.New("duplicate task or existing result without reservation")}
-		ids[t.ID]=true
+		if c.ID<=p.After || c.User.ID!=p.Author || !strings.HasPrefix(c.Body,taskMarker) || known[c.ID]{continue}
+		// An API/transport identity inconsistency is not an ordinary invalid task.
+		if c.IssueURL!=issueURL(p) || c.Created=="" || c.Created!=c.Updated {
+			return nil,errors.New("invalid task transport")
+		}
+		t,err:=parseTask(c,p,head,now)
+		if errors.Is(err,errStopped){return nil,err}
+		if idRE.MatchString(t.ID) {
+			if _,ok:=j.Records[t.ID];ok {return nil,errors.New("task identity reused")}
+			if ids[t.ID] || results[t.ID]{return nil,errors.New("duplicate task or existing result without reservation")}
+			ids[t.ID]=true
+		}
+		if err!=nil {
+			reason:="INVALID_TASK"
+			if errors.Is(err,errStaleHead){reason="STALE_HEAD"}
+			if errors.Is(err,errTaskExpired){reason="EXPIRED_TASK"}
+			id:=""
+			if idRE.MatchString(t.ID){id=t.ID}
+			j.Rejections[c.ID]=Rejection{CommentID:c.ID,TaskID:id,BodySHA:digest([]byte(c.Body)),Reason:reason}
+			continue
+		}
 		candidates=append(candidates,t)
 	}
 	sort.Slice(candidates,func(i,k int)bool{
@@ -180,8 +205,14 @@ func runCycle(ctx context.Context,dir string,p Policy,j *Journal,api remote,laun
 	if err!=nil{return false,err}
 	all,err:=api.comments(ctx)
 	if err!=nil{return false,err}
+	before:=len(j.Rejections)
 	t,err:=selectTask(all,j,p,head,time.Now())
-	if err!=nil || t==nil{return false,err}
+	if err!=nil{return false,err}
+	// Persist rejections before reserving any executable task, even if none remain.
+	if len(j.Rejections)!=before {
+		if err:=writeJournal(dir,j);err!=nil{return false,err}
+	}
+	if t==nil{return false,nil}
 	c,err:=api.fetch(ctx,t.CommentID)
 	if err!=nil{return false,err}
 	fresh,err:=parseTask(c,p,head,time.Now())

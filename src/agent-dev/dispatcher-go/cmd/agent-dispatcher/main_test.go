@@ -180,3 +180,48 @@ func TestValidationSubprocessAndWorkspaceDrift(t *testing.T){
 	if err:=os.WriteFile(p.Claude,[]byte(strings.Replace(script,"set -eu\n","set -eu\ntouch untracked.txt\n",1)),0700);err!=nil{t.Fatal(err)}
 	if _,err:=execute(context.Background(),p,task);err==nil{t.Fatal("workspace drift ignored")}
 }
+
+// Stale and malformed unexecuted tasks cannot starve a valid later task.
+// Rejection is durable before launch and does not post an execution result.
+func TestRejectedTaskDoesNotBlockQueue(t *testing.T) {
+	dir,p,j,head:=fixture(t)
+	stale:=comment(p,strings.Repeat("0",40))
+	invalid:=comment(p,head)
+	invalid.ID=102
+	invalid.Body=taskMarker+"{"
+	valid:=comment(p,head)
+	valid.ID=103
+	validID:="6b90c027-ea3c-4b82-96d7-121220260011"
+	valid.Body=strings.Replace(valid.Body,taskID,validID,1)
+	api:=&fakeRemote{p:p,list:[]Comment{stale,invalid,valid}}
+	worked,err:=runCycle(context.Background(),dir,p,j,api,func(ctx context.Context,p Policy,t2 Task)(Terminal,error){
+		_,stored,e:=loadState(dir)
+		if e!=nil || len(stored.Rejections)!=2 || t2.ID!=validID {t.Fatal("rejections not durable before launch",e)}
+		return success(ctx,p,t2)
+	})
+	if err!=nil || !worked || api.posts!=1 {t.Fatal(worked,err,api.posts)}
+	_,j,err=loadState(dir)
+	if err!=nil || j.Rejections[101].Reason!="STALE_HEAD" || j.Rejections[102].Reason!="INVALID_TASK" || j.Records[validID].State!="PUBLISHED" {t.Fatal("unexpected journal",err)}
+	worked,err=runCycle(context.Background(),dir,p,j,api,success)
+	if err!=nil || worked || api.posts!=1 {t.Fatal("replay",err)}
+	// A corrected task must have a fresh comment and UUID.
+	reused:=comment(p,head)
+	reused.ID=104
+	api.list=append(api.list,reused)
+	if _,err=runCycle(context.Background(),dir,p,j,api,success);err==nil || api.posts!=1 {t.Fatal("rejected identity reused")}
+}
+
+func TestExpiredTaskRecordedWithoutLaunch(t *testing.T) {
+	dir,p,j,head:=fixture(t)
+	c:=comment(p,head)
+	var m map[string]any
+	if err:=json.Unmarshal([]byte(strings.TrimPrefix(c.Body,taskMarker)),&m);err!=nil{t.Fatal(err)}
+	m["expires_at"]=time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
+	body,_:=json.Marshal(m)
+	c.Body=taskMarker+string(body)
+	api:=&fakeRemote{p:p,list:[]Comment{c}}
+	worked,err:=runCycle(context.Background(),dir,p,j,api,func(context.Context,Policy,Task)(Terminal,error){t.Fatal("expired task launched");return Terminal{},nil})
+	if err!=nil || worked || api.posts!=0 {t.Fatal(worked,err)}
+	_,j,err=loadState(dir)
+	if err!=nil || j.Rejections[c.ID].Reason!="EXPIRED_TASK" {t.Fatal("expiry not persisted",err)}
+}

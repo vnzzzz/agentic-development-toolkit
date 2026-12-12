@@ -51,10 +51,19 @@ type Record struct {
 	RemoteID int64 `json:"remote_id,omitempty"`
 }
 
+// Rejected comments never reached reservation. Store only identity and a fixed reason.
+type Rejection struct {
+	CommentID int64 `json:"comment_id"`
+	TaskID string `json:"task_id,omitempty"`
+	BodySHA string `json:"body_sha256"`
+	Reason string `json:"reason"`
+}
+
 type Journal struct {
 	Version int `json:"version"`
 	PolicySHA string `json:"policy_sha256"`
 	Records map[string]Record `json:"records"`
+	Rejections map[int64]Rejection `json:"rejections,omitempty"`
 }
 
 func privateInfo(path string, mode os.FileMode, dir bool) error {
@@ -201,6 +210,20 @@ func loadState(dir string) (Policy,*Journal,error) {
 		case "PUBLISHED":
 			if r.RemoteID<1 || r.Body=="" || r.Outcome!="GOAL_CLI_OK" { return p,nil,errors.New("invalid published record") }
 		default: return p,nil,errors.New("invalid state")
+		}
+	}
+	rejectedIDs := map[string]bool{}
+	for id,r := range j.Rejections {
+		if id != r.CommentID || id <= p.After || seen[id] || len(r.BodySHA) != 64 ||
+			(r.Reason != "STALE_HEAD" && r.Reason != "INVALID_TASK" && r.Reason != "EXPIRED_TASK") {
+			return p,nil,errors.New("invalid rejected comment record")
+		}
+		if r.TaskID != "" {
+			if !idRE.MatchString(r.TaskID) || rejectedIDs[r.TaskID] {
+				return p,nil,errors.New("invalid rejected task identity")
+			}
+			if _,ok := j.Records[r.TaskID]; ok { return p,nil,errors.New("rejected task identity reused") }
+			rejectedIDs[r.TaskID] = true
 		}
 	}
 	if active>1 { return p,nil,errors.New("multiple unresolved records") }

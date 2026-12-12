@@ -12,8 +12,8 @@ source checkoutではgo.modの固定Go versionで`make dispatcher-build`を実�
 
 ## 検証profile
 
-明示的なlocal policyで`profile: "goal-validation"`、`max_seconds`（1〜14400）、`max_turns`（1〜200）、`validation_commands`（1〜32個のlocal literal command）を指定可能。remote taskはexact profileとlocal上限内timeoutが必須。ClaudeにはRead/Glob/Grep/Bashとliteral `Bash(command)` allow rule、dontAskを指定する。project/user/managed permissionやhookは別途作用し、独立したallowlist/sandboxではない。実効設定を確認した信頼済みworkspaceのみ利用し、広範なshell、credential、本番、保護評価を許可しない。Edit/Write toolなし、tracked/index/untracked path不変を確認するがignored scratchと既存untracked内容は対象外。local policyがcommandを許可し、remoteから任意CLI flagを受け取らない。既定readonly profileではcommand・上限拡張不可。実検証に向けた段階でありResearchi導入済みではない。
+明示的なlocal policyで`profile: "goal-validation"`、`max_seconds`（1〜14400）、`max_turns`（1〜200）、`validation_commands`（1〜32個のlocal literal command）を指定可能。remote taskはexact profileとlocal上限内timeoutが必須。ClaudeにはRead/Glob/Grep/Bashとliteral `Bash(command)` allow rule、dontAskを指定する。project/user/managed permissionやhookは別途作用し、独立したallowlist/sandboxではない。実効設定を確認した信頼済みworkspaceのみ利用し、広範なshell、credential、本番、保護評価を許可しない。Edit/Write toolなし、tracked/index/untracked path不変を確認するがignored scratchと既存untracked内容は対象外。検証は`/goal` prefixではなく通常の制限付きprint promptを使用する。adapterはローカル許可commandを提示し、要求されたliteral commandをwrapperやredirectなしで個別実行するよう指示する。CLI permissionは緩和しない。CLIがpermission denialを報告した場合は`UNCERTAIN`と診断outcome `PERMISSION_DENIED`を記録し、投稿・自動再試行を行わない。拒否は先行toolの副作用がない証明ではない。他の不明実行は`EXECUTION_UNCERTAIN`のまま。local policyがcommandを許可し、remoteから任意CLI flagを受け取らない。既定readonly profileではcommand・上限拡張不可。実検証に向けた段階でありResearchi導入済みではない。
 
-残りはGo実機往復（検証profile含む）、Codex、通常開発profile、startup/idle RSS/CPU実測、release。旧試作との互換layerは設けない。この実装は実v2 policyやreleaseの承認ではない。
+残りは検証profileの実機成功、Codex、通常開発profile、credential volume再作成検証、release。限定readonly Go実機往復と初期idle測定は実証済み。旧試作との互換layerは設けない。この実装は実v2 policyやreleaseの承認ではない。
 
 [GitHub App認証](github-agent-identity.ja.md)、[セキュリティ](../SECURITY.ja.md)を参照してください。

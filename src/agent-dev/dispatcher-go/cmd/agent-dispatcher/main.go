@@ -320,8 +320,15 @@ func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote,
 	if err != nil || ctx.Err() != nil || !allowed(dir, p) || !time.Now().Before(t.Expires) {
 		r.State = "UNCERTAIN"
 		r.Outcome = "EXECUTION_UNCERTAIN"
+		// A denial is useful diagnostic evidence, not proof of no side effects.
+		if errors.Is(err, errPermissionDenied) {
+			r.Outcome = "PERMISSION_DENIED"
+		}
 		if e := transition(dir, j, r); e != nil {
 			return false, e
+		}
+		if r.Outcome == "PERMISSION_DENIED" {
+			return false, errors.New("permission denied; execution uncertain; owner review required")
 		}
 		return false, errors.New("execution uncertain; owner review required")
 	}

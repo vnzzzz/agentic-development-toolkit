@@ -238,10 +238,18 @@ func TestValidationPolicyAndArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := strings.Join(args, "\n")
-	for _, want := range []string{"Read,Glob,Grep,Bash", "Bash(make dispatcher-check)", "Bash(git status --short)", "40", "\n/goal "} {
+	for _, want := range []string{"Read,Glob,Grep,Bash", "Bash(make dispatcher-check)", "Bash(git status --short)", "40", "verbatim and alone", "Do not add redirects", "\n\nTask:\n" + task.Prompt} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %s", want)
 		}
+	}
+	if strings.HasPrefix(args[len(args)-1], "/goal ") {
+		t.Fatal("validation must not launch Goal")
+	}
+	readonly := Policy{Profile: "goal-readonly"}
+	readonlyArgs, err := claudeArgs(readonly, Task{Profile: readonly.Profile, Timeout: 10, Prompt: "Read README"})
+	if err != nil || readonlyArgs[len(readonlyArgs)-1] != "/goal Read README" {
+		t.Fatal("readonly Goal contract changed", err)
 	}
 	for _, bad := range []string{"*", "git *", "make test; echo x", "$(id)", "Bash(foo)"} {
 		badPolicy := p
@@ -399,5 +407,27 @@ func TestInvalidSchemaUUIDRemainsRejectedAfterReload(t *testing.T) {
 				t.Fatal("rejected UUID reused")
 			}
 		})
+	}
+}
+
+func TestPermissionDenialRemainsUncertain(t *testing.T) {
+	dir, p, j, head := fixture(t)
+	data := []byte(`{"type":"result","subtype":"success","is_error":false,"num_turns":2,"result":"blocked","permission_denials":[{"tool_name":"Bash"}]}`)
+	if _, err := parseTerminal(data); !errors.Is(err, errPermissionDenied) {
+		t.Fatal("permission denial not distinguished", err)
+	}
+	api := &fakeRemote{p: p, list: []Comment{comment(p, head)}}
+	worked, err := runCycle(context.Background(), dir, p, j, api, func(context.Context, Policy, Task) (Terminal, error) {
+		return parseTerminal(data)
+	})
+	if err == nil || worked || api.posts != 0 {
+		t.Fatal("denial published or accepted", err)
+	}
+	_, j, err = loadState(dir)
+	if err != nil || j.Records[taskID].State != "UNCERTAIN" || j.Records[taskID].Outcome != "PERMISSION_DENIED" {
+		t.Fatal("denial not persisted as uncertain", err)
+	}
+	if _, err := runCycle(context.Background(), dir, p, j, api, success); err == nil || api.posts != 0 {
+		t.Fatal("uncertain denial did not block subsequent execution")
 	}
 }

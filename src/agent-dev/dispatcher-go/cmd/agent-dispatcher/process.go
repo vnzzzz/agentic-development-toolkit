@@ -114,6 +114,8 @@ func workspaceState(ctx context.Context, p Policy) (string, string, error) {
 	return h, strings.Join(hashes, ":"), nil
 }
 
+var errPermissionDenied = errors.New("CLI reported permission denial")
+
 type Terminal struct {
 	Type    string `json:"type"`
 	Subtype string `json:"subtype"`
@@ -166,8 +168,11 @@ func parseTerminalBound(data []byte, maxTurns int) (Terminal, error) {
 			terminal = e
 		}
 	}
+	if count == 1 && len(terminal.Denied) > 0 {
+		return terminal, errPermissionDenied
+	}
 	if count != 1 || terminal.Subtype != "success" || terminal.Error == nil || *terminal.Error ||
-		terminal.Turns < 1 || terminal.Turns > maxTurns || len(terminal.Denied) > 0 ||
+		terminal.Turns < 1 || terminal.Turns > maxTurns ||
 		len(terminal.Result) > 16384 || strings.TrimSpace(terminal.Result) == "" {
 		return terminal, fmt.Errorf("invalid CLI result")
 	}
@@ -228,15 +233,27 @@ func claudeArgs(p Policy, t Task) ([]string, error) {
 	}
 	tools := "Read"
 	allowed := []string{"Read"}
+	prompt := "/goal " + t.Prompt
 	if t.Profile == "goal-validation" {
 		tools = "Read,Glob,Grep,Bash"
 		allowed = append(allowed, "Glob", "Grep")
 		for _, cmd := range p.ValidationCommands {
 			allowed = append(allowed, "Bash("+cmd+")")
 		}
+		// A bounded validation is a normal print request, not a Goal hook loop.
+		// This guidance is supplementary to the CLI's actual permission rules.
+		commands, err := json.Marshal(p.ValidationCommands)
+		if err != nil {
+			return nil, err
+		}
+		prompt = "Local validation policy: permitted Bash commands are " + string(commands) +
+			". Issue each requested command verbatim and alone in a separate Bash call. " +
+			"Do not add redirects, pipes, semicolons, &&, echo, wrappers, or other commands. " +
+			"Use tool results to report success or failure; do not retry a denied command or claim unperformed work. " +
+			"Finish with a bounded report, including any blockers.\n\nTask:\n" + t.Prompt
 	}
 	args := []string{"--print", "--permission-mode", "dontAsk", "--tools", tools, "--allowedTools"}
 	args = append(args, allowed...)
 	return append(args, "--strict-mcp-config", "--max-turns", strconv.Itoa(profileTurns(p)),
-		"--output-format", "stream-json", "--verbose", "/goal "+t.Prompt), nil
+		"--output-format", "stream-json", "--verbose", prompt), nil
 }

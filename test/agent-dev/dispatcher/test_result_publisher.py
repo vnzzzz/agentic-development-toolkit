@@ -1,12 +1,13 @@
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3] / "src/agent-dev/dispatcher"
 sys.path.insert(0, str(ROOT))
 
-from result_publisher import PublishError, publish
+from result_publisher import PublishError, publish, require_app_session, verify_publisher
 
 TASK = "6b90c027-ea3c-4b82-96d7-121220260001"
 REPO = "owner/repo"
@@ -39,7 +40,7 @@ class PublisherTests(unittest.TestCase):
     def run_publish(self, post=None):
         return publish(self.row, self.report, journal=self.journal,
                        publisher_id=42, list_comments=lambda *_: self.comments,
-                       create_comment=post or self.post, verify_identity=lambda _: None)
+                       create_comment=post or self.post, verify_identity=lambda *_: None)
 
     def test_post_then_reconcile_without_duplicate(self):
         self.assertEqual(self.run_publish()["comment_id"], 456)
@@ -79,7 +80,7 @@ class PublisherTests(unittest.TestCase):
         self.assertEqual(self.posts, 1)
 
     def test_wrong_publisher_identity_never_posts(self):
-        def wrong(_):
+        def wrong(*_):
             raise PublishError("identity mismatch")
         with self.assertRaises(PublishError):
             publish(self.row, self.report, journal=self.journal, publisher_id=42,
@@ -97,6 +98,41 @@ class PublisherTests(unittest.TestCase):
         with self.assertRaises(PublishError):
             self.run_publish()
         self.assertEqual(self.posts, 0)
+
+
+class AppSessionTests(unittest.TestCase):
+    def setUp(self):
+        self.env = {"AGENT_GITHUB_PROFILE": "dispatcher",
+                    "AGENT_GITHUB_REPOSITORY": REPO,
+                    "AGENT_GITHUB_BOT_ID": "42",
+                    "AGENT_GITHUB_BOT_LOGIN": "dispatcher[bot]"}
+
+    def test_session_rejects_worker_profile_ambient_token_and_wrong_scope(self):
+        require_app_session(42, REPO, env=self.env)
+        for override in ({"AGENT_GITHUB_PROFILE": "claude"},
+                         {"GH_TOKEN": "not-a-real-token"},
+                         {"GITHUB_ENTERPRISE_TOKEN": "not-a-real-token"},
+                         {"AGENT_GITHUB_REPOSITORY": "other/repo"},
+                         {"AGENT_GITHUB_BOT_ID": "43"},
+                         {"AGENT_GITHUB_BOT_LOGIN": "human"}):
+            with self.subTest(override=list(override)):
+                with self.assertRaises(PublishError):
+                    require_app_session(42, REPO, env={**self.env, **override})
+
+    def test_token_scope_requires_exact_single_repository(self):
+        with patch.dict("os.environ", self.env, clear=True):
+            with patch("result_publisher.gh_json", return_value={
+                "total_count": 1, "repositories": [{"full_name": REPO}]
+            }) as gh:
+                verify_publisher(42, REPO)
+                gh.assert_called_once_with("--method", "GET",
+                                           "installation/repositories?per_page=100")
+            for result in ({"total_count": 2, "repositories": [{"full_name": REPO}]},
+                           {"total_count": 1, "repositories": [{"full_name": "other/repo"}]},
+                           {"total_count": 1, "repositories": []}):
+                with patch("result_publisher.gh_json", return_value=result):
+                    with self.assertRaises(PublishError):
+                        verify_publisher(42, REPO)
 
 
 if __name__ == "__main__":

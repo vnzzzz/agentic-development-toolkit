@@ -8,17 +8,19 @@ import argparse
 import hashlib
 import json
 import os
-import re
 import sqlite3
 import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
 
-from inspect_task import fetch_comment, inspect_record, unique_object
+from inspect_task import inspect_record, unique_object, valid_repo
 from journal import JournalError, status
 
 MARKER = "agent-dispatch-result/v1\n"
+GH_WRAPPER = "/usr/local/lib/agent-dev/auth-bin/gh"
+CREDENTIAL_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
+                   "GITHUB_ENTERPRISE_TOKEN")
 FIELDS = ("task_id", "repo", "queue_repo", "comment_id", "task_sha256",
           "approval_sha256", "state", "outcome", "reserved_at", "finished_at")
 
@@ -29,20 +31,41 @@ class PublishError(RuntimeError):
 
 def gh_json(*args, body=None):
     result = subprocess.run(
-        ["gh", "api", "--hostname", "github.com", *args],
+        [GH_WRAPPER, "api", "--hostname", "github.com", *args],
         input=body, text=True, capture_output=True, timeout=45, check=True,
     )
     return json.loads(result.stdout, object_pairs_hook=unique_object)
 
 
-def verify_publisher(publisher_id):
-    # The initial manual pilot supports an explicitly supplied user PAT only.
-    # GitHub App installation identity requires a separate trusted adapter.
-    if not os.environ.get("GH_TOKEN"):
-        raise PublishError("explicit publisher credential required")
-    actor = gh_json("--method", "GET", "user")
-    if not isinstance(actor, dict) or actor.get("id") != publisher_id:
-        raise PublishError("publisher credential identity mismatch")
+def require_app_session(publisher_id, queue_repo, *, env=None):
+    """Check the local contract of an owner-started agent-github-auth session.
+
+    These variables are not proof of authorization against a same-UID worker.
+    Run the publisher only in the trusted control plane, never as agent code.
+    """
+    env = os.environ if env is None else env
+    if (not valid_repo(queue_repo) or type(publisher_id) is not int
+            or publisher_id < 1 or any(env.get(k) for k in CREDENTIAL_VARS)):
+        raise PublishError("invalid publisher session or ambient credential")
+    if (env.get("AGENT_GITHUB_PROFILE") != "dispatcher"
+            or env.get("AGENT_GITHUB_REPOSITORY") != queue_repo
+            or env.get("AGENT_GITHUB_BOT_ID") != str(publisher_id)
+            or not env.get("AGENT_GITHUB_BOT_LOGIN", "").endswith("[bot]")):
+        raise PublishError("dedicated dispatcher App session required")
+
+
+def verify_publisher(publisher_id, queue_repo):
+    # Installation tokens cannot call /user. The trusted existing launcher
+    # derives bot ID from authenticated App metadata; the installation token
+    # independently proves repository scope. The POST actor is checked again.
+    require_app_session(publisher_id, queue_repo)
+    scope = gh_json("--method", "GET", "installation/repositories?per_page=100")
+    if (not isinstance(scope, dict) or scope.get("total_count") != 1
+            or not isinstance(scope.get("repositories"), list)
+            or len(scope["repositories"]) != 1
+            or not isinstance(scope["repositories"][0], dict)
+            or scope["repositories"][0].get("full_name") != queue_repo):
+        raise PublishError("publisher installation scope mismatch")
 
 
 def read_comments(repo, issue):
@@ -105,8 +128,8 @@ def publish(row, report, *, journal, publisher_id, list_comments=read_comments,
     if type(publisher_id) is not int or publisher_id < 1:
         raise PublishError("invalid publisher identity")
     body = encode_result(row, report)
-    verify_identity(publisher_id)
     repo, issue = report["queue_repo"], report["queue_issue"]
+    verify_identity(publisher_id, repo)
     issue_url = f"https://api.github.com/repos/{repo}/issues/{issue}"
     intent = Path(journal).resolve(strict=True).with_name(
         Path(journal).name + "." + row["task_id"] + ".publish-intent")
@@ -178,7 +201,11 @@ def main():
     try:
         os.umask(0o077)
         row = status(args.journal, args.task_id)
-        comment = fetch_comment(args.queue_repo, args.comment_id)
+        require_app_session(args.publisher_id, args.queue_repo)
+        if args.comment_id < 1 or args.queue_issue < 1 or args.author_id < 1:
+            raise PublishError("invalid comment locator")
+        comment = gh_json("--method", "GET",
+                          f"repos/{args.queue_repo}/issues/comments/{args.comment_id}")
         report = inspect_record(
             comment, repo=args.repo, queue_repo=args.queue_repo,
             queue_issue=args.queue_issue, comment_id=args.comment_id,

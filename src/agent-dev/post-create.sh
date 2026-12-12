@@ -37,10 +37,10 @@ normalize_auth_volume_ownership
 # Only initialize an empty dedicated volume; never recursively change key ownership.
 if [[ ${AGENT_GITHUB_APP_STORAGE:-volatile} == persistent ]]; then
   apps=/var/lib/agentic-dev/github-apps
-  [[ ! -L $apps && ! -L /var/lib/agentic-dev ]] && mountpoint -q "$apps" || {
+  if [[ -L $apps || -L /var/lib/agentic-dev ]] || ! mountpoint -q "$apps"; then
     echo 'ERROR: GitHub App volume is missing or symlinked.' >&2
     exit 1
-  }
+  fi
   if [[ $(stat -c '%u:%a' "$apps") != "$(id -u):700" ]]; then
     if [[ $(id -u) -eq 0 ]]; then
       admin=()

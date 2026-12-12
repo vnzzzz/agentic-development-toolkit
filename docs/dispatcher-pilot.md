@@ -15,9 +15,19 @@ agent-github-auth status dispatcher
 agent-github-auth dispatcher -- python3 src/agent-dev/dispatcher/result_publisher.py --help
 ```
 
-Supply the original task ID, queue locator, immutable base SHA, journal path and independently confirmed numeric publisher bot user ID; `--approve-publication` is an explicit manual action. The publisher verifies the scoped installation, binds the result to the original task and checks the returned comment actor. It posts a bounded result record without raw model output. The actual GitHub App pilot is still pending.
+Supply the original task ID, queue locator, immutable base SHA, journal path and independently confirmed numeric publisher bot user ID; `--approve-publication` is an explicit manual action. The publisher verifies the scoped installation, binds the result to the original task and checks the returned comment actor. It posts a bounded result record without raw model output. The real fixed-smoke publication and reconciliation passed on 2026-12-12 ([evidence](https://github.com/vnzzzz/agentic-development-toolkit/issues/50#issuecomment-7642749879)).
 
 The exclusive publication intent file beside the journal must be retained. If the request outcome is uncertain, inspect the remote record; do not delete the intent or automatically repeat POST. A subsequent invocation may reconcile an existing exact result, but cannot retry an unresolved write. This protects a single trusted journal path, not distributed workers or copies of a journal.
+
+## Owner permit and stop control
+
+For a **new** fixed-smoke task, the trusted local operator may create a private control directory using `owner_control.py init --control-dir ABS --task-id ID --approval-sha256 SHA --expires-at UTC`. Pass the same directory as `--control-dir ABS` to `smoke_pilot.py run`. The permit is bound to one task and its transport-bound approval digest; expiry, missing/invalid control files and a stop marker fail closed. This is optional only for the already manually authorized fixed-smoke interface; a future real-task adapter must require an owner policy.
+
+The Owner can issue `owner_control.py stop --control-dir ABS` from another trusted terminal. The controller checks before reservation/launch and during subprocess execution (250 ms polling target, not a guaranteed deadline). Stop after reservation is recorded as UNCERTAIN, not a successful cancellation or automatic rollback. No reset, resume or automatic retry is implemented. Retain the permit, stop marker and journal. Do not run another fixed smoke solely to demonstrate this control; synthetic integration tests cover the mechanism.
+
+## Containment design gate
+
+Prefer the smallest enforceable deployment boundary rather than another credential framework. The existing DevContainer remote user often has sudo or controls the workspace; merely adding a second UID to such a container is insufficient. The controller must have an immutable code path, private key/journal/permit storage, and a trusted execution supervisor outside worker control. The worker must not have access to those paths, controller process memory, privileged host mounts, Docker socket, sudo/root escape, or human credentials. Its own CLI/model and repository access are explicitly scoped. Use a separate container or a restricted same-container UID only after verifying these properties; choose the topology after examining the actual consumer environment. Test denial with dummy assets before any real credentials or task. Stop must cover the entire execution boundary, including detached descendants; the current process-group stop alone is insufficient. Do not give a worker a Docker socket or elevate its permissions to implement cancellation.
 
 ## Remaining gates
 

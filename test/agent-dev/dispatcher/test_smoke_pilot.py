@@ -4,6 +4,8 @@ import os
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -13,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 import inspect_task
 import journal
 import smoke_pilot
+import owner_control
 
 
 class SmokePilotTests(unittest.TestCase):
@@ -54,11 +57,11 @@ class SmokePilotTests(unittest.TestCase):
         return inspect_task.inspect_record(comment, **self.expect,
             profiles=[smoke_pilot.PROFILE], now=self.now)["approval_sha256"]
 
-    def execute(self, comment, approved):
+    def execute(self, comment, approved, control_dir=None):
         return smoke_pilot.execute_smoke(comment, expectations=self.expect,
             approved_sha256=approved, db=self.db, executable=self.exe,
             env=smoke_pilot.smoke_environment({"PATH": os.defpath, "GH_TOKEN": "fake"}),
-            clock=lambda: self.now)
+            clock=lambda: self.now, control_dir=control_dir)
 
     def state(self):
         with sqlite3.connect(self.db) as conn:
@@ -87,6 +90,49 @@ class SmokePilotTests(unittest.TestCase):
             self.execute(changed, self.digest(changed))
         self.assertFalse(self.marker.exists())
         self.assertEqual(self.state(), [])
+
+    def permit(self, comment):
+        path = self.root / "permit"
+        owner_control.init(path, task_id=self.task["task_id"],
+                           approval_sha256=self.digest(comment),
+                           expires_at="2030-01-02T00:00:00Z", now=self.now)
+        return path
+
+    def test_stop_before_reservation_and_wrong_permit(self):
+        comment = self.comment()
+        path = self.permit(comment)
+        owner_control.stop(path)
+        with self.assertRaises(journal.JournalError) as error:
+            self.execute(comment, self.digest(comment), control_dir=path)
+        self.assertEqual(error.exception.code, "OWNER_CONTROL_REJECTED")
+        self.assertEqual(self.state(), [])
+        self.assertFalse(self.marker.exists())
+
+    def test_stop_after_launch_leaves_uncertain_and_no_replay(self):
+        comment = self.comment()
+        path = self.permit(comment)
+        self.exe.write_text("#!" + sys.executable + "\n"
+            "import pathlib,time\n"
+            "pathlib.Path(" + repr(str(self.marker)) + ").touch()\n"
+            "time.sleep(10)\n")
+        self.exe.chmod(0o700)
+        def request_stop():
+            deadline = time.monotonic() + 3
+            while not self.marker.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            owner_control.stop(path)
+        thread = threading.Thread(target=request_stop)
+        thread.start()
+        try:
+            result = self.execute(comment, self.digest(comment), control_dir=path)
+        finally:
+            thread.join(timeout=4)
+        self.assertFalse(thread.is_alive())
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(result["outcome"], "OWNER_STOP")
+        self.assertEqual(self.state(), [("UNCERTAIN", "OWNER_STOP")])
+        with self.assertRaises(journal.JournalError):
+            self.execute(comment, self.digest(comment))
 
     def test_unexpected_result_blocks_next_task_without_leaking_output(self):
         self.write_adapter("synthetic private output")

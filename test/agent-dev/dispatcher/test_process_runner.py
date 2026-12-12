@@ -71,6 +71,25 @@ class ProcessTests(unittest.TestCase):
         )
         self.assertEqual(result.status, "TIMEOUT")
 
+    def test_stop_before_launch(self):
+        result = RUNNER.run_process(
+            [sys.executable, "-c", "raise SystemExit(99)"], cwd=self.cwd,
+            env={"PATH": os.defpath}, prompt=b"", timeout_seconds=5,
+            stop_requested=lambda: True)
+        self.assertEqual((result.status, result.returncode), ("OWNER_STOP", None))
+
+    def test_stop_during_silent_child_and_closed_stdout(self):
+        for source in ("import time; time.sleep(10)",
+                       "import os,time; os.close(1); time.sleep(10)"):
+            with self.subTest(source=source):
+                start = time.monotonic()
+                result = RUNNER.run_process(
+                    [sys.executable, "-c", source], cwd=self.cwd,
+                    env={"PATH": os.defpath}, prompt=b"", timeout_seconds=5,
+                    stop_requested=lambda: time.monotonic() - start >= 0.35)
+                self.assertEqual((result.status, result.stdout), ("OWNER_STOP", b""))
+                self.assertLess(time.monotonic() - start, 3)
+
     def test_claude_smoke_contract(self):
         argv = CLAUDE.smoke_argv("/trusted/claude")
         self.assertIn("--safe-mode", argv)

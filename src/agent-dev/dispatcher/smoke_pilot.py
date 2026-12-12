@@ -18,6 +18,7 @@ from claude_smoke import classify_smoke, smoke_argv
 from inspect_task import MARKER, fetch_comment, inspect_record, unique_object
 from journal import JournalError, finish, initialize, reserve, status
 from process_runner import run_process
+from owner_control import stopped
 
 PROMPT = "Reply with exactly DISPATCH_SMOKE_OK and nothing else."
 PROFILE = "smoke-no-tools"
@@ -35,7 +36,7 @@ def smoke_environment(source):
 
 
 def execute_smoke(comment, *, expectations, approved_sha256, db, executable,
-                  env, clock=utc_now):
+                  env, clock=utc_now, control_dir=None):
     report = inspect_record(comment, **expectations, profiles=[PROFILE], now=clock())
     task = json.loads(comment["body"][len(MARKER):], object_pairs_hook=unique_object)
     if (report["agent"] != "claude" or report["timeout_seconds"] > 120
@@ -45,13 +46,20 @@ def execute_smoke(comment, *, expectations, approved_sha256, db, executable,
         raise ValueError("trusted CLI executable required")
     if not isinstance(env, dict) or set(env) - set(ENV_KEYS):
         raise ValueError("unexpected environment key")
+    stop_requested = None
+    if control_dir is not None:
+        def stop_requested():
+            return stopped(control_dir, task_id=report["task_id"],
+                           approval_sha256=report["approval_sha256"], clock=clock)
+        if stop_requested():
+            raise JournalError("owner control denied", code="OWNER_CONTROL_REJECTED")
     # The same validated snapshot, not a later read, determines this launch.
     # Reserve before launching; failure/crash after reservation never retries.
     reserve(db, report, approved_sha256=approved_sha256, now=clock())
     with tempfile.TemporaryDirectory(prefix="agent-dispatch-smoke-") as directory:
         result = run_process(smoke_argv(executable), cwd=directory, env=env,
                              prompt=PROMPT.encode("utf-8"),
-                             timeout_seconds=report["timeout_seconds"])
+                             timeout_seconds=report["timeout_seconds"], stop_requested=stop_requested)
     outcome = classify_smoke(result)
     if outcome == "SMOKE_OK":
         state = "COMPLETED"  # local execution, separate from report delivery
@@ -82,6 +90,8 @@ def main(argv=None):
     run.add_argument("--author-id", required=True, type=int)
     run.add_argument("--base-sha", required=True)
     run.add_argument("--approved-sha256", required=True)
+    run.add_argument("--control-dir", type=Path,
+                     help="optional local one-shot Owner permit for fixed smoke only")
     run.add_argument("--claude", type=Path, required=True)
     run.add_argument("--isolated-smoke", action="store_true", required=True,
                      help="Owner attests isolated test environment; not an isolation check")
@@ -104,6 +114,7 @@ def main(argv=None):
                 author_id=args.author_id, base_sha=args.base_sha),
             approved_sha256=args.approved_sha256, db=args.journal,
             executable=args.claude, env=smoke_environment(os.environ),
+            control_dir=args.control_dir,
         )
     except JournalError as exc:
         print(exc.code, file=sys.stderr)

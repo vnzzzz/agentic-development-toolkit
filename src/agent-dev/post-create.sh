@@ -34,6 +34,13 @@ normalize_auth_volume_ownership() {
 
 normalize_auth_volume_ownership
 
+# The same first-use initialization is used by configure (including Feature tests).
+if [[ ${AGENT_GITHUB_APP_STORAGE:-volatile} == persistent ]]; then
+  # shellcheck source=/dev/null
+  source /usr/local/lib/agent-dev/github-auth-lib.sh
+  agent_github_prepare_persistent_storage
+fi
+
 command -v codex >/dev/null || {
   echo "ERROR: codex CLI is required before installing the agent-skills Plugin." >&2
   exit 1

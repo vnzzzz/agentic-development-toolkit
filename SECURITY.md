@@ -11,7 +11,7 @@ Because `agent-dev` handles credentials, it is intended for use only with truste
 - Keep authentication state for Claude Code, Codex, and the human GitHub CLI separate.
 - Do not reuse a human PAT or human `gh auth` credentials for an Agent identity.
 - Use a dedicated GitHub App for each Agent that performs GitHub writes.
-- Do not store GitHub App private keys in the workspace, repository, GHCR artifacts, or named volumes.
+- Do not store GitHub App private keys in the workspace, repository, GHCR artifacts, or shared volumes. Only the explicitly enabled dedicated per-Dev-Container GitHub App volume is permitted.
 - Do not persist Installation Tokens to disk or credential stores.
 - Users must configure GitHub App permissions and installation repository scope with least privilege.
 
@@ -37,7 +37,7 @@ Place each GitHub App private key at the following container-local path.
 ~/.config/agent-dev/github-apps/<profile>/private-key.pem
 ```
 
-Private keys are intentionally lost when the Dev Container is rebuilt. Credential directories must be mode `0700`; configuration files and private keys must be mode `0600` and owned by the current user. Symlinks, including symlinks in intermediate path components, are rejected.
+By default this location is lost on rebuild. Trusted consumers may explicitly select `AGENT_GITHUB_APP_STORAGE=persistent`, using only the dedicated `agentic-dev-github-apps-${devcontainerId}` volume mounted at `/var/lib/agentic-dev/github-apps`. Both config and key persist there until explicitly removed; Docker daemon access, backups and same-UID access remain risks. Do not share this volume across containers. Revoke the App key at GitHub if compromised; removing a volume does not revoke a key. No automatic migration or fallback between modes. Credential directories must be mode `0700`; configuration files and private keys must be mode `0600` and owned by the current user. Symlinks, including symlinks in intermediate path components, are rejected.
 
 An `agent-github-auth` session fails closed to guarantee the following:
 

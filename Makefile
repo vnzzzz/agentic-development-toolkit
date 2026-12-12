@@ -1,6 +1,9 @@
 BASE_IMAGE ?= mcr.microsoft.com/devcontainers/base:bookworm
 
+GO_MODULE := src/agent-dev/dispatcher-go
+
 SHELL_SCRIPTS := \
+	.devcontainer/setup-go.sh \
 	src/agent-dev/install.sh \
 	src/agent-dev/post-create.sh \
 	src/agent-dev/github-auth-lib.sh \
@@ -9,16 +12,28 @@ SHELL_SCRIPTS := \
 	src/agent-dev/auth-bin/gh \
 	src/agent-dev/auth-bin/git \
 	scripts/check-release-version.sh \
+	scripts/build-dispatcher.sh \
 	test/agent-dev/test.sh \
 	test/release-version-check.sh
 
-.PHONY: validate test
+.PHONY: validate test dispatcher-build dispatcher-check dispatcher-fmt
 
-validate:
+validate: dispatcher-check
 	jq -e . src/agent-dev/devcontainer-feature.json >/dev/null
 	bash -n $(SHELL_SCRIPTS)
 	shellcheck $(SHELL_SCRIPTS)
 	bash test/release-version-check.sh
+dispatcher-check:
+	cd $(GO_MODULE) && test "$$(GOTOOLCHAIN=local go env GOVERSION)" = "go$$(awk '$$1 == "go" {print $$2}' go.mod)"
+	cd $(GO_MODULE) && unformatted="$$(gofmt -l .)" && test -z "$$unformatted" || { printf 'gofmt required for:\n%s\n' "$$unformatted" >&2; exit 1; }
+	cd $(GO_MODULE) && CGO_ENABLED=0 GOTOOLCHAIN=local go test -v ./...
+	cd $(GO_MODULE) && CGO_ENABLED=0 GOTOOLCHAIN=local go vet ./...
 
-test: validate
+dispatcher-fmt:
+	cd $(GO_MODULE) && GOTOOLCHAIN=local go fmt ./...
+
+dispatcher-build:
+	bash scripts/build-dispatcher.sh
+
+test: validate dispatcher-build
 	devcontainer features test -f agent-dev --remote-user vscode -i $(BASE_IMAGE) .

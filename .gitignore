@@ -7,3 +7,7 @@
 
 # Generated local artifacts
 *.tgz
+
+# Generated Dispatcher release binaries
+/src/agent-dev/dispatcher-bin/
+/src/agent-dev/.dispatcher-build.*/

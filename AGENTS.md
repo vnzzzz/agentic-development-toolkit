@@ -30,6 +30,12 @@
 6. PRでは`feature-ci`と`security`が成功していることを確認する。
 7. self-hosting用`.devcontainer-lock.json`は未公開versionへ先行更新しない。新versionのrelease後、必要に応じて別changeで`devcontainer upgrade`する。
 
+## Delegation and Owner control
+
+- Ownerが開発全体を統括し、Goal、優先順位、scope、レビュー時点、方針変更、pause/cancel、最終受入を決定する。ChatGPTはOwnerの方針に基づく委譲先であり、Claude/Codexは実行を委譲されるworkerとする。
+- Dispatcherは指示と結果の伝送を自動化する。Ownerのレビュー・優先順位決定・介入を置換しない。通常タスクの委譲範囲はOwnerが明示的に許可する。
+- merge、破壊的操作、本番操作、credential/admin、保護された評価資産のgateは明示的なOwner承認を維持する。GitHub actorだけを承認の証拠にしない。既存DevContainer内の信頼されたAgentをMVPの前提とし、同一UIDの強制隔離は保証しない。追加container・DinD・Docker socketを導入しない。Ownerが明示したpolicyと実タスク検証なしに自動実行を有効化しない。
+
 ## Documentation
 
 - READMEはrepositoryの目的、基本workflow、入口だけを記載する。

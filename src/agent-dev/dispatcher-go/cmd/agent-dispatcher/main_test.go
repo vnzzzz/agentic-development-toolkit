@@ -352,3 +352,52 @@ func TestExpiredTaskRecordedWithoutLaunch(t *testing.T) {
 		t.Fatal("expiry not persisted", err)
 	}
 }
+
+func TestInvalidSchemaUUIDRemainsRejectedAfterReload(t *testing.T) {
+	for _, variant := range []string{"extra", "missing", "replaced"} {
+		t.Run(variant, func(t *testing.T) {
+			dir, p, j, head := fixture(t)
+			c := comment(p, head)
+			var m map[string]any
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(c.Body, taskMarker)), &m); err != nil {
+				t.Fatal(err)
+			}
+			switch variant {
+			case "extra":
+				m["extra"] = "unsupported"
+			case "missing":
+				delete(m, "priority")
+			case "replaced":
+				delete(m, "priority")
+				m["extra"] = "unsupported"
+			}
+			body, err := json.Marshal(m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Body = taskMarker + string(body)
+			api := &fakeRemote{p: p, list: []Comment{c}}
+			neverLaunch := func(context.Context, Policy, Task) (Terminal, error) {
+				t.Fatal("rejected task launched")
+				return Terminal{}, nil
+			}
+			worked, err := runCycle(context.Background(), dir, p, j, api, neverLaunch)
+			if err != nil || worked || api.posts != 0 {
+				t.Fatal(worked, err, api.posts)
+			}
+			_, j, err = loadState(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rejected := j.Rejections[c.ID]; rejected.TaskID != taskID || rejected.Reason != "INVALID_TASK" || rejected.BodySHA != digest([]byte(c.Body)) {
+				t.Fatal("UUID or rejection evidence lost")
+			}
+			reused := comment(p, head)
+			reused.ID = 102
+			api.list = append(api.list, reused)
+			if _, err := runCycle(context.Background(), dir, p, j, api, neverLaunch); err == nil || api.posts != 0 {
+				t.Fatal("rejected UUID reused")
+			}
+		})
+	}
+}

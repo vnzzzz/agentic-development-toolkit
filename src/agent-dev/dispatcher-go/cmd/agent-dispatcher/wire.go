@@ -77,7 +77,13 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 		return t, err
 	}
 	m, err := protocol.DecodeFlat([]byte(strings.TrimPrefix(c.Body, taskMarker)))
-	if err != nil || len(m) != 9 {
+	if err != nil {
+		return t, errors.New("invalid task schema")
+	}
+	// Preserve an unambiguous UUID for rejection journaling even when the
+	// decoded object has the wrong field count. Never accept that schema.
+	t.ID, _ = m["task_id"].(string)
+	if len(m) != 9 {
 		return t, errors.New("invalid task schema")
 	}
 	s := func(k string) string { v, _ := m[k].(string); return v }

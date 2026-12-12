@@ -1,6 +1,9 @@
 BASE_IMAGE ?= mcr.microsoft.com/devcontainers/base:bookworm
 
+GO_MODULE := src/agent-dev/dispatcher-go
+
 SHELL_SCRIPTS := \
+	.devcontainer/setup-go.sh \
 	src/agent-dev/install.sh \
 	src/agent-dev/post-create.sh \
 	src/agent-dev/github-auth-lib.sh \
@@ -13,15 +16,20 @@ SHELL_SCRIPTS := \
 	test/agent-dev/test.sh \
 	test/release-version-check.sh
 
-.PHONY: validate test dispatcher-build
+.PHONY: validate test dispatcher-build dispatcher-check dispatcher-fmt
 
-validate:
+validate: dispatcher-check
 	jq -e . src/agent-dev/devcontainer-feature.json >/dev/null
 	bash -n $(SHELL_SCRIPTS)
 	shellcheck $(SHELL_SCRIPTS)
 	bash test/release-version-check.sh
-	cd src/agent-dev/dispatcher-go && CGO_ENABLED=0 GOTOOLCHAIN=local go test -v ./...
-	cd src/agent-dev/dispatcher-go && CGO_ENABLED=0 GOTOOLCHAIN=local go vet ./...
+dispatcher-check:
+	cd $(GO_MODULE) && test "$(GOTOOLCHAIN=local go env GOVERSION)" = "go$(awk '$1 == \"go\" {print $2}' go.mod)"
+	cd $(GO_MODULE) && CGO_ENABLED=0 GOTOOLCHAIN=local go test -v ./...
+	cd $(GO_MODULE) && CGO_ENABLED=0 GOTOOLCHAIN=local go vet ./...
+
+dispatcher-fmt:
+	cd $(GO_MODULE) && GOTOOLCHAIN=local go fmt ./...
 
 dispatcher-build:
 	bash scripts/build-dispatcher.sh

@@ -5,18 +5,27 @@
     "ghcr.io/vnzzzz/agentic-development-toolkit/agent-dev:1": {}
   },
   "remoteUser": "vscode",
-  "updateContentCommand": "npm install --global @devcontainers/cli@0.88.0",
+  "updateContentCommand": "bash .devcontainer/setup-go.sh && npm install --global @devcontainers/cli@0.88.0",
   "customizations": {
     "vscode": {
       "settings": {
         "terminal.integrated.defaultProfile.linux": "bash",
         "json.schemas": [
           {
-            "fileMatch": ["*/devcontainer-feature.json"],
+            "fileMatch": [
+              "*/devcontainer-feature.json"
+            ],
             "url": "https://raw.githubusercontent.com/devcontainers/spec/main/schemas/devContainerFeature.schema.json"
           }
         ]
-      }
+      },
+      "extensions": [
+        "golang.Go"
+      ]
     }
+  },
+  "remoteEnv": {
+    "PATH": "/home/vscode/.local/share/toolkit-go/current/bin:${containerEnv:PATH}",
+    "GOTOOLCHAIN": "local"
   }
 }

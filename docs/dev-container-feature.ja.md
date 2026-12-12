@@ -106,6 +106,21 @@ make test
 
 このリポジトリ自身のDev Containerは公開済み`agent-dev:1`を利用し、未公開バージョンを`.devcontainer-lock.json`へ先行反映しません。
 
+### Dispatcherの開発・保守
+
+Toolkit自身のDev ContainerはupdateContentCommandで `.devcontainer/setup-go.sh` を実行し、moduleの `go.mod` に記載されたexact Go SDKを導入します。公式archiveと公式公開SHA-256を照合してremote userのhome以下に保存し、導入済みversionは再利用します。sudo、追加container権限、host側install、consumer側Go SDKは不要です。標準Go VS Code extensionはToolkit workspaceだけに設定します。versionを別fileに重複記載せず、CIも同じmoduleから選びます。開発用PATHはToolkitのDev Containerだけで設定し、Featureには含めません。
+
+```bash
+go version
+make dispatcher-fmt    # Go source整形
+make dispatcher-check  # exact SDK・unit test・go vet
+make dispatcher-build  # 両release binaryとchecksum
+make validate          # repository全体の検証
+make test              # buildと実Feature結合test
+```
+
+Toolkit Dev Container内で実行します。Go更新時はgo.modのexact patch versionを変更し、bootstrapを再実行（またはDev Containerをrebuild）、validation・release note/security確認の上PRを作成します。旧SDKは自動削除しません。生成binaryはGit管理せず既存release workflowで再生成し、consumerは固定Feature artifactを利用してsource buildしません。Toolkit自身のagent-dev lockは公開後のOwner更新まで公開済みversionのまま維持します。
+
 ## 参考資料
 
 [^1]: [Dev Container Specification, Features](https://github.com/devcontainers/spec/blob/main/docs/specs/devcontainer-features.md)

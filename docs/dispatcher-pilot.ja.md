@@ -33,10 +33,10 @@ Ownerは別の信頼されたterminalから `owner_control.py stop --control-dir
 
 ## Read-only Goal pilot
 
-Claude Code 2.1.341でRead限定toolとstream-json出力によるREADMEの非対話実行が2026-12-12に成功しました。新規`goal_readonly.py`は検証済みflag、ローカル指定workspaceとexact Git origin/HEAD、必須のtask単位Owner permitと既存Journal、6 turn/120秒上限、既存Dispatcher Appによるtask取得を利用します。tracked/index差分とuntracked path名を実行前後で比較しますが、ignored file・既存untracked fileの内容までは検証しません。信頼されたworkspaceのhookは動作するため、敵対的codeのsandboxではありません。Journal・制御directoryはworkspace外に置き、機密fileや信頼されないtaskに使用しないでください。限定された最終結果は非公開制御directoryの`result.json`に保存し、CLIはstatusとdigestのみ出力します。`GOAL_CLI_OK`はCLI正常終了の観測であり、独立した受入やevaluatorによる達成の実証ではありません。任意のモデル出力を自動投稿する機能は未実装です。停止・drift・不明結果では後続予約を拒否し、照合のためJournalとpermitを保持します。
+Claude Code 2.1.341でRead限定toolとstream-json出力によるREADMEの非対話実行が2026-12-12に成功しました。新規`goal_readonly.py`は検証済みflag、ローカル指定workspaceとexact Git origin/HEAD、必須のtask単位Owner permitと既存Journal、6 turn/120秒上限、既存Dispatcher Appによるtask取得を利用します。tracked/index差分とuntracked path名を実行前後で比較しますが、ignored file・既存untracked fileの内容までは検証しません。信頼されたworkspaceのhookは動作するため、敵対的codeのsandboxではありません。Journal・制御directoryはworkspace外に置き、機密fileや信頼されないtaskに使用しないでください。限定された最終結果は非公開制御directoryの`result.json`に保存し、CLIはstatusとdigestのみ出力します。`GOAL_CLI_OK`はCLI正常終了の観測であり、独立した受入やevaluatorによる達成の実証ではありません。最終結果の投稿はOwnerが非公開`result.json`を確認し、投稿先への公開許可範囲に収まることを判断した上で、元タスクのlocatorとpublisher引数に加え、`result_publisher.py --control-dir ABS --approved-result-sha256 SHA --approve-publication`でexact SHA-256を承認します。既存Publisherがdigestとtask bindingを照合し、POSTを繰り返さず重複を照合します。モデル出力を自動承認する機能ではありません。旧固定Smokeの結果形式は不変です。停止・drift・不明結果では後続予約を拒否し、照合のためJournalとpermitを保持します。
 
 ## 残るgate
 
-既存Toolkit DevContainerで新adapterを検証し、限定的な結果投稿と最小の単一タスクqueue取得を実装します。自動queue取得には別途Ownerが有効化するpolicy（scope、優先順位、pause/stop、受入）が必要で、既定の自動起動は行いません。Pythonは手動検証の前提（Python 3.11以上の完全な標準ライブラリ）で、Feature組込みとreleaseは別作業です。
+既存Toolkit DevContainerで新adapterとレビュー済み結果投稿をまとめて検証し、その後に最小の単一タスクqueue取得を実装します。自動queue取得には別途Ownerが有効化するpolicy（scope、優先順位、pause/stop、受入）が必要で、既定の自動起動は行いません。Pythonは手動検証の前提（Python 3.11以上の完全な標準ライブラリ）で、Feature組込みとreleaseは別作業です。
 
 [GitHub App認証](github-agent-identity.ja.md)、[セキュリティ](../SECURITY.ja.md)を参照してください。

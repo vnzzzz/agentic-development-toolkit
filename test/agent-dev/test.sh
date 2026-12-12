@@ -138,6 +138,16 @@ persistent_profile=/var/lib/agentic-dev/github-apps/persistence-test
 [[ $(stat -c '%a' "$persistent_profile") == 700 ]]
 [[ $(stat -c '%a' "$persistent_profile/config.json") == 600 ]]
 [[ $(jq -r '.app_id' "$persistent_profile/config.json") == 123456 ]]
+[[ $(stat -c '%u:%a' /var/lib/agentic-dev/github-apps) == "$(id -u):700" ]]
+# Nonempty volume with wrong mode must not be silently repaired.
+chmod 0755 /var/lib/agentic-dev/github-apps
+if AGENT_GITHUB_APP_STORAGE=persistent agent-github-auth configure persistence-test 999999 >/dev/null 2>&1; then
+  echo 'ERROR: insecure nonempty credential volume accepted.' >&2
+  exit 1
+fi
+[[ $(stat -c '%a' /var/lib/agentic-dev/github-apps) == 755 ]]
+[[ $(jq -r '.app_id' "$persistent_profile/config.json") == 123456 ]]
+chmod 0700 /var/lib/agentic-dev/github-apps
 [[ ! -e "$HOME/.config/agent-dev/github-apps/persistence-test" ]]
 if AGENT_GITHUB_APP_STORAGE=persistent agent-github-auth configure .. 123456 >/dev/null 2>&1; then
   echo 'ERROR: path traversal profile accepted.' >&2

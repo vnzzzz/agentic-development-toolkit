@@ -34,30 +34,11 @@ normalize_auth_volume_ownership() {
 
 normalize_auth_volume_ownership
 
-# Only initialize an empty dedicated volume; never recursively change key ownership.
+# The same first-use initialization is used by configure (including Feature tests).
 if [[ ${AGENT_GITHUB_APP_STORAGE:-volatile} == persistent ]]; then
-  apps=/var/lib/agentic-dev/github-apps
-  if [[ -L $apps || -L /var/lib/agentic-dev ]] || ! mountpoint -q "$apps"; then
-    echo 'ERROR: GitHub App volume is missing or symlinked.' >&2
-    exit 1
-  fi
-  if [[ $(stat -c '%u:%a' "$apps") != "$(id -u):700" ]]; then
-    if [[ $(id -u) -eq 0 ]]; then
-      admin=()
-    else
-      admin=(sudo -n)
-    fi
-    existing=$("${admin[@]}" find "$apps" -mindepth 1 -maxdepth 1 -print -quit) || {
-      echo 'ERROR: cannot inspect GitHub App volume.' >&2
-      exit 1
-    }
-    if [[ -n $existing ]]; then
-      echo 'ERROR: existing GitHub App volume ownership/mode mismatch; Owner intervention required.' >&2
-      exit 1
-    fi
-    "${admin[@]}" chown "$(id -u):$(id -g)" "$apps"
-    "${admin[@]}" chmod 0700 "$apps"
-  fi
+  # shellcheck source=/dev/null
+  source /usr/local/lib/agent-dev/github-auth-lib.sh
+  agent_github_prepare_persistent_storage
 fi
 
 command -v codex >/dev/null || {

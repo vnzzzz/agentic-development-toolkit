@@ -61,6 +61,28 @@ agent_github_assert_no_symlink_components() {
   done
 }
 
+# First-use initialization only. Never repair or chown an existing credential tree.
+agent_github_prepare_persistent_storage() {
+  local apps existing
+  local -a admin=()
+  apps=$(agent_github_apps_root) || exit 1
+  [[ ${AGENT_GITHUB_APP_STORAGE:-volatile} == persistent ]] || \
+    agent_github_die 'persistent storage mode required'
+  agent_github_assert_no_symlink_components "$apps"
+  if [[ $(stat -c '%u:%a' "$apps") == "$(id -u):700" ]]; then
+    return
+  fi
+  if [[ $(id -u) -ne 0 ]]; then
+    admin=(sudo -n)
+  fi
+  existing=$("${admin[@]}" find "$apps" -mindepth 1 -maxdepth 1 -print -quit) || \
+    agent_github_die 'cannot inspect GitHub App volume'
+  [[ -z $existing ]] || \
+    agent_github_die 'existing GitHub App volume ownership/mode mismatch; Owner intervention required'
+  "${admin[@]}" chown "$(id -u):$(id -g)" "$apps"
+  "${admin[@]}" chmod 0700 "$apps"
+}
+
 agent_github_validate_profile_storage() {
   local profile=$1 config_root apps_root profile_dir config_path dir mode owner_uid
 

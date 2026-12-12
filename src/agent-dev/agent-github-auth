@@ -37,8 +37,7 @@ configure_profile() {
   if [[ ${AGENT_GITHUB_APP_STORAGE:-volatile} == volatile ]]; then
     directories=("$config_root" "$apps_root" "$profile_dir")
   else
-    [[ $(stat -c '%u:%a' "$apps_root") == "$(id -u):700" ]] || \
-      agent_github_die 'persistent GitHub App volume must be owned by current user with mode 0700'
+    agent_github_prepare_persistent_storage
   fi
   for dir in "${directories[@]}"; do
     [[ ! -L $dir ]] || agent_github_die "GitHub App config directory must not be a symlink: $dir"

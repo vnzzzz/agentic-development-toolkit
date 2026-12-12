@@ -66,4 +66,3 @@ func DecodeFlat(raw []byte) (map[string]any, error) {
 	}
 	return out, nil
 }
-

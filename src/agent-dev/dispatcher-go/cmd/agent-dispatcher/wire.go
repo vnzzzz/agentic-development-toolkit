@@ -13,80 +13,96 @@ import (
 	"github.com/vnzzzz/agentic-development-toolkit/dispatcher/internal/protocol"
 )
 
-const taskMarker="agent-dispatch/v2\n"
-const resultMarker="agent-dispatch-result/v2\n"
+const taskMarker = "agent-dispatch/v2\n"
+const resultMarker = "agent-dispatch-result/v2\n"
 
 var errStaleHead = errors.New("stale HEAD")
 var errTaskExpired = errors.New("task expired")
 
 type Comment struct {
-	ID int64 `json:"id"`
-	Body string `json:"body"`
+	ID       int64  `json:"id"`
+	Body     string `json:"body"`
 	IssueURL string `json:"issue_url"`
-	Created string `json:"created_at"`
-	Updated string `json:"updated_at"`
-	User struct {ID int64 `json:"id"` } `json:"user"`
+	Created  string `json:"created_at"`
+	Updated  string `json:"updated_at"`
+	User     struct {
+		ID int64 `json:"id"`
+	} `json:"user"`
 }
 
 type Task struct {
-	ID string
-	BaseSHA string
-	Prompt string
-	Profile string
-	Timeout int64
-	Priority int64
-	Expires time.Time
+	ID        string
+	BaseSHA   string
+	Prompt    string
+	Profile   string
+	Timeout   int64
+	Priority  int64
+	Expires   time.Time
 	CommentID int64
-	SHA string
+	SHA       string
 }
 
 func digest(data []byte) string {
-	h:=sha256.Sum256(data)
+	h := sha256.Sum256(data)
 	return hex.EncodeToString(h[:])
 }
 
-func decodeJSON(data []byte,out any)error {
-	return json.Unmarshal(data,out)
+func decodeJSON(data []byte, out any) error {
+	return json.Unmarshal(data, out)
 }
 
-func decodeStrict(data []byte,out any)error {
-	d:=json.NewDecoder(bytes.NewReader(data))
+func decodeStrict(data []byte, out any) error {
+	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if err:=d.Decode(out);err!=nil{return err}
-	if err:=d.Decode(new(any));err!=io.EOF{return errors.New("trailing data")}
+	if err := d.Decode(out); err != nil {
+		return err
+	}
+	if err := d.Decode(new(any)); err != io.EOF {
+		return errors.New("trailing data")
+	}
 	return nil
 }
 
-func issueURL(p Policy)string {
-	return "https://api.github.com/repos/"+p.Repo+"/issues/"+decimal(p.Issue)
+func issueURL(p Policy) string {
+	return "https://api.github.com/repos/" + p.Repo + "/issues/" + decimal(p.Issue)
 }
 
-func parseTask(c Comment,p Policy,head string,now time.Time)(Task,error) {
+func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	var t Task
-	if c.ID<=p.After || c.User.ID!=p.Author || c.IssueURL!=issueURL(p) ||
-		c.Created=="" || c.Created!=c.Updated || !strings.HasPrefix(c.Body,taskMarker) || len(c.Body)>16000 {
-		return t,errors.New("invalid task transport")
+	if c.ID <= p.After || c.User.ID != p.Author || c.IssueURL != issueURL(p) ||
+		c.Created == "" || c.Created != c.Updated || !strings.HasPrefix(c.Body, taskMarker) || len(c.Body) > 16000 {
+		return t, errors.New("invalid task transport")
 	}
-	if _,err:=time.Parse(time.RFC3339,c.Created);err!=nil{return t,err}
-	m,err:=protocol.DecodeFlat([]byte(strings.TrimPrefix(c.Body,taskMarker)))
-	if err!=nil || len(m)!=9 {return t,errors.New("invalid task schema")}
-	s:=func(k string)string{v,_:=m[k].(string);return v}
-	n:=func(k string)int64{v,_:=m[k].(int64);return v}
-	t=Task{ID:s("task_id"),BaseSHA:s("base_sha"),Prompt:s("prompt"),Timeout:n("timeout_seconds"),
-		Priority:n("priority"),Profile:s("profile"),CommentID:c.ID,SHA:digest([]byte(c.Body))}
+	if _, err := time.Parse(time.RFC3339, c.Created); err != nil {
+		return t, err
+	}
+	m, err := protocol.DecodeFlat([]byte(strings.TrimPrefix(c.Body, taskMarker)))
+	if err != nil || len(m) != 9 {
+		return t, errors.New("invalid task schema")
+	}
+	s := func(k string) string { v, _ := m[k].(string); return v }
+	n := func(k string) int64 { v, _ := m[k].(int64); return v }
+	t = Task{ID: s("task_id"), BaseSHA: s("base_sha"), Prompt: s("prompt"), Timeout: n("timeout_seconds"),
+		Priority: n("priority"), Profile: s("profile"), CommentID: c.ID, SHA: digest([]byte(c.Body))}
 	// Require the priority field even if it is zero.
-	_,priorityOK:=m["priority"].(int64)
-	t.Expires,err=time.Parse(time.RFC3339,s("expires_at"))
-	if err!=nil || n("version")!=2 || s("repo")!=p.Repo || t.Profile!=policyProfile(p) ||
+	_, priorityOK := m["priority"].(int64)
+	t.Expires, err = time.Parse(time.RFC3339, s("expires_at"))
+	if err != nil || n("version") != 2 || s("repo") != p.Repo || t.Profile != policyProfile(p) ||
 		!idRE.MatchString(t.ID) || !shaRE.MatchString(t.BaseSHA) ||
-		!priorityOK || t.Priority<0 || t.Priority>100 || t.Timeout<1 || t.Timeout>profileSeconds(p) ||
-		len(t.Prompt)>4000 || strings.TrimSpace(t.Prompt)=="" ||
-		strings.HasPrefix(strings.TrimSpace(t.Prompt),"/") || strings.ContainsRune(t.Prompt,0) {
-		return t,errors.New("invalid task fields or stale HEAD")
+		!priorityOK || t.Priority < 0 || t.Priority > 100 || t.Timeout < 1 || t.Timeout > profileSeconds(p) ||
+		len(t.Prompt) > 4000 || strings.TrimSpace(t.Prompt) == "" ||
+		strings.HasPrefix(strings.TrimSpace(t.Prompt), "/") || strings.ContainsRune(t.Prompt, 0) {
+		return t, errors.New("invalid task fields or stale HEAD")
 	}
 	// Policy expiry and task expiry are checked independently at launch.
-	if !now.Before(p.Expires) {return t,errStopped}
-	if !now.Before(t.Expires) {return t,errTaskExpired}
-	if t.BaseSHA!=head {return t,errStaleHead}
-	return t,nil
+	if !now.Before(p.Expires) {
+		return t, errStopped
+	}
+	if !now.Before(t.Expires) {
+		return t, errTaskExpired
+	}
+	if t.BaseSHA != head {
+		return t, errStaleHead
+	}
+	return t, nil
 }

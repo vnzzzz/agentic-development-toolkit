@@ -25,6 +25,7 @@ validate: dispatcher-check
 	bash test/release-version-check.sh
 dispatcher-check:
 	cd $(GO_MODULE) && test "$$(GOTOOLCHAIN=local go env GOVERSION)" = "go$$(awk '$$1 == "go" {print $$2}' go.mod)"
+	cd $(GO_MODULE) && unformatted="$$(gofmt -l .)" && test -z "$$unformatted" || { printf 'gofmt required for:\n%s\n' "$$unformatted" >&2; exit 1; }
 	cd $(GO_MODULE) && CGO_ENABLED=0 GOTOOLCHAIN=local go test -v ./...
 	cd $(GO_MODULE) && CGO_ENABLED=0 GOTOOLCHAIN=local go vet ./...
 

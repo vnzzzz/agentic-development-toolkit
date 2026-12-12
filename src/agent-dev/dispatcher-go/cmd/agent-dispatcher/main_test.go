@@ -136,3 +136,47 @@ func TestProcessBoundAndTerminal(t *testing.T){
 	if _,err:=parseTerminal(good);err!=nil{t.Fatal(err)}
 	if _,err:=parseTerminal(append(good,good...));err==nil{t.Fatal("duplicate terminal accepted")}
 }
+
+func TestValidationPolicyAndArgs(t *testing.T){
+	_,p,_,head:=fixture(t)
+	p.Profile="goal-validation"
+	p.MaxSeconds=3600
+	p.MaxTurns=40
+	p.ValidationCommands=[]string{"make dispatcher-check","git status --short"}
+	if err:=validateProfile(p);err!=nil{t.Fatal(err)}
+	c:=comment(p,head)
+	c.Body=strings.Replace(c.Body,"goal-readonly","goal-validation",1)
+	task,err:=parseTask(c,p,head,time.Now());if err!=nil{t.Fatal(err)}
+	args,err:=claudeArgs(p,task);if err!=nil{t.Fatal(err)}
+	joined:=strings.Join(args,"\n")
+	for _,want:=range []string{"Read,Glob,Grep,Bash","Bash(make dispatcher-check)","Bash(git status --short)","40","\n/goal "}{
+		if !strings.Contains(joined,want){t.Fatalf("missing %s",want)}
+	}
+	for _,bad:=range []string{"*","git *","make test; echo x","$(id)","Bash(foo)"}{
+		badPolicy:=p;badPolicy.ValidationCommands=[]string{bad}
+		if validateProfile(badPolicy)==nil{t.Fatalf("accepted %q",bad)}
+	}
+	p.Profile="goal-readonly"
+	if _,err:=claudeArgs(p,task);err==nil{t.Fatal("profile escalation")}
+}
+
+func TestValidationBoundedResult(t *testing.T){
+	data:=[]byte("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":25,\"result\":\"ok\"}")
+	if _,err:=parseTerminal(data);err==nil{t.Fatal("read-only turn limit ignored")}
+	if _,err:=parseTerminalBound(data,40);err!=nil{t.Fatal(err)}
+}
+
+func TestValidationSubprocessAndWorkspaceDrift(t *testing.T){
+	dir,p,_,head:=fixture(t)
+	p.Profile="goal-validation"
+	p.MaxSeconds=30
+	p.MaxTurns=40
+	p.ValidationCommands=[]string{"git status --short"}
+	p.Claude=filepath.Join(dir,"fake-claude")
+	task:=Task{Profile:p.Profile,BaseSHA:head,Timeout:10,Prompt:"Validate"}
+	script:="#!/bin/sh\nset -eu\nprintf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":25,\"result\":\"ok\"}'\n"
+	if err:=os.WriteFile(p.Claude,[]byte(script),0700);err!=nil{t.Fatal(err)}
+	if _,err:=execute(context.Background(),p,task);err!=nil{t.Fatal(err)}
+	if err:=os.WriteFile(p.Claude,[]byte(strings.Replace(script,"set -eu\n","set -eu\ntouch untracked.txt\n",1)),0700);err!=nil{t.Fatal(err)}
+	if _,err:=execute(context.Background(),p,task);err==nil{t.Fatal("workspace drift ignored")}
+}

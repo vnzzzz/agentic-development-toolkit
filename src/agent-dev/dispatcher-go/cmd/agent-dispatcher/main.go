@@ -199,7 +199,7 @@ func runCycle(ctx context.Context,dir string,p Policy,j *Journal,api remote,laun
 		return false,errors.New("execution uncertain; owner review required")
 	}
 	fields:=map[string]any{"version":2,"repo":p.Repo,"task_id":t.ID,"comment_id":t.CommentID,
-		"task_sha256":t.SHA,"state":"COMPLETED","outcome":"GOAL_CLI_OK","num_turns":terminal.Turns,
+		"task_sha256":t.SHA,"profile":t.Profile,"state":"COMPLETED","outcome":"GOAL_CLI_OK","num_turns":terminal.Turns,
 		"result_sha256":digest([]byte(terminal.Result))}
 	if p.PublishText{fields["result"]=terminal.Result}
 	body,err:=json.Marshal(fields)

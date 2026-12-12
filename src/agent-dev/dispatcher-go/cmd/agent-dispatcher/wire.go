@@ -29,6 +29,7 @@ type Task struct {
 	ID string
 	BaseSHA string
 	Prompt string
+	Profile string
 	Timeout int64
 	Priority int64
 	Expires time.Time
@@ -69,13 +70,13 @@ func parseTask(c Comment,p Policy,head string,now time.Time)(Task,error) {
 	s:=func(k string)string{v,_:=m[k].(string);return v}
 	n:=func(k string)int64{v,_:=m[k].(int64);return v}
 	t=Task{ID:s("task_id"),BaseSHA:s("base_sha"),Prompt:s("prompt"),Timeout:n("timeout_seconds"),
-		Priority:n("priority"),CommentID:c.ID,SHA:digest([]byte(c.Body))}
+		Priority:n("priority"),Profile:s("profile"),CommentID:c.ID,SHA:digest([]byte(c.Body))}
 	// Require the priority field even if it is zero.
 	_,priorityOK:=m["priority"].(int64)
 	t.Expires,err=time.Parse(time.RFC3339,s("expires_at"))
-	if err!=nil || n("version")!=2 || s("repo")!=p.Repo || s("profile")!="goal-readonly" ||
+	if err!=nil || n("version")!=2 || s("repo")!=p.Repo || t.Profile!=policyProfile(p) ||
 		!idRE.MatchString(t.ID) || !shaRE.MatchString(t.BaseSHA) ||
-		!priorityOK || t.Priority<0 || t.Priority>100 || t.Timeout<1 || t.Timeout>120 ||
+		!priorityOK || t.Priority<0 || t.Priority>100 || t.Timeout<1 || t.Timeout>profileSeconds(p) ||
 		len(t.Prompt)>4000 || strings.TrimSpace(t.Prompt)=="" ||
 		strings.HasPrefix(strings.TrimSpace(t.Prompt),"/") || strings.ContainsRune(t.Prompt,0) {
 		return t,errors.New("invalid task fields or stale HEAD")

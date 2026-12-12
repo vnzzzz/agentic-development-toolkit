@@ -22,7 +22,7 @@ var (
 )
 
 // Local policy is an explicit, expiring delegation, never inferred from a
-// GitHub actor. The first release supports only the trusted read-only profile.
+// GitHub actor. Validation commands are locally authorized, not remote flags.
 type Policy struct {
 	Version int `json:"version"`
 	Repo string `json:"repo"`
@@ -34,6 +34,10 @@ type Policy struct {
 	Claude string `json:"claude"`
 	Expires time.Time `json:"expires_at"`
 	PublishText bool `json:"publish_text"`
+	Profile string `json:"profile,omitempty"`
+	ValidationCommands []string `json:"validation_commands,omitempty"`
+	MaxSeconds int64 `json:"max_seconds,omitempty"`
+	MaxTurns int `json:"max_turns,omitempty"`
 }
 
 type Record struct {
@@ -128,6 +132,7 @@ func validatePolicy(p Policy, dir string) error {
 		!filepath.IsAbs(p.Workspace) || !filepath.IsAbs(p.Claude) || p.Expires.IsZero() {
 		return errors.New("invalid local policy")
 	}
+	if err := validateProfile(p); err != nil { return err }
 	root, err := filepath.EvalSymlinks(p.Workspace)
 	if err != nil || root != p.Workspace { return errors.New("canonical workspace required") }
 	rel, err := filepath.Rel(root, dir)

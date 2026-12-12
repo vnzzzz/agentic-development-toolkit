@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -110,18 +110,20 @@ type Terminal struct {
 func execute(ctx context.Context,p Policy,t Task)(Terminal,error) {
 	before,signature,err:=workspaceState(ctx,p)
 	if err!=nil || before!=t.BaseSHA {return Terminal{},errors.New("workspace changed before launch")}
-	data,err:=runCommand(ctx,time.Duration(t.Timeout)*time.Second,4<<20,p.Workspace,agentEnv(),nil,p.Claude,
-		"--print","--permission-mode","dontAsk","--tools","Read","--allowedTools","Read","--strict-mcp-config",
-		"--max-turns","6","--output-format","stream-json","--verbose","/goal "+t.Prompt)
+	args,err:=claudeArgs(p,t)
+	if err!=nil{return Terminal{},err}
+	data,err:=runCommand(ctx,time.Duration(t.Timeout)*time.Second,16<<20,p.Workspace,agentEnv(),nil,p.Claude,args...)
 	if err!=nil {return Terminal{},err}
-	result,err:=parseTerminal(data)
+	result,err:=parseTerminalBound(data,profileTurns(p))
 	if err!=nil{return Terminal{},err}
 	after,signatureAfter,err:=workspaceState(ctx,p)
 	if err!=nil || before!=after || signature!=signatureAfter {return Terminal{},errors.New("workspace drift")}
 	return result,nil
 }
 
-func parseTerminal(data []byte)(Terminal,error) {
+func parseTerminal(data []byte)(Terminal,error) {return parseTerminalBound(data,6)}
+
+func parseTerminalBound(data []byte, maxTurns int)(Terminal,error) {
 	var terminal Terminal
 	count:=0
 	lines:=bytes.Split(bytes.TrimSpace(data),[]byte("\n"))
@@ -135,13 +137,65 @@ func parseTerminal(data []byte)(Terminal,error) {
 		}
 	}
 	if count!=1 || terminal.Subtype!="success" || terminal.Error==nil || *terminal.Error ||
-		terminal.Turns<1 || terminal.Turns>6 || len(terminal.Denied)>0 ||
+		terminal.Turns<1 || terminal.Turns>maxTurns || len(terminal.Denied)>0 ||
 		len(terminal.Result)>16384 || strings.TrimSpace(terminal.Result)=="" {
 		return terminal,fmt.Errorf("invalid CLI result")
 	}
 	return terminal,nil
 }
 
-func executablePath(path string) bool {
-	return filepath.IsAbs(path)
+func policyProfile(p Policy) string {
+	if p.Profile=="" {return "goal-readonly"}
+	return p.Profile
+}
+
+func profileSeconds(p Policy) int64 {
+	if policyProfile(p)=="goal-validation" {return p.MaxSeconds}
+	return 120
+}
+
+func profileTurns(p Policy) int {
+	if policyProfile(p)=="goal-validation" {return p.MaxTurns}
+	return 6
+}
+
+func validateProfile(p Policy) error {
+	switch policyProfile(p) {
+	case "goal-readonly":
+		if len(p.ValidationCommands)!=0 || p.MaxSeconds!=0 || p.MaxTurns!=0 {
+			return errors.New("read-only profile cannot authorize validation commands")
+		}
+	case "goal-validation":
+		if p.MaxSeconds<1 || p.MaxSeconds>14400 || p.MaxTurns<1 || p.MaxTurns>200 ||
+			len(p.ValidationCommands)<1 || len(p.ValidationCommands)>32 {
+			return errors.New("invalid validation bounds")
+		}
+		// Literal locally authored rules, not an independent shell sandbox.
+		for _,cmd:=range p.ValidationCommands {
+			if len(cmd)>256 || strings.TrimSpace(cmd)!=cmd || cmd=="" ||
+				strings.ContainsAny(cmd,"*?[](){}|;&<>$\\\r\n\x00") || strings.ContainsRune(cmd,96) {
+				return errors.New("invalid literal validation command")
+			}
+		}
+	default:return errors.New("unknown profile")
+	}
+	return nil
+}
+
+func claudeArgs(p Policy,t Task)([]string,error) {
+	if err:=validateProfile(p);err!=nil{return nil,err}
+	if t.Profile!=policyProfile(p) || t.Timeout<1 || t.Timeout>profileSeconds(p) {
+		return nil,errors.New("task outside local profile")
+	}
+	tools:="Read"
+	allowed:=[]string{"Read"}
+	if t.Profile=="goal-validation" {
+		tools="Read,Glob,Grep,Bash"
+		allowed=append(allowed,"Glob","Grep")
+		for _,cmd:=range p.ValidationCommands {allowed=append(allowed,"Bash("+cmd+")")}
+	}
+	args:=[]string{"--print","--permission-mode","dontAsk","--tools",tools,"--allowedTools"}
+	args=append(args,allowed...)
+	return append(args,"--strict-mcp-config","--max-turns",strconv.Itoa(profileTurns(p)),
+		"--output-format","stream-json","--verbose","/goal "+t.Prompt),nil
 }

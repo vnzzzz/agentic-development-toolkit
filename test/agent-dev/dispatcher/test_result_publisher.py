@@ -1,4 +1,6 @@
 import sys
+import hashlib
+import json
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -25,7 +27,7 @@ class PublisherTests(unittest.TestCase):
                         state="COMPLETED", outcome="SMOKE_OK",
                         reserved_at="2026-12-12T02:01:38+00:00",
                         finished_at="2026-12-12T02:01:42+00:00")
-        self.report = dict(self.row, queue_issue=50)
+        self.report = dict(self.row, queue_issue=50, profile="smoke-no-tools")
         self.comments = []
         self.posts = 0
 
@@ -37,10 +39,10 @@ class PublisherTests(unittest.TestCase):
         self.comments.append(record)
         return record
 
-    def run_publish(self, post=None):
+    def run_publish(self, post=None, **kwargs):
         return publish(self.row, self.report, journal=self.journal,
                        publisher_id=42, list_comments=lambda *_: self.comments,
-                       create_comment=post or self.post, verify_identity=lambda *_: None)
+                       create_comment=post or self.post, verify_identity=lambda *_: None, **kwargs)
 
     def test_post_then_reconcile_without_duplicate(self):
         self.assertEqual(self.run_publish()["comment_id"], 456)
@@ -88,6 +90,52 @@ class PublisherTests(unittest.TestCase):
                     verify_identity=wrong)
         self.assertEqual(self.posts, 0)
         self.assertEqual(list(self.journal.parent.iterdir()), [self.journal])
+
+    def goal_result(self):
+        self.row["outcome"] = "GOAL_CLI_OK"
+        self.report["profile"] = "goal-readonly"
+        directory = self.journal.parent / "control"
+        directory.mkdir(mode=0o700)
+        path = directory / "result.json"
+        payload = json.dumps({"version": 1, "task_id": TASK,
+                              "task_sha256": self.row["task_sha256"],
+                              "approval_sha256": self.row["approval_sha256"],
+                              "num_turns": 2, "result": "reviewed public result"}).encode()
+        path.write_bytes(payload)
+        path.chmod(0o600)
+        return directory, hashlib.sha256(payload).hexdigest()
+
+    def test_reviewed_goal_publication_reconciles(self):
+        directory, digest = self.goal_result()
+        kwargs = dict(control_dir=directory, approved_result_sha256=digest)
+        self.assertEqual(self.run_publish(**kwargs)["comment_id"], 456)
+        self.assertEqual(self.run_publish(**kwargs)["comment_id"], 456)
+        record = json.loads(self.comments[0]["body"].split("\n", 1)[1])
+        self.assertEqual(record["result"], "reviewed public result")
+        self.assertEqual(record["result_sha256"], digest)
+        self.assertEqual(self.posts, 1)
+
+    def test_goal_missing_review_or_modified_result_never_posts(self):
+        directory, digest = self.goal_result()
+        with self.assertRaises(PublishError):
+            self.run_publish()
+        path = directory / "result.json"
+        path.write_bytes(path.read_bytes() + b" ")
+        with self.assertRaises(PublishError):
+            self.run_publish(control_dir=directory, approved_result_sha256=digest)
+        self.assertEqual(self.posts, 0)
+
+    def test_goal_wrong_task_binding_never_posts(self):
+        directory, _ = self.goal_result()
+        path = directory / "result.json"
+        payload = json.loads(path.read_bytes())
+        payload["task_id"] = "other"
+        data = json.dumps(payload).encode()
+        path.write_bytes(data)
+        with self.assertRaises(PublishError):
+            self.run_publish(control_dir=directory,
+                             approved_result_sha256=hashlib.sha256(data).hexdigest())
+        self.assertEqual(self.posts, 0)
 
     def test_wrong_digest_or_nonterminal_never_posts(self):
         self.report["approval_sha256"] = "c"*64

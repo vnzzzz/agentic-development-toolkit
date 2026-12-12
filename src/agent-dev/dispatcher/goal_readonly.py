@@ -102,6 +102,9 @@ def execute_goal(comment, *, expectations, approved_sha256, db, executable,
     if not isinstance(env, dict) or set(env) - set(ENV_KEYS):
         raise ValueError("unexpected environment key")
     control_dir = directory(control_dir)
+    root = Path(workspace).resolve(strict=True)
+    if control_dir.is_relative_to(root) or Path(db).resolve(strict=True).is_relative_to(root):
+        raise ValueError("journal and control directory must be outside workspace")
 
     def stop_requested():
         return stopped(control_dir, task_id=report["task_id"],

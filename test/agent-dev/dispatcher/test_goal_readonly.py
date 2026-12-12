@@ -102,6 +102,12 @@ class GoalTests(unittest.TestCase):
         with self.assertRaises(journal.JournalError):
             self.execute()
 
+    def test_control_dir_inside_workspace_denied(self):
+        self.control.rename(self.workspace / "control")
+        self.control = self.workspace / "control"
+        with self.assertRaises(ValueError):
+            self.execute()
+
     def test_wrong_workspace_origin_denied(self):
         self.git("remote", "set-url", "origin", "https://github.com/other/repo.git")
         with self.assertRaises(ValueError):

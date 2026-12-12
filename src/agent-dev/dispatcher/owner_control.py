@@ -32,15 +32,15 @@ def directory(path):
     return path
 
 
-def read_private(path):
+def read_private(path, *, limit=4096):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > 4096):
+                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_size > limit):
             raise ControlError("invalid owner control file")
-        data = stream.read(4097)
-    if len(data) > 4096:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
         raise ControlError("oversized owner control file")
     return data
 

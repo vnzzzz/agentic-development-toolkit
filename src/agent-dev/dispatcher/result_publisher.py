@@ -1,6 +1,6 @@
-"""Explicit fixed-smoke result publisher; trusted control plane only.
+"""Explicit fixed-smoke or reviewed read-only Goal result publisher.
 
-Never invoke from the worker. No raw output, automatic POST retry, or
+Never invoke from the worker. No raw transcript, automatic POST retry, or
 arbitrary destinations. A durable intent makes ambiguous writes read-only
 on subsequent calls. The owner must protect the journal and intent directory.
 """
@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -16,6 +17,10 @@ from pathlib import Path
 
 from inspect_task import inspect_record, unique_object, valid_repo
 from journal import JournalError, status
+from owner_control import directory, read_private, ControlError
+
+MAX_GOAL_RESULT_BYTES = 16384
+MAX_GOAL_PAYLOAD_BYTES = 100000
 
 MARKER = "agent-dispatch-result/v1\n"
 GH_WRAPPER = "/usr/local/lib/agent-dev/auth-bin/gh"
@@ -81,15 +86,46 @@ def post_comment(repo, issue, body):
                    "--input", "-", body=json.dumps({"body": body}))
 
 
-def encode_result(row, report):
-    if (row["state"], row["outcome"]) != ("COMPLETED", "SMOKE_OK"):
-        raise PublishError("only completed fixed smoke results are supported")
+def reviewed_goal_result(row, control_dir, approved_result_sha256):
+    if (control_dir is None or not isinstance(approved_result_sha256, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", approved_result_sha256)):
+        raise PublishError("explicit reviewed result digest required")
+    path = directory(control_dir)
+    payload = read_private(path / "result.json", limit=MAX_GOAL_PAYLOAD_BYTES)
+    digest = hashlib.sha256(payload).hexdigest()
+    if digest != approved_result_sha256:
+        raise PublishError("reviewed result digest mismatch")
+    result = json.loads(payload, object_pairs_hook=unique_object)
+    if (not isinstance(result, dict)
+            or set(result) != {"version", "task_id", "task_sha256", "approval_sha256",
+                               "num_turns", "result"}
+            or type(result["version"]) is not int or result["version"] != 1
+            or any(result[k] != row[k] for k in ("task_id", "task_sha256", "approval_sha256"))
+            or type(result["num_turns"]) is not int or not 1 <= result["num_turns"] <= 6
+            or not isinstance(result["result"], str) or not result["result"].strip()
+            or len(result["result"].encode("utf-8")) > MAX_GOAL_RESULT_BYTES):
+        raise PublishError("invalid reviewed result")
+    # The owner has explicitly reviewed the exact bytes for this publication.
+    # No stream, prompt, tool outputs, or unreviewed text is posted.
+    return {"result_sha256": digest, "num_turns": result["num_turns"],
+            "result": result["result"]}
+
+
+def encode_result(row, report, *, control_dir=None, approved_result_sha256=None):
     for key in ("task_id", "repo", "queue_repo", "comment_id", "task_sha256",
                 "approval_sha256"):
         if row[key] != report[key]:
             raise PublishError("journal and task disagree")
-    return MARKER + json.dumps({"version": 1, **{k: row[k] for k in FIELDS}},
-                               sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    fields = {"version": 1, **{k: row[k] for k in FIELDS}}
+    profile = report.get("profile")
+    if (row["state"], row["outcome"], profile) == ("COMPLETED", "SMOKE_OK", "smoke-no-tools"):
+        if control_dir is not None or approved_result_sha256 is not None:
+            raise PublishError("unexpected Goal publication parameters")
+    elif (row["state"], row["outcome"], profile) == ("COMPLETED", "GOAL_CLI_OK", "goal-readonly"):
+        fields.update(reviewed_goal_result(row, control_dir, approved_result_sha256))
+    else:
+        raise PublishError("unsupported completed result")
+    return MARKER + json.dumps(fields, sort_keys=True, separators=(",", ":"), ensure_ascii=(profile == "smoke-no-tools"))
 
 
 def matching_comment(comments, *, body, task_id, publisher_id, issue_url):
@@ -124,15 +160,17 @@ def matching_comment(comments, *, body, task_id, publisher_id, issue_url):
 
 
 def publish(row, report, *, journal, publisher_id, list_comments=read_comments,
-            create_comment=post_comment, verify_identity=verify_publisher):
+            create_comment=post_comment, verify_identity=verify_publisher,
+            control_dir=None, approved_result_sha256=None):
     if type(publisher_id) is not int or publisher_id < 1:
         raise PublishError("invalid publisher identity")
-    body = encode_result(row, report)
+    body = encode_result(row, report, control_dir=control_dir,
+                         approved_result_sha256=approved_result_sha256)
     repo, issue = report["queue_repo"], report["queue_issue"]
     verify_identity(publisher_id, repo)
     issue_url = f"https://api.github.com/repos/{repo}/issues/{issue}"
-    intent = Path(journal).resolve(strict=True).with_name(
-        Path(journal).name + "." + row["task_id"] + ".publish-intent")
+    journal_path = Path(journal).resolve(strict=True)
+    intent = journal_path.with_name(journal_path.name + "." + row["task_id"] + ".publish-intent")
     payload = json.dumps({"version": 1, "publisher_id": publisher_id,
                           "issue_url": issue_url,
                           "body_sha256": hashlib.sha256(body.encode()).hexdigest()},
@@ -196,6 +234,8 @@ def main():
     parser.add_argument("--author-id", type=int, required=True)
     parser.add_argument("--base-sha", required=True)
     parser.add_argument("--publisher-id", type=int, required=True)
+    parser.add_argument("--control-dir", type=Path)
+    parser.add_argument("--approved-result-sha256")
     parser.add_argument("--approve-publication", action="store_true", required=True)
     args = parser.parse_args()
     try:
@@ -210,13 +250,14 @@ def main():
             comment, repo=args.repo, queue_repo=args.queue_repo,
             queue_issue=args.queue_issue, comment_id=args.comment_id,
             author_id=args.author_id, base_sha=args.base_sha,
-            profiles=["smoke-no-tools"], now=datetime.fromisoformat(row["reserved_at"]),
+            profiles=["smoke-no-tools", "goal-readonly"], now=datetime.fromisoformat(row["reserved_at"]),
         )
         print(json.dumps(publish(row, report, journal=args.journal,
-                                 publisher_id=args.publisher_id), sort_keys=True))
+                                 publisher_id=args.publisher_id, control_dir=args.control_dir,
+                                 approved_result_sha256=args.approved_result_sha256), sort_keys=True))
         return 0
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError,
-            RecursionError, sqlite3.Error, JournalError, PublishError):
+            RecursionError, sqlite3.Error, JournalError, PublishError, ControlError):
         print("publication rejected or uncertain; do not reset intent or retry POST",
               file=sys.stderr)
         return 1

@@ -74,7 +74,7 @@ func parseTask(c Comment,p Policy,head string,now time.Time)(Task,error) {
 	_,priorityOK:=m["priority"].(int64)
 	t.Expires,err=time.Parse(time.RFC3339,s("expires_at"))
 	if err!=nil || n("version")!=2 || s("repo")!=p.Repo || s("profile")!="goal-readonly" ||
-		!idRE.MatchString(t.ID) || !shaRE.MatchString(t.BaseSHA) || t.BaseSHA!=head ||
+		!idRE.MatchString(t.ID) || !shaRE.MatchString(t.BaseSHA) ||
 		!priorityOK || t.Priority<0 || t.Priority>100 || t.Timeout<1 || t.Timeout>120 ||
 		len(t.Prompt)>4000 || strings.TrimSpace(t.Prompt)=="" ||
 		strings.HasPrefix(strings.TrimSpace(t.Prompt),"/") || strings.ContainsRune(t.Prompt,0) {
@@ -82,5 +82,6 @@ func parseTask(c Comment,p Policy,head string,now time.Time)(Task,error) {
 	}
 	// Policy expiry and task expiry are checked independently at launch.
 	if !now.Before(t.Expires) || !now.Before(p.Expires) {return t,errStopped}
+	if t.BaseSHA!=head {return t,errors.New("stale HEAD")}
 	return t,nil
 }

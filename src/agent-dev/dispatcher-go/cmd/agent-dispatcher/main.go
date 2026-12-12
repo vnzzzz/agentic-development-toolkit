@@ -17,6 +17,8 @@ import (
 
 const ghPath="/usr/local/lib/agent-dev/auth-bin/gh"
 
+var version = "dev"
+
 func decimal(n int64)string{return strconv.FormatInt(n,10)}
 
 type github struct{p Policy}
@@ -204,6 +206,7 @@ func runCycle(ctx context.Context,dir string,p Policy,j *Journal,api remote,laun
 	if err!=nil{return false,err}
 	r.State="READY"
 	r.Outcome="GOAL_CLI_OK"
+	r.Result=terminal.Result
 	r.Body=resultMarker+string(body)
 	if err=transition(dir,j,r);err!=nil{return false,err}
 	return true,publish(ctx,dir,j,p,r,api)
@@ -250,6 +253,7 @@ func run(dir string,wait time.Duration)error {
 }
 
 func cli(args []string)error {
+	if len(args)==1 && (args[0]=="--version" || args[0]=="version") {fmt.Println("agent-dispatcher "+version);return nil}
 	if len(args)==0{return errors.New("usage: agent-dispatcher init|run|status|stop --state ABS")}
 	fs:=flag.NewFlagSet(args[0],flag.ContinueOnError)
 	dir:=fs.String("state","","absolute private state directory")
@@ -276,7 +280,7 @@ func cli(args []string)error {
 		_,j,err:=loadState(*dir)
 		if err!=nil{return err}
 		// Never dump model text or task content from status.
-		for id,r:=range j.Records{r.Body="";j.Records[id]=r}
+		for id,r:=range j.Records{r.Body="";r.Result="";j.Records[id]=r}
 		return json.NewEncoder(os.Stdout).Encode(j)
 	default:return errors.New("unknown command")
 	}

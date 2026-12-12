@@ -43,6 +43,7 @@ type Record struct {
 	State string `json:"state"`
 	Outcome string `json:"outcome,omitempty"`
 	Body string `json:"body,omitempty"`
+	Result string `json:"result,omitempty"`
 	RemoteID int64 `json:"remote_id,omitempty"`
 }
 
@@ -74,7 +75,7 @@ func canonicalDir(path string) error {
 
 func readPrivate(path string, limit int64) ([]byte, error) {
 	if err := privateInfo(path, 0600, false); err != nil { return nil, err }
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil { return nil, err }
 	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
@@ -205,7 +206,7 @@ func lockState(dir string) (*os.File,error) {
 	if err := canonicalDir(dir); err != nil { return nil,err }
 	path := filepath.Join(dir,"lock")
 	if err := privateInfo(path,0600,false); err != nil { return nil,err }
-	fd,err:=syscall.Open(path,syscall.O_RDWR|syscall.O_NOFOLLOW,0)
+	fd,err:=syscall.Open(path,syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC,0)
 	if err!=nil { return nil,err }
 	f:=os.NewFile(uintptr(fd),path)
 	if err=syscall.Flock(fd,syscall.LOCK_EX|syscall.LOCK_NB); err!=nil {

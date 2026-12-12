@@ -17,6 +17,7 @@
 | Claude Code VS Code extension | `anthropic.claude-code` | Unpinned | Uses the Marketplace version[^5] |
 | ChatGPT VS Code extension | `openai.chatgpt` | Unpinned | Uses the Marketplace version[^5] |
 | [vnzzzz/agent-skills](https://github.com/vnzzzz/agent-skills) | Default branch | Unpinned | Installed for Claude Code / Codex at post-create time |
+| `agent-dispatcher` | Bundled static Linux amd64/arm64 executable | Feature version | Opt-in Go Dispatcher; no extra runtime or automatic startup ([pilot](dispatcher-pilot.md)) |
 | Base tools | OS package repository | Unpinned | `git`, `curl`, `jq`, `make`, `openssl`, `shellcheck`, `unzip`, `zip`, and others |
 
 `src/agent-dev/devcontainer-feature.json` is canonical for the Claude Code / Codex CLI version options. Both default to the npm `latest` dist-tag; an exact version can still be specified. Installation verifies version equality when an exact version is requested.
@@ -50,7 +51,7 @@ The Node Feature's nvm-managed npm prefix remains unchanged; do not set `NPM_CON
 
 `agent-dev:1` does not automatically move to `2.x`.
 
-The supported target is Debian / Ubuntu-based Dev Containers. See the official documentation for the Dev Container Feature specification.[^1][^2]
+The supported target is Debian / Ubuntu-based Linux amd64 or arm64 Dev Containers. See the official documentation for the Dev Container Feature specification.[^1][^2]
 
 ## Installation
 
@@ -92,7 +93,7 @@ Published exact versions are never overwritten.
 
 ## Development and release
 
-Implementation lives under `src/agent-dev/`; real-container tests live under `test/agent-dev/`.
+Implementation lives under `src/agent-dev/`; real-container tests live under `test/agent-dev/`. Dispatcher requires the exact Go toolchain in `src/agent-dev/dispatcher-go/go.mod` only when building from source. `make test` builds both binaries before running the Feature integration test. The existing manual release workflow builds and checks them before publication; consumer installation checks the bundled checksums.
 
 ```bash
 make validate

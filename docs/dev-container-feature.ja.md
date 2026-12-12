@@ -17,6 +17,7 @@
 | Claude Code VS Code拡張 | `anthropic.claude-code` | 未固定 | Marketplace版を利用[^5] |
 | ChatGPT VS Code拡張 | `openai.chatgpt` | 未固定 | Marketplace版を利用[^5] |
 | [vnzzzz/agent-skills](https://github.com/vnzzzz/agent-skills) | 既定ブランチ | 未固定 | post-create時点の内容をClaude Code / Codexへ導入 |
+| `agent-dispatcher` | 同梱static Linux amd64/arm64 executable | Feature version | 任意起動のGo Dispatcher。追加runtime・自動起動なし（[試作](dispatcher-pilot.ja.md)） |
 | 基本ツール | OSパッケージリポジトリ | 未固定 | `git`、`curl`、`jq`、`make`、`openssl`、`shellcheck`、`unzip`、`zip`等 |
 
 Claude Code / Codex CLIのバージョン指定は`src/agent-dev/devcontainer-feature.json`を正本とします。既定値はどちらもnpmの`latest`タグで、具体的なバージョンも指定できます。固定指定した場合、インストール時にバージョン一致を確認します。
@@ -50,7 +51,7 @@ Node Featureが管理するnvmのnpm prefixは変更しません。`NPM_CONFIG_P
 
 `agent-dev:1`は`2.x`へ自動移行しません。
 
-対象はDebian / Ubuntu系のDev Containerです。Dev Container Featureの仕様は公式資料を参照してください。[^1][^2]
+対象はDebian / Ubuntu系のLinux amd64またはarm64 Dev Containerです。Dev Container Featureの仕様は公式資料を参照してください。[^1][^2]
 
 ## 導入
 
@@ -92,7 +93,7 @@ devcontainer upgrade
 
 ## 開発とリリース
 
-実装は`src/agent-dev/`、実コンテナを使うテストは`test/agent-dev/`にあります。
+実装は`src/agent-dev/`、実コンテナを使うテストは`test/agent-dev/`にあります。Dispatcherのsource build時のみ`src/agent-dev/dispatcher-go/go.mod`で固定したGo toolchainを使用します。`make test`は両binaryをbuildしてからFeature結合testを行います。既存手動release workflowでbuild・検証して公開し、consumer installは同梱checksumを確認します。
 
 ```bash
 make validate

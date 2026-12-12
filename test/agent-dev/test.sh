@@ -86,6 +86,25 @@ command -v agent-github-credential >/dev/null
 [[ -x /usr/local/lib/agent-dev/real-bin/gh ]]
 [[ -x /usr/local/lib/agent-dev/real-bin/git ]]
 agent-github-auth --help >/dev/null
+command -v agent-dispatcher >/dev/null
+[[ $(command -v agent-dispatcher) == /usr/local/bin/agent-dispatcher ]]
+[[ $(agent-dispatcher --version) =~ ^agent-dispatcher\ [0-9]+\.[0-9]+\.[0-9]+$ ]]
+(
+  probe=$(mktemp -d)
+  trap 'rm -rf "$probe"' EXIT
+  mkdir -m 0700 "$probe/work"
+  jq -n --arg workspace "$probe/work" --arg claude "$(command -v claude)" \
+    --arg expires "$(date -u -d "+1 hour" +%Y-%m-%dT%H:%M:%SZ)" \
+    '{version:2,repo:"example/repo",issue:1,author_id:1,publisher_id:2,after_comment_id:1,workspace:$workspace,claude:$claude,expires_at:$expires,publish_text:false}' > "$probe/policy.json"
+  agent-dispatcher init --state "$probe/state" --policy "$probe/policy.json"
+  agent-dispatcher status --state "$probe/state" | jq -e '.version == 2 and .records == {}' >/dev/null
+  [[ $(stat -c %a "$probe/state") == 700 ]]
+  agent-dispatcher stop --state "$probe/state"
+  if agent-dispatcher run --state "$probe/state" >/dev/null 2>&1; then
+    echo "ERROR: stopped Dispatcher accepted execution" >&2
+    exit 1
+  fi
+)
 
 export AGENT_GITHUB_API_URL=https://example.invalid
 # shellcheck source=/dev/null

@@ -163,3 +163,14 @@ def status(path, task_id):
         return dict(row)
     finally:
         conn.close()
+
+def reservations(path):
+    """Read all reservation identifiers/states for a single local queue."""
+    conn = sqlite3.connect(existing_path(path, readonly=True), uri=True, timeout=5)
+    try:
+        conn.row_factory = sqlite3.Row
+        return [dict(row) for row in conn.execute(
+            "SELECT task_id, queue_repo, comment_id, state, outcome FROM reservations"
+        )]
+    finally:
+        conn.close()

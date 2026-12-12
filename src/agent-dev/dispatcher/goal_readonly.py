@@ -90,7 +90,7 @@ def workspace_state(workspace, report):
 
 
 def execute_goal(comment, *, expectations, approved_sha256, db, executable,
-                 workspace, env, control_dir, clock=utc_now):
+                 workspace, env, control_dir, clock=utc_now, queue_stopped=lambda: False):
     report = inspect_record(comment, **expectations, profiles=[PROFILE], now=clock())
     task = json.loads(comment["body"][len(MARKER):], object_pairs_hook=unique_object)
     condition = task["prompt"]
@@ -107,7 +107,7 @@ def execute_goal(comment, *, expectations, approved_sha256, db, executable,
         raise ValueError("journal and control directory must be outside workspace")
 
     def stop_requested():
-        return stopped(control_dir, task_id=report["task_id"],
+        return queue_stopped() or stopped(control_dir, task_id=report["task_id"],
                        approval_sha256=report["approval_sha256"], clock=clock)
 
     if stop_requested():

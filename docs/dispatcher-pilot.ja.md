@@ -37,6 +37,6 @@ Claude Code 2.1.341でRead限定toolとstream-json出力によるREADMEの非対
 
 ## 残るgate
 
-既存Toolkit DevContainerで新adapterとレビュー済み結果投稿をまとめて検証し、その後に最小の単一タスクqueue取得を実装します。自動queue取得には別途Ownerが有効化するpolicy（scope、優先順位、pause/stop、受入）が必要で、既定の自動起動は行いません。Pythonは手動検証の前提（Python 3.11以上の完全な標準ライブラリ）で、Feature組込みとreleaseは別作業です。
+手動Goal往復は成功済みです（[証跡](https://github.com/vnzzzz/agentic-development-toolkit/issues/50#issuecomment-7643835406)）。`queue_once.py`は既存Appで単一Issueのローカル承認済みtaskを検知し、最小comment ID（FIFO）を選択・再取得して最大1 Goalを実行します。永続Journalを1つ使用し、workspace外のowner管理0700 state directoryにtask UUID名のpermit directory（`owner_control.py init`で作成）を配置します。state directoryのSTOP latchでpolling・実行を停止します。`--wait-seconds`は任意で最大3600秒、idle時15秒間隔で確認します。CLIにはローカルstate-dir、journal、workspace、Claude executable、repo/queue/issue、author/publisher IDを指定し、permitやJournalを自動作成しません。実行完了はAWAITING_REVIEWを返し、最終文面は従来のレビュー済みPublisherで投稿します。未解決予約やローカル予約なしのremote結果では実行を拒否します。自動起動・未確認文面の自動投稿は行いません。この入口の検証後、再利用可能なOwner policyと自動結果投稿を実装します。自動queue取得には別途Ownerが有効化するpolicy（scope、優先順位、pause/stop、受入）が必要で、既定の自動起動は行いません。Pythonは手動検証の前提（Python 3.11以上の完全な標準ライブラリ）で、Feature組込みとreleaseは別作業です。
 
 [GitHub App認証](github-agent-identity.ja.md)、[セキュリティ](../SECURITY.ja.md)を参照してください。

@@ -1,0 +1,26 @@
+# Dispatcher prototype (unreleased)
+
+This is a manual, fixed-prompt pilot, not an unattended dispatcher. The Owner sets goals, priorities, scope, reviews, stop decisions and acceptance. ChatGPT coordinates delegated work; Claude/Codex execute approved tasks. Automation removes prompt/result relay, not Owner control.
+
+## Result publication pilot
+
+Use the same journal that recorded the successful smoke. Do not reinitialize it or run Claude again to publish a result.
+
+The result publisher requires a dedicated GitHub App profile named `dispatcher`, separate from Claude and Codex. Configure an App installed only on the pilot queue repository, with Metadata read and Issues read/write; no Contents, Pull requests, Administration, Workflows or Actions write permissions are needed. Keep its private key outside the workspace as required by the existing authentication contract. Do not share it with an agent or reuse personal PATs.
+
+From the queue repository, start the publisher under the existing authenticated launcher:
+
+```bash
+agent-github-auth status dispatcher
+agent-github-auth dispatcher -- python3 src/agent-dev/dispatcher/result_publisher.py --help
+```
+
+Supply the original task ID, queue locator, immutable base SHA, journal path and independently confirmed numeric publisher bot user ID; `--approve-publication` is an explicit manual action. The publisher verifies the scoped installation, binds the result to the original task and checks the returned comment actor. It posts a bounded result record without raw model output. The actual GitHub App pilot is still pending.
+
+The exclusive publication intent file beside the journal must be retained. If the request outcome is uncertain, inspect the remote record; do not delete the intent or automatically repeat POST. A subsequent invocation may reconcile an existing exact result, but cannot retry an unresolved write. This protects a single trusted journal path, not distributed workers or copies of a journal.
+
+## Remaining gates
+
+The existing App session variables and filesystem permissions are not a security boundary against a same-UID worker. In particular, no agent may share the publisher's key, journal or ability to modify controller code. Before arbitrary tasks or unattended operation, demonstrate separate worker/control identities and enforceable access restrictions, cancellation and approval policy. Python is currently a manual pilot prerequisite (full Python 3.11+ standard library); Feature installation and release are separate work.
+
+See [GitHub App authentication](github-agent-identity.md) and [Security](../SECURITY.md). No automatic startup or release is authorized by this prototype.

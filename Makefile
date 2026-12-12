@@ -9,7 +9,6 @@ SHELL_SCRIPTS := \
 	src/agent-dev/auth-bin/gh \
 	src/agent-dev/auth-bin/git \
 	scripts/check-release-version.sh \
-	test/agent-dev/dispatcher/containment_probe.sh \
 	test/agent-dev/test.sh \
 	test/release-version-check.sh
 

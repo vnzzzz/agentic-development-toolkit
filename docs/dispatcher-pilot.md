@@ -25,24 +25,14 @@ For a **new** fixed-smoke task, the trusted local operator may create a private 
 
 The Owner can issue `owner_control.py stop --control-dir ABS` from another trusted terminal. The controller checks before reservation/launch and during subprocess execution (250 ms polling target, not a guaranteed deadline). Stop after reservation is recorded as UNCERTAIN, not a successful cancellation or automatic rollback. No reset, resume or automatic retry is implemented. Retain the permit, stop marker and journal. Do not run another fixed smoke solely to demonstrate this control; synthetic integration tests cover the mechanism.
 
-## Containment design gate
+## MVP runtime and trust boundary
 
-Prefer the smallest enforceable deployment boundary rather than another credential framework. The existing DevContainer remote user often has sudo or controls the workspace; merely adding a second UID to such a container is insufficient. The controller must have an immutable code path, private key/journal/permit storage, and a trusted execution supervisor outside worker control. The worker must not have access to those paths, controller process memory, privileged host mounts, Docker socket, sudo/root escape, or human credentials. Its own CLI/model and repository access are explicitly scoped. Use a separate container or a restricted same-container UID only after verifying these properties; choose the topology after examining the actual consumer environment. Test denial with dummy assets before any real credentials or task. Stop must cover the entire execution boundary, including detached descendants; the current process-group stop alone is insufficient. Do not give a worker a Docker socket or elevate its permissions to implement cancellation.
+Run one Dispatcher process in the existing consumer DevContainer, with the existing Claude Code/Codex CLI, project workspace and authentication. Do not add containers, Docker-in-Docker, a Docker socket, a host supervisor, or a second deployment platform. The separate-container synthetic experiment passed but is outside MVP scope ([record](https://github.com/vnzzzz/agentic-development-toolkit/issues/50#issuecomment-7643396634)).
 
-## Synthetic containment probe
-
-The first isolation experiment is a controller-side Docker test, not an agent launcher. It uses a locally available trusted Debian-based image resolved to its exact image ID, starts only fixed synthetic commands, with no bind mounts, no network, a read-only root filesystem, non-root UID, no capabilities, no-new-privileges, default seccomp and bounded resources. It checks the effective worker settings and container-level termination of a detached session. It never mounts a project, uses a model, or reads real credentials. Existing feature-ci executes this test on its Docker runner; no new workflow is needed.
-
-For manual reproduction, run only from an authorized Docker controller environment (not the Researchi worker) with the image already available:
-
-```bash
-bash test/agent-dev/dispatcher/containment_probe.sh mcr.microsoft.com/devcontainers/base:bookworm
-```
-
-Only the two disposable containers created by the test are removed. An ambiguous creation is reported by its unique name for operator inspection. Successful synthetic testing does not validate the consumer's actual container runtime, network-enabled worker, credential injection, project workspace or a production supervisor.
+The threat model is a trusted development operator and trusted agents operating on explicitly authorized tasks, not hostile same-UID code. Keep the dispatcher App credential and journal outside the workspace with restrictive modes; omit dispatcher credential variables from child processes. This prevents accidental inheritance, not access by the same OS user. Do not claim hard isolation or guaranteed termination of detached descendants. Stop/timeout/unknown state blocks subsequent tasks until Owner reconciliation. Use existing project guards, least privilege, explicit task/profile authorization and CLI permissions; do not bypass approval boundaries for production, merge, destructive operations, credentials/admin or sealed evaluation. Never run untrusted task authors or arbitrary remote commands.
 
 ## Remaining gates
 
-The existing App session variables and filesystem permissions are not a security boundary against a same-UID worker. In particular, no agent may share the publisher's key, journal or ability to modify controller code. Before arbitrary tasks or unattended operation, demonstrate separate worker/control identities and enforceable access restrictions, cancellation and approval policy. Python is currently a manual pilot prerequisite (full Python 3.11+ standard library); Feature installation and release are separate work.
+Verify the installed CLI's noninteractive Goal contract, then a minimal single-task dispatch cycle with explicit Owner authorization, bounded result reporting and stop/error handling. Automatic queue consumption requires a separately enabled Owner policy (scope, priority, pause/stop and acceptance); no automatic startup by default. Python remains a manual pilot prerequisite (full Python 3.11+ standard library); Feature integration and release are separate work.
 
-See [GitHub App authentication](github-agent-identity.md) and [Security](../SECURITY.md). No automatic startup or release is authorized by this prototype.
+See [GitHub App authentication](github-agent-identity.md) and [Security](../SECURITY.md).

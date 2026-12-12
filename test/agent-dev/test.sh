@@ -131,6 +131,25 @@ fi
 rm -rf "$tmp_repo"
 trap - EXIT
 
+# Persistent storage is explicit; a separate volume must be mounted.
+mountpoint -q /var/lib/agentic-dev/github-apps
+AGENT_GITHUB_APP_STORAGE=persistent agent-github-auth configure persistence-test 123456 >/dev/null
+persistent_profile=/var/lib/agentic-dev/github-apps/persistence-test
+[[ $(stat -c '%a' "$persistent_profile") == 700 ]]
+[[ $(stat -c '%a' "$persistent_profile/config.json") == 600 ]]
+[[ $(jq -r '.app_id' "$persistent_profile/config.json") == 123456 ]]
+[[ ! -e "$HOME/.config/agent-dev/github-apps/persistence-test" ]]
+if AGENT_GITHUB_APP_STORAGE=persistent agent-github-auth configure .. 123456 >/dev/null 2>&1; then
+  echo 'ERROR: path traversal profile accepted.' >&2
+  exit 1
+fi
+if AGENT_GITHUB_APP_STORAGE=invalid agent-github-auth configure persistence-test 123456 >/dev/null 2>&1; then
+  echo 'ERROR: invalid storage mode accepted.' >&2
+  exit 1
+fi
+rm "$persistent_profile/config.json"
+rmdir "$persistent_profile"
+
 agent-github-auth configure claude 123456 >/dev/null
 profile_dir="$HOME/.config/agent-dev/github-apps/claude"
 config_path="$profile_dir/config.json"

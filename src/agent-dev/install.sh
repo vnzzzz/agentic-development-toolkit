@@ -49,6 +49,7 @@ apt-get install -y --no-install-recommends \
   openssl \
   shellcheck \
   unzip \
+  util-linux \
   zip
 rm -rf /var/lib/apt/lists/*
 
@@ -112,7 +113,8 @@ fi
 install -d -m 0700 \
   /var/lib/agentic-dev/claude \
   /var/lib/agentic-dev/codex \
-  /var/lib/agentic-dev/gh
+  /var/lib/agentic-dev/gh \
+  /var/lib/agentic-dev/github-apps
 chown -R "$remote_user:$remote_group" /var/lib/agentic-dev
 
 mkdir -p \

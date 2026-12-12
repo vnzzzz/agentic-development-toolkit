@@ -34,6 +34,25 @@ normalize_auth_volume_ownership() {
 
 normalize_auth_volume_ownership
 
+# Only initialize an empty dedicated volume; never recursively change key ownership.
+if [[ ${AGENT_GITHUB_APP_STORAGE:-volatile} == persistent ]]; then
+  apps=/var/lib/agentic-dev/github-apps
+  mountpoint -q "$apps" || { echo 'ERROR: GitHub App volume is not mounted.' >&2; exit 1; }
+  if [[ $(stat -c '%u:%a' "$apps") != "$(id -u):700" ]]; then
+    if [[ $(id -u) -eq 0 ]]; then
+      admin=()
+    else
+      admin=(sudo -n)
+    fi
+    if [[ -n $("${admin[@]}" find "$apps" -mindepth 1 -maxdepth 1 -print -quit) ]]; then
+      echo 'ERROR: existing GitHub App volume ownership/mode mismatch; Owner intervention required.' >&2
+      exit 1
+    fi
+    "${admin[@]}" chown "$(id -u):$(id -g)" "$apps"
+    "${admin[@]}" chmod 0700 "$apps"
+  fi
+fi
+
 command -v codex >/dev/null || {
   echo "ERROR: codex CLI is required before installing the agent-skills Plugin." >&2
   exit 1

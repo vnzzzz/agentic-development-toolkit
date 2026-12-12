@@ -15,13 +15,25 @@ agent_github_die() {
 
 agent_github_validate_profile_name() {
   local profile=${1:-}
-  [[ $profile =~ ^[A-Za-z0-9._-]+$ ]] || agent_github_die "invalid GitHub App profile name: ${profile:-<empty>}"
+  [[ $profile =~ ^[A-Za-z0-9._-]+$ && $profile != . && $profile != .. ]] || agent_github_die "invalid GitHub App profile name: ${profile:-<empty>}"
+}
+
+agent_github_apps_root() {
+  case ${AGENT_GITHUB_APP_STORAGE:-volatile} in
+    volatile) printf '%s/.config/agent-dev/github-apps\n' "$HOME" ;;
+    persistent)
+      mountpoint -q /var/lib/agentic-dev/github-apps || agent_github_die 'GitHub App volume is not mounted'
+      printf '%s\n' /var/lib/agentic-dev/github-apps
+      ;;
+    *) agent_github_die 'invalid AGENT_GITHUB_APP_STORAGE (expected volatile or persistent)' ;;
+  esac
 }
 
 agent_github_profile_dir() {
-  local profile=$1
+  local profile=$1 root
   agent_github_validate_profile_name "$profile"
-  printf '%s/.config/agent-dev/github-apps/%s\n' "$HOME" "$profile"
+  root=$(agent_github_apps_root) || exit 1
+  printf '%s/%s\n' "$root" "$profile"
 }
 
 agent_github_config_path() {
@@ -48,13 +60,17 @@ agent_github_assert_no_symlink_components() {
 agent_github_validate_profile_storage() {
   local profile=$1 config_root apps_root profile_dir config_path dir mode owner_uid
 
-  config_root=$HOME/.config/agent-dev
-  apps_root=$config_root/github-apps
-  profile_dir=$(agent_github_profile_dir "$profile")
-  config_path=$(agent_github_config_path "$profile")
+  apps_root=$(agent_github_apps_root) || exit 1
+  config_root=$(dirname "$apps_root")
+  profile_dir=$(agent_github_profile_dir "$profile") || exit 1
+  config_path=$(agent_github_config_path "$profile") || exit 1
 
+  local -a directories=("$apps_root" "$profile_dir")
+  if [[ ${AGENT_GITHUB_APP_STORAGE:-volatile} == volatile ]]; then
+    directories=("$config_root" "${directories[@]}")
+  fi
   agent_github_assert_no_symlink_components "$config_path"
-  for dir in "$config_root" "$apps_root" "$profile_dir"; do
+  for dir in "${directories[@]}"; do
     [[ -d $dir ]] || agent_github_die "GitHub App credential directory is missing: $dir"
     mode=$(stat -c '%a' "$dir")
     owner_uid=$(stat -c '%u' "$dir")

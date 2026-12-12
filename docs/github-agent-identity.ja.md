@@ -45,7 +45,13 @@ agent-github-auth configure codex <APP_ID>
 ~/.config/agent-dev/github-apps/codex/private-key.pem
 ```
 
-秘密鍵はファイルモード`0600`かつ実行ユーザー所有である必要があります。Dev Containerをrebuildすると消えるため、rebuild後は再配置します。
+秘密鍵はファイルモード`0600`かつ実行ユーザー所有である必要があります。既定のvolatile modeはrebuildで消失します。trusted containerではconsumerのdevcontainer.jsonで明示的に有効化できます。
+
+```json
+{"containerEnv":{"AGENT_GITHUB_APP_STORAGE":"persistent"}}
+```
+
+既存containerEnvへ統合してください。Featureは /var/lib/agentic-dev/github-apps にDev Container専用named volumeを提供します。configureを再実行し、表示されたpathへ鍵を配置します。workspaceやbuild contextを経由せず信頼できる外部copyから配置してください。自動移行・fallbackはありません。volatileに戻しても永続volumeは削除されません。削除・失効・trust boundaryはSECURITY.ja.mdを参照してください。
 
 設定確認:
 

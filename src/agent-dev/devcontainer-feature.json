@@ -38,6 +38,11 @@
       "source": "agentic-dev-gh-${devcontainerId}",
       "target": "/var/lib/agentic-dev/gh",
       "type": "volume"
+    },
+    {
+      "source": "agentic-dev-github-apps-${devcontainerId}",
+      "target": "/var/lib/agentic-dev/github-apps",
+      "type": "volume"
     }
   ],
   "containerEnv": {

@@ -45,7 +45,13 @@ Place private keys at:
 ~/.config/agent-dev/github-apps/codex/private-key.pem
 ```
 
-A private key must be mode `0600` and owned by the executing user. It is lost when the Dev Container is rebuilt and must be restored after a rebuild.
+A private key must be mode `0600` and owned by the executing user. The default volatile mode is lost on rebuild. For trusted containers, opt in via the consumer devcontainer.json:
+
+```json
+{"containerEnv":{"AGENT_GITHUB_APP_STORAGE":"persistent"}}
+```
+
+Merge this setting into the existing containerEnv. The Feature provides a dedicated per-container named volume at /var/lib/agentic-dev/github-apps. Run configure again and provision the key at the printed path. Do not copy keys through a workspace or build context; provision from a trusted external copy. There is no automatic migration or fallback. Switching back to volatile does not delete the persistent volume. See SECURITY.md for removal/revocation and trust boundaries.
 
 Check configuration with:
 

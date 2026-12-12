@@ -86,6 +86,25 @@ command -v agent-github-credential >/dev/null
 [[ -x /usr/local/lib/agent-dev/real-bin/gh ]]
 [[ -x /usr/local/lib/agent-dev/real-bin/git ]]
 agent-github-auth --help >/dev/null
+command -v agent-dispatcher >/dev/null
+[[ $(command -v agent-dispatcher) == /usr/local/bin/agent-dispatcher ]]
+[[ $(agent-dispatcher --version) =~ ^agent-dispatcher\ [0-9]+\.[0-9]+\.[0-9]+$ ]]
+(
+  probe=$(mktemp -d)
+  trap 'rm -rf "$probe"' EXIT
+  mkdir -m 0700 "$probe/work"
+  jq -n --arg workspace "$probe/work" --arg claude "$(command -v claude)" \
+    --arg expires "$(date -u -d "+1 hour" +%Y-%m-%dT%H:%M:%SZ)" \
+    '{version:2,repo:"example/repo",issue:1,author_id:1,publisher_id:2,after_comment_id:1,workspace:$workspace,claude:$claude,expires_at:$expires,publish_text:false}' > "$probe/policy.json"
+  agent-dispatcher init --state "$probe/state" --policy "$probe/policy.json"
+  agent-dispatcher status --state "$probe/state" | jq -e '.version == 2 and .records == {}' >/dev/null
+  [[ $(stat -c %a "$probe/state") == 700 ]]
+  agent-dispatcher stop --state "$probe/state"
+  if agent-dispatcher run --state "$probe/state" >/dev/null 2>&1; then
+    echo "ERROR: stopped Dispatcher accepted execution" >&2
+    exit 1
+  fi
+)
 
 export AGENT_GITHUB_API_URL=https://example.invalid
 # shellcheck source=/dev/null
@@ -111,6 +130,35 @@ if (cd "$tmp_repo" && agent_github_current_repo) >/dev/null 2>&1; then
 fi
 rm -rf "$tmp_repo"
 trap - EXIT
+
+# Persistent storage is explicit; a separate volume must be mounted.
+mountpoint -q /var/lib/agentic-dev/github-apps
+AGENT_GITHUB_APP_STORAGE=persistent agent-github-auth configure persistence-test 123456 >/dev/null
+persistent_profile=/var/lib/agentic-dev/github-apps/persistence-test
+[[ $(stat -c '%a' "$persistent_profile") == 700 ]]
+[[ $(stat -c '%a' "$persistent_profile/config.json") == 600 ]]
+[[ $(jq -r '.app_id' "$persistent_profile/config.json") == 123456 ]]
+[[ $(stat -c '%u:%a' /var/lib/agentic-dev/github-apps) == "$(id -u):700" ]]
+# Nonempty volume with wrong mode must not be silently repaired.
+chmod 0755 /var/lib/agentic-dev/github-apps
+if AGENT_GITHUB_APP_STORAGE=persistent agent-github-auth configure persistence-test 999999 >/dev/null 2>&1; then
+  echo 'ERROR: insecure nonempty credential volume accepted.' >&2
+  exit 1
+fi
+[[ $(stat -c '%a' /var/lib/agentic-dev/github-apps) == 755 ]]
+[[ $(jq -r '.app_id' "$persistent_profile/config.json") == 123456 ]]
+chmod 0700 /var/lib/agentic-dev/github-apps
+[[ ! -e "$HOME/.config/agent-dev/github-apps/persistence-test" ]]
+if AGENT_GITHUB_APP_STORAGE=persistent agent-github-auth configure .. 123456 >/dev/null 2>&1; then
+  echo 'ERROR: path traversal profile accepted.' >&2
+  exit 1
+fi
+if AGENT_GITHUB_APP_STORAGE=invalid agent-github-auth configure persistence-test 123456 >/dev/null 2>&1; then
+  echo 'ERROR: invalid storage mode accepted.' >&2
+  exit 1
+fi
+rm "$persistent_profile/config.json"
+rmdir "$persistent_profile"
 
 agent-github-auth configure claude 123456 >/dev/null
 profile_dir="$HOME/.config/agent-dev/github-apps/claude"

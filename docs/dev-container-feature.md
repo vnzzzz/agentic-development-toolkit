@@ -17,6 +17,7 @@
 | Claude Code VS Code extension | `anthropic.claude-code` | Unpinned | Uses the Marketplace version[^5] |
 | ChatGPT VS Code extension | `openai.chatgpt` | Unpinned | Uses the Marketplace version[^5] |
 | [vnzzzz/agent-skills](https://github.com/vnzzzz/agent-skills) | Default branch | Unpinned | Installed for Claude Code / Codex at post-create time |
+| `agent-dispatcher` | Bundled static Linux amd64/arm64 executable | Feature version | Opt-in Go Dispatcher; no extra runtime or automatic startup ([pilot](dispatcher-pilot.md)) |
 | Base tools | OS package repository | Unpinned | `git`, `curl`, `jq`, `make`, `openssl`, `shellcheck`, `unzip`, `zip`, and others |
 
 `src/agent-dev/devcontainer-feature.json` is canonical for the Claude Code / Codex CLI version options. Both default to the npm `latest` dist-tag; an exact version can still be specified. Installation verifies version equality when an exact version is requested.
@@ -50,7 +51,7 @@ The Node Feature's nvm-managed npm prefix remains unchanged; do not set `NPM_CON
 
 `agent-dev:1` does not automatically move to `2.x`.
 
-The supported target is Debian / Ubuntu-based Dev Containers. See the official documentation for the Dev Container Feature specification.[^1][^2]
+The supported target is Debian / Ubuntu-based Linux amd64 or arm64 Dev Containers. See the official documentation for the Dev Container Feature specification.[^1][^2]
 
 ## Installation
 
@@ -92,7 +93,7 @@ Published exact versions are never overwritten.
 
 ## Development and release
 
-Implementation lives under `src/agent-dev/`; real-container tests live under `test/agent-dev/`.
+Implementation lives under `src/agent-dev/`; real-container tests live under `test/agent-dev/`. Dispatcher requires the exact Go toolchain in `src/agent-dev/dispatcher-go/go.mod` only when building from source. `make test` builds both binaries before running the Feature integration test. The existing manual release workflow builds and checks them before publication; consumer installation checks the bundled checksums.
 
 ```bash
 make validate
@@ -104,6 +105,21 @@ For release-bearing changes, update the Feature version and merge only after `fe
 The release workflow stops if it cannot confirm that the exact version is unpublished. Publishing uses the workflow-specific `GITHUB_TOKEN`.
 
 This repository's own Dev Container uses the published `agent-dev:1` and does not point `.devcontainer-lock.json` at an unpublished version.
+
+### Dispatcher developer workflow
+
+The Toolkit repository's own Dev Container provisions the exact Go SDK from the module's `go.mod` using `.devcontainer/setup-go.sh` during updateContentCommand. The official Go archive is checked against its published SHA-256 and installed under the remote user's home; repeat builds reuse an installed version. No sudo, extra container capability, global host install, or consumer Go SDK. The standard Go VS Code extension is enabled only in the Toolkit workspace. The script uses the official release metadata rather than a second hardcoded version; CI selects Go from the same module. The developer PATH is configured by the Toolkit Dev Container, not the Feature.
+
+```bash
+go version
+make dispatcher-fmt    # format Go source
+make dispatcher-check  # exact SDK, unit tests, go vet
+make dispatcher-build  # both release binaries and checksums
+make validate          # all repository validation
+make test              # build and real Feature integration test
+```
+
+Run these in the Toolkit Dev Container. To update Go, change the exact patch version in go.mod, rerun the bootstrap (or rebuild the Dev Container), run validation, review release notes/security and open a PR. Old user-local SDK versions are not removed automatically. Generated binaries are ignored by Git and recreated by the existing release workflow; consumers receive the pinned Feature artifact, not a source build. The repository's own agent-dev lock remains on a published version until the Owner updates it after release.
 
 ## References
 

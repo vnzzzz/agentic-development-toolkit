@@ -24,6 +24,20 @@ if ! command -v gh >/dev/null 2>&1; then
   exit 1
 fi
 
+dispatcher_arch=$(dpkg --print-architecture)
+case "$dispatcher_arch" in
+  amd64|arm64) ;;
+  *) echo "ERROR: unsupported Dispatcher architecture: $dispatcher_arch" >&2; exit 1 ;;
+esac
+dispatcher_dir="$SCRIPT_DIR/dispatcher-bin"
+# The binaries are built and packaged by the existing Feature CI/release workflow.
+# Never download a mutable executable or compile Go in a consumer container.
+if [[ ! -f "$dispatcher_dir/SHA256SUMS" || ! -f "$dispatcher_dir/agent-dispatcher-$dispatcher_arch" ]] ||
+   ! (cd "$dispatcher_dir" && sha256sum --check --strict --quiet SHA256SUMS); then
+  echo "ERROR: Dispatcher package missing or invalid. For local source tests run make dispatcher-build." >&2
+  exit 1
+fi
+
 apt-get update
 apt-get install -y --no-install-recommends \
   ca-certificates \
@@ -35,6 +49,7 @@ apt-get install -y --no-install-recommends \
   openssl \
   shellcheck \
   unzip \
+  util-linux \
   zip
 rm -rf /var/lib/apt/lists/*
 
@@ -98,7 +113,8 @@ fi
 install -d -m 0700 \
   /var/lib/agentic-dev/claude \
   /var/lib/agentic-dev/codex \
-  /var/lib/agentic-dev/gh
+  /var/lib/agentic-dev/gh \
+  /var/lib/agentic-dev/github-apps
 chown -R "$remote_user:$remote_group" /var/lib/agentic-dev
 
 mkdir -p \
@@ -120,6 +136,7 @@ install -d -m 0755 \
 ln -sfn "$real_gh" /usr/local/lib/agent-dev/real-bin/gh
 ln -sfn "$real_git" /usr/local/lib/agent-dev/real-bin/git
 
+install -m 0755 "$dispatcher_dir/agent-dispatcher-$dispatcher_arch" /usr/local/bin/agent-dispatcher
 install -m 0755 "$SCRIPT_DIR/post-create.sh" /usr/local/share/agentic-dev/post-create.sh
 install -m 0644 "$SCRIPT_DIR/github-auth-lib.sh" /usr/local/lib/agent-dev/github-auth-lib.sh
 install -m 0755 "$SCRIPT_DIR/agent-github-auth" /usr/local/bin/agent-github-auth

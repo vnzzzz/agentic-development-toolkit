@@ -11,7 +11,7 @@
 - Claude Code、Codex、GitHub CLIの認証状態を分離する。
 - Agent identityへHuman PAT / Human `gh auth` credentialを流用しない。
 - GitHub writeにはAgentごとの専用GitHub Appを使用する。
-- GitHub App private keyをworkspace、repository、GHCR artifact、named volumeへ保存しない。
+- GitHub App private keyをworkspace、repository、GHCR artifact、共有volumeへ保存しない。明示的に有効化したDev Container専用GitHub App volumeのみ許可する。
 - Installation Tokenをdiskやcredential storeへ永続保存しない。
 - GitHub Appのpermissionsとinstallation repository scopeは利用者がleast privilegeで設定する。
 
@@ -37,7 +37,7 @@ GitHub App private keyはcontainer-localな次のpathへ配置します。
 ~/.config/agent-dev/github-apps/<profile>/private-key.pem
 ```
 
-private keyはDev Container rebuildで消えることを仕様とします。credential directoryはmode `0700`、config / private keyはmode `0600`、current user ownershipを要求し、path途中を含むsymlinkを拒否します。
+既定ではrebuildで消失します。trusted consumerは `AGENT_GITHUB_APP_STORAGE=persistent` を明示し、`/var/lib/agentic-dev/github-apps` にmountした専用 `agentic-dev-github-apps-${devcontainerId}` volumeのみを利用できます。configとkeyは明示削除まで残り、Docker daemon・backup・同一UIDからのアクセスリスクがあります。他containerと共有せず、漏えい時はGitHub側でkeyを失効させます。volume削除だけでは失効しません。mode間の自動移行・fallbackは行いません。credential directoryはmode `0700`、config / private keyはmode `0600`、current user ownershipを要求し、path途中を含むsymlinkを拒否します。
 
 `agent-github-auth` sessionは次をfail-closedで保証します。
 

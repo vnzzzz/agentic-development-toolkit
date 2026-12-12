@@ -17,6 +17,7 @@
 | Claude Code VS Code拡張 | `anthropic.claude-code` | 未固定 | Marketplace版を利用[^5] |
 | ChatGPT VS Code拡張 | `openai.chatgpt` | 未固定 | Marketplace版を利用[^5] |
 | [vnzzzz/agent-skills](https://github.com/vnzzzz/agent-skills) | 既定ブランチ | 未固定 | post-create時点の内容をClaude Code / Codexへ導入 |
+| `agent-dispatcher` | 同梱static Linux amd64/arm64 executable | Feature version | 任意起動のGo Dispatcher。追加runtime・自動起動なし（[試作](dispatcher-pilot.ja.md)） |
 | 基本ツール | OSパッケージリポジトリ | 未固定 | `git`、`curl`、`jq`、`make`、`openssl`、`shellcheck`、`unzip`、`zip`等 |
 
 Claude Code / Codex CLIのバージョン指定は`src/agent-dev/devcontainer-feature.json`を正本とします。既定値はどちらもnpmの`latest`タグで、具体的なバージョンも指定できます。固定指定した場合、インストール時にバージョン一致を確認します。
@@ -50,7 +51,7 @@ Node Featureが管理するnvmのnpm prefixは変更しません。`NPM_CONFIG_P
 
 `agent-dev:1`は`2.x`へ自動移行しません。
 
-対象はDebian / Ubuntu系のDev Containerです。Dev Container Featureの仕様は公式資料を参照してください。[^1][^2]
+対象はDebian / Ubuntu系のLinux amd64またはarm64 Dev Containerです。Dev Container Featureの仕様は公式資料を参照してください。[^1][^2]
 
 ## 導入
 
@@ -92,7 +93,7 @@ devcontainer upgrade
 
 ## 開発とリリース
 
-実装は`src/agent-dev/`、実コンテナを使うテストは`test/agent-dev/`にあります。
+実装は`src/agent-dev/`、実コンテナを使うテストは`test/agent-dev/`にあります。Dispatcherのsource build時のみ`src/agent-dev/dispatcher-go/go.mod`で固定したGo toolchainを使用します。`make test`は両binaryをbuildしてからFeature結合testを行います。既存手動release workflowでbuild・検証して公開し、consumer installは同梱checksumを確認します。
 
 ```bash
 make validate
@@ -104,6 +105,21 @@ make test
 リリースworkflowは、同一バージョンが未公開と確認できない場合は停止します。公開にはworkflow固有の`GITHUB_TOKEN`を使用します。
 
 このリポジトリ自身のDev Containerは公開済み`agent-dev:1`を利用し、未公開バージョンを`.devcontainer-lock.json`へ先行反映しません。
+
+### Dispatcherの開発・保守
+
+Toolkit自身のDev ContainerはupdateContentCommandで `.devcontainer/setup-go.sh` を実行し、moduleの `go.mod` に記載されたexact Go SDKを導入します。公式archiveと公式公開SHA-256を照合してremote userのhome以下に保存し、導入済みversionは再利用します。sudo、追加container権限、host側install、consumer側Go SDKは不要です。標準Go VS Code extensionはToolkit workspaceだけに設定します。versionを別fileに重複記載せず、CIも同じmoduleから選びます。開発用PATHはToolkitのDev Containerだけで設定し、Featureには含めません。
+
+```bash
+go version
+make dispatcher-fmt    # Go source整形
+make dispatcher-check  # exact SDK・unit test・go vet
+make dispatcher-build  # 両release binaryとchecksum
+make validate          # repository全体の検証
+make test              # buildと実Feature結合test
+```
+
+Toolkit Dev Container内で実行します。Go更新時はgo.modのexact patch versionを変更し、bootstrapを再実行（またはDev Containerをrebuild）、validation・release note/security確認の上PRを作成します。旧SDKは自動削除しません。生成binaryはGit管理せず既存release workflowで再生成し、consumerは固定Feature artifactを利用してsource buildしません。Toolkit自身のagent-dev lockは公開後のOwner更新まで公開済みversionのまま維持します。
 
 ## 参考資料
 

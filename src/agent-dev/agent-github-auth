@@ -13,8 +13,9 @@ Usage:
 
 Examples:
   agent-github-auth configure claude 123456
-  cp /path/to/private-key.pem ~/.config/agent-dev/github-apps/claude/private-key.pem
-  chmod 600 ~/.config/agent-dev/github-apps/claude/private-key.pem
+  # Install the key with mode 0600 at the path printed by configure.
+  # Default: ~/.config/agent-dev/github-apps/claude/private-key.pem
+  # Opt-in: /var/lib/agentic-dev/github-apps/claude/private-key.pem
   agent-github-auth claude
   agent-github-auth codex -- codex
 EOF
@@ -26,12 +27,19 @@ configure_profile() {
   agent_github_validate_profile_name "$profile"
   [[ $app_id =~ ^[0-9]+$ ]] || agent_github_die 'app-id must be numeric'
 
-  config_root=$HOME/.config/agent-dev
-  apps_root=$config_root/github-apps
-  profile_dir=$(agent_github_profile_dir "$profile")
-  config_path=$(agent_github_config_path "$profile")
+  apps_root=$(agent_github_apps_root) || exit 1
+  config_root=$(dirname "$apps_root")
+  profile_dir=$(agent_github_profile_dir "$profile") || exit 1
+  config_path=$(agent_github_config_path "$profile") || exit 1
+  agent_github_assert_no_symlink_components "$config_path"
 
-  for dir in "$config_root" "$apps_root" "$profile_dir"; do
+  local -a directories=("$profile_dir")
+  if [[ ${AGENT_GITHUB_APP_STORAGE:-volatile} == volatile ]]; then
+    directories=("$config_root" "$apps_root" "$profile_dir")
+  else
+    agent_github_prepare_persistent_storage
+  fi
+  for dir in "${directories[@]}"; do
     [[ ! -L $dir ]] || agent_github_die "GitHub App config directory must not be a symlink: $dir"
     mkdir -p "$dir"
     chmod 0700 "$dir"

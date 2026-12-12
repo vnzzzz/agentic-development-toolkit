@@ -68,8 +68,18 @@ jobs:
           exit "$failed"
       - name: Install validation tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
-      - name: Validate Feature source
+      - name: Set up Go for Dispatcher builds
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: src/agent-dev/dispatcher-go/go.mod
+          cache: false
+      - name: Validate Feature source and Go Dispatcher
+        env:
+          CGO_ENABLED: "0"
+          GOTOOLCHAIN: local
         run: make validate
+      - name: Build Dispatcher for Feature
+        run: make dispatcher-build
       - name: Install Dev Container CLI
         run: npm install --global @devcontainers/cli@0.88.0
       - name: Test agent-dev Feature

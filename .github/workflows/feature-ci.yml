@@ -74,3 +74,8 @@ jobs:
         run: npm install --global @devcontainers/cli@0.88.0
       - name: Test agent-dev Feature
         run: devcontainer features test -f agent-dev --remote-user vscode -i mcr.microsoft.com/devcontainers/base:bookworm .
+      - name: Test synthetic dispatcher containment
+        run: |
+          image=mcr.microsoft.com/devcontainers/base:bookworm
+          docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
+          bash test/agent-dev/dispatcher/containment_probe.sh "$image"

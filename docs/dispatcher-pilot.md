@@ -29,6 +29,18 @@ The Owner can issue `owner_control.py stop --control-dir ABS` from another trust
 
 Prefer the smallest enforceable deployment boundary rather than another credential framework. The existing DevContainer remote user often has sudo or controls the workspace; merely adding a second UID to such a container is insufficient. The controller must have an immutable code path, private key/journal/permit storage, and a trusted execution supervisor outside worker control. The worker must not have access to those paths, controller process memory, privileged host mounts, Docker socket, sudo/root escape, or human credentials. Its own CLI/model and repository access are explicitly scoped. Use a separate container or a restricted same-container UID only after verifying these properties; choose the topology after examining the actual consumer environment. Test denial with dummy assets before any real credentials or task. Stop must cover the entire execution boundary, including detached descendants; the current process-group stop alone is insufficient. Do not give a worker a Docker socket or elevate its permissions to implement cancellation.
 
+## Synthetic containment probe
+
+The first isolation experiment is a controller-side Docker test, not an agent launcher. It uses a locally available trusted Debian-based image resolved to its exact image ID, starts only fixed synthetic commands, with no bind mounts, no network, a read-only root filesystem, non-root UID, no capabilities, no-new-privileges, default seccomp and bounded resources. It checks the effective worker settings and container-level termination of a detached session. It never mounts a project, uses a model, or reads real credentials. Existing feature-ci executes this test on its Docker runner; no new workflow is needed.
+
+For manual reproduction, run only from an authorized Docker controller environment (not the Researchi worker) with the image already available:
+
+```bash
+bash test/agent-dev/dispatcher/containment_probe.sh mcr.microsoft.com/devcontainers/base:bookworm
+```
+
+Only the two disposable containers created by the test are removed. An ambiguous creation is reported by its unique name for operator inspection. Successful synthetic testing does not validate the consumer's actual container runtime, network-enabled worker, credential injection, project workspace or a production supervisor.
+
 ## Remaining gates
 
 The existing App session variables and filesystem permissions are not a security boundary against a same-UID worker. In particular, no agent may share the publisher's key, journal or ability to modify controller code. Before arbitrary tasks or unattended operation, demonstrate separate worker/control identities and enforceable access restrictions, cancellation and approval policy. Python is currently a manual pilot prerequisite (full Python 3.11+ standard library); Feature installation and release are separate work.

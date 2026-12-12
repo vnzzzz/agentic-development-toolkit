@@ -1,0 +1,292 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const ghPath="/usr/local/lib/agent-dev/auth-bin/gh"
+
+func decimal(n int64)string{return strconv.FormatInt(n,10)}
+
+type github struct{p Policy}
+
+func (g github) call(ctx context.Context,input []byte,out any,args ...string)error{
+	data,err:=runCommand(ctx,45*time.Second,16<<20,g.p.Workspace,os.Environ(),input,ghPath,
+		append([]string{"api","--hostname","github.com"},args...)...)
+	if err!=nil{return err}
+	return decodeJSON(data,out)
+}
+
+func (g github) verify(ctx context.Context)error {
+	p:=g.p
+	if os.Getenv("AGENT_GITHUB_PROFILE")!="dispatcher" ||
+		os.Getenv("AGENT_GITHUB_REPOSITORY")!=p.Repo ||
+		os.Getenv("AGENT_GITHUB_BOT_ID")!=decimal(p.Publisher) ||
+		!strings.HasSuffix(os.Getenv("AGENT_GITHUB_BOT_LOGIN"),"[bot]") {
+		return errors.New("dedicated App session required")
+	}
+	for _,k:=range []string{"GH_TOKEN","GITHUB_TOKEN","GH_ENTERPRISE_TOKEN","GITHUB_ENTERPRISE_TOKEN"}{
+		if os.Getenv(k)!="" {return errors.New("ambient token denied")}
+	}
+	var scope struct{
+		Count int `json:"total_count"`
+		Repos []struct{ Name string `json:"full_name"` } `json:"repositories"`
+	}
+	if err:=g.call(ctx,nil,&scope,"--method","GET","installation/repositories?per_page=100");err!=nil{return err}
+	if scope.Count!=1 || len(scope.Repos)!=1 || scope.Repos[0].Name!=p.Repo {
+		return errors.New("installation scope mismatch")
+	}
+	return nil
+}
+
+func(g github) comments(ctx context.Context)([]Comment,error){
+	var pages [][]Comment
+	if err:=g.call(ctx,nil,&pages,"--method","GET","--paginate","--slurp",
+		"repos/"+g.p.Repo+"/issues/"+decimal(g.p.Issue)+"/comments?per_page=100");err!=nil{return nil,err}
+	if pages==nil{return nil,errors.New("invalid comment list")}
+	var all []Comment
+	for _,page:=range pages {all=append(all,page...)}
+	return all,nil
+}
+
+func(g github) fetch(ctx context.Context,id int64)(Comment,error){
+	var c Comment
+	err:=g.call(ctx,nil,&c,"--method","GET","repos/"+g.p.Repo+"/issues/comments/"+decimal(id))
+	return c,err
+}
+
+func(g github) post(ctx context.Context,body string)(Comment,error){
+	var c Comment
+	data,err:=json.Marshal(map[string]string{"body":body})
+	if err!=nil{return c,err}
+	err=g.call(ctx,data,&c,"--method","POST","repos/"+g.p.Repo+"/issues/"+decimal(g.p.Issue)+"/comments","--input","-")
+	return c,err
+}
+
+type remote interface {
+	comments(context.Context)([]Comment,error)
+	fetch(context.Context,int64)(Comment,error)
+	post(context.Context,string)(Comment,error)
+}
+
+func resultTask(c Comment,p Policy)(string,error) {
+	if c.User.ID!=p.Publisher || !strings.HasPrefix(c.Body,resultMarker){return "",nil}
+	var r struct{TaskID string `json:"task_id"`}
+	if err:=json.Unmarshal([]byte(strings.TrimPrefix(c.Body,resultMarker)),&r);err!=nil || !idRE.MatchString(r.TaskID) ||
+		c.ID<1 || c.IssueURL!=issueURL(p) || c.Created=="" || c.Created!=c.Updated {
+		return "",errors.New("invalid publisher record")
+	}
+	return r.TaskID,nil
+}
+
+func selectTask(comments []Comment,j *Journal,p Policy,head string,now time.Time)(*Task,error) {
+	known:=map[int64]bool{}
+	for _,r:=range j.Records {known[r.CommentID]=true}
+	results:=map[string]bool{}
+	for _,c:=range comments{
+		id,err:=resultTask(c,p)
+		if err!=nil{return nil,err}
+		if id!="" {results[id]=true}
+	}
+	var candidates []Task
+	ids:=map[string]bool{}
+	for _,c:=range comments {
+		if c.ID<=p.After || c.User.ID!=p.Author || !strings.HasPrefix(c.Body,taskMarker) || known[c.ID]{continue}
+		t,err:=parseTask(c,p,head,now)
+		if errors.Is(err,errStopped){continue}
+		if err!=nil{return nil,err}
+		if r,ok:=j.Records[t.ID];ok {
+			if r.CommentID!=c.ID || r.TaskSHA!=t.SHA{return nil,errors.New("task identity reused")}
+			continue
+		}
+		if ids[t.ID] || results[t.ID]{return nil,errors.New("duplicate task or existing result without reservation")}
+		ids[t.ID]=true
+		candidates=append(candidates,t)
+	}
+	sort.Slice(candidates,func(i,k int)bool{
+		if candidates[i].Priority!=candidates[k].Priority{return candidates[i].Priority>candidates[k].Priority}
+		return candidates[i].CommentID<candidates[k].CommentID
+	})
+	if len(candidates)==0{return nil,nil}
+	return &candidates[0],nil
+}
+
+func matchResult(comments []Comment,r Record,p Policy)(int64,error){
+	var found int64
+	for _,c:=range comments{
+		id,err:=resultTask(c,p)
+		if err!=nil{return 0,err}
+		if id!=r.TaskID{continue}
+		if c.Body!=r.Body || found!=0{return 0,errors.New("conflicting result")}
+		found=c.ID
+	}
+	return found,nil
+}
+
+func publish(ctx context.Context,dir string,j *Journal,p Policy,r Record,api remote)error{
+	all,err:=api.comments(ctx)
+	if err!=nil{return err}
+	found,err:=matchResult(all,r,p)
+	if err!=nil{return err}
+	if found==0 {
+		if r.State=="PUBLISHING"{return errors.New("unresolved publication; no retry")}
+		if r.State!="READY"{return errors.New("invalid publication state")}
+		r.State="PUBLISHING"
+		if err:=transition(dir,j,r);err!=nil{return err}
+		if ctx.Err()!=nil || !allowed(dir,p){return errStopped}
+		// An interrupted/failed POST remains PUBLISHING. Reconcile by GET only.
+		c,postErr:=api.post(ctx,r.Body)
+		if postErr==nil {
+			found,err=matchResult([]Comment{c},r,p)
+			if err!=nil || found==0{return errors.New("unexpected POST response")}
+		}
+		all,err=api.comments(ctx)
+		if err!=nil{return err}
+		confirmed,err:=matchResult(all,r,p)
+		if err!=nil || confirmed==0 || (found!=0 && confirmed!=found) {
+			return errors.New("publication uncertain; no retry")
+		}
+		found=confirmed
+	}
+	r.State="PUBLISHED"
+	r.RemoteID=found
+	if err:=transition(dir,j,r);err!=nil{return err}
+	fmt.Printf("PUBLISHED task=%s comment=%d\n",r.TaskID,found)
+	return nil
+}
+
+func runCycle(ctx context.Context,dir string,p Policy,j *Journal,api remote,launch func(context.Context,Policy,Task)(Terminal,error))(bool,error){
+	if ctx.Err()!=nil || !allowed(dir,p){return false,errStopped}
+	for _,r:=range j.Records{
+		switch r.State {
+		case "RESERVED","UNCERTAIN":return false,errors.New("unresolved execution; owner review required")
+		case "READY","PUBLISHING":return true,publish(ctx,dir,j,p,r,api)
+		}
+	}
+	head,_,err:=workspaceState(ctx,p)
+	if err!=nil{return false,err}
+	all,err:=api.comments(ctx)
+	if err!=nil{return false,err}
+	t,err:=selectTask(all,j,p,head,time.Now())
+	if err!=nil || t==nil{return false,err}
+	c,err:=api.fetch(ctx,t.CommentID)
+	if err!=nil{return false,err}
+	fresh,err:=parseTask(c,p,head,time.Now())
+	if err!=nil || fresh!=*t{return false,errors.New("task changed before launch")}
+	if ctx.Err()!=nil || !allowed(dir,p){return false,errStopped}
+	r:=Record{TaskID:t.ID,CommentID:t.CommentID,TaskSHA:t.SHA,State:"RESERVED"}
+	if err=transition(dir,j,r);err!=nil{return false,err}
+	taskCtx,cancel:=context.WithDeadline(ctx,t.Expires)
+	terminal,err:=launch(taskCtx,p,*t)
+	cancel()
+	if err!=nil || ctx.Err()!=nil || !allowed(dir,p) || !time.Now().Before(t.Expires) {
+		r.State="UNCERTAIN"
+		r.Outcome="EXECUTION_UNCERTAIN"
+		if e:=transition(dir,j,r);e!=nil{return false,e}
+		return false,errors.New("execution uncertain; owner review required")
+	}
+	fields:=map[string]any{"version":2,"repo":p.Repo,"task_id":t.ID,"comment_id":t.CommentID,
+		"task_sha256":t.SHA,"state":"COMPLETED","outcome":"GOAL_CLI_OK","num_turns":terminal.Turns,
+		"result_sha256":digest([]byte(terminal.Result))}
+	if p.PublishText{fields["result"]=terminal.Result}
+	body,err:=json.Marshal(fields)
+	if err!=nil{return false,err}
+	r.State="READY"
+	r.Outcome="GOAL_CLI_OK"
+	r.Body=resultMarker+string(body)
+	if err=transition(dir,j,r);err!=nil{return false,err}
+	return true,publish(ctx,dir,j,p,r,api)
+}
+
+func run(dir string,wait time.Duration)error {
+	lock,err:=lockState(dir)
+	if err!=nil{return err}
+	defer lock.Close()
+	p,j,err:=loadState(dir)
+	if err!=nil{return err}
+	if !allowed(dir,p){return errStopped}
+	ctx,stop:=signal.NotifyContext(context.Background(),os.Interrupt,syscall.SIGTERM)
+	defer stop()
+	ctx,cancel:=context.WithDeadline(ctx,p.Expires)
+	defer cancel()
+	go func(){
+		ticker:=time.NewTicker(250*time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select{
+			case <-ctx.Done():return
+			case <-ticker.C:
+				if !allowed(dir,p){cancel();return}
+			}
+		}
+	}()
+	api:=github{p}
+	if err=api.verify(ctx);err!=nil{return err}
+	deadline:=time.Now().Add(wait)
+	for{
+		worked,err:=runCycle(ctx,dir,p,j,api,execute)
+		if err!=nil{return err}
+		if wait==0 || !time.Now().Before(deadline){
+			if !worked{fmt.Println("NO_APPROVED_TASK")}
+			return nil
+		}
+		if worked{continue}
+		select{
+		case <-ctx.Done():return errStopped
+		case <-time.After(min(15*time.Second,time.Until(deadline))):
+		}
+	}
+}
+
+func cli(args []string)error {
+	if len(args)==0{return errors.New("usage: agent-dispatcher init|run|status|stop --state ABS")}
+	fs:=flag.NewFlagSet(args[0],flag.ContinueOnError)
+	dir:=fs.String("state","","absolute private state directory")
+	policy:=fs.String("policy","","local policy JSON (init only)")
+	wait:=fs.Duration("wait",0,"bounded queue polling window, max 24h (run only)")
+	if err:=fs.Parse(args[1:]);err!=nil{return err}
+	if *dir=="" || fs.NArg()!=0 || *wait<0 || *wait>24*time.Hour{return errors.New("invalid arguments")}
+	switch args[0]{
+	case "init":
+		if *policy=="" || *wait!=0{return errors.New("init requires local policy")}
+		data,err:=os.ReadFile(*policy)
+		if err!=nil || len(data)>65536{return errors.New("invalid policy file")}
+		var p Policy
+		if err=decodeStrict(data,&p);err!=nil{return err}
+		return initState(*dir,p)
+	case "run":
+		if *policy!=""{return errors.New("policy fixed at initialization")}
+		return run(*dir,*wait)
+	case "stop":
+		if *policy!="" || *wait!=0{return errors.New("unexpected parameters")}
+		return stopState(*dir)
+	case "status":
+		if *policy!="" || *wait!=0{return errors.New("unexpected parameters")}
+		_,j,err:=loadState(*dir)
+		if err!=nil{return err}
+		// Never dump model text or task content from status.
+		for id,r:=range j.Records{r.Body="";j.Records[id]=r}
+		return json.NewEncoder(os.Stdout).Encode(j)
+	default:return errors.New("unknown command")
+	}
+}
+
+func main(){
+	syscall.Umask(0077)
+	if err:=cli(os.Args[1:]);err!=nil{
+		// Do not echo remote data or command output.
+		fmt.Fprintln(os.Stderr,"DISPATCHER_HALTED:",err)
+		os.Exit(1)
+	}
+}

@@ -1,0 +1,147 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+type boundedBuffer struct {
+	mu sync.Mutex
+	b bytes.Buffer
+	max int
+	cancel context.CancelFunc
+}
+
+func (b *boundedBuffer) Write(p []byte)(int,error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(p)>b.max-b.b.Len() {
+		b.cancel()
+		return 0,errors.New("output limit")
+	}
+	return b.b.Write(p)
+}
+
+func runCommand(parent context.Context, timeout time.Duration, limit int, dir string, env []string, input []byte, path string,args ...string)([]byte,error) {
+	ctx,cancel:=context.WithTimeout(parent,timeout)
+	defer cancel()
+	cmd:=exec.CommandContext(ctx,path,args...)
+	cmd.Dir=dir
+	cmd.Env=env
+	cmd.Stdin=bytes.NewReader(input)
+	cmd.SysProcAttr=&syscall.SysProcAttr{Setpgid:true}
+	cmd.Cancel=func()error{
+		err:=syscall.Kill(-cmd.Process.Pid,syscall.SIGKILL)
+		if errors.Is(err,syscall.ESRCH){return os.ErrProcessDone}
+		return err
+	}
+	cmd.WaitDelay=2*time.Second
+	out:=&boundedBuffer{max:limit,cancel:cancel}
+	cmd.Stdout=out
+	// Never capture or print stderr containing potentially sensitive CLI data.
+	err:=cmd.Run()
+	if cmd.Process!=nil {
+		if e:=syscall.Kill(-cmd.Process.Pid,0); !errors.Is(e,syscall.ESRCH) {
+			_ = syscall.Kill(-cmd.Process.Pid,syscall.SIGKILL)
+			return nil,errors.New("residual or unknown process group")
+		}
+	}
+	if err!=nil || ctx.Err()!=nil {return nil,errors.New("command failed, timed out or stopped")}
+	return out.b.Bytes(),nil
+}
+
+func agentEnv() []string {
+	var env []string
+	for _,key:=range []string{"HOME","PATH","CLAUDE_CONFIG_DIR","LANG","LC_ALL","USER","LOGNAME","CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC","DISABLE_AUTOUPDATER"} {
+		if value,ok:=os.LookupEnv(key);ok {env=append(env,key+"="+value)}
+	}
+	return env
+}
+
+func gitRead(ctx context.Context,p Policy,args ...string)([]byte,error) {
+	path,err:=exec.LookPath("git")
+	if err!=nil{return nil,err}
+	return runCommand(ctx,20*time.Second,16<<20,p.Workspace,agentEnv(),nil,path,append([]string{"--no-optional-locks","-C",p.Workspace},args...)...)
+}
+
+func workspaceState(ctx context.Context,p Policy)(string,string,error) {
+	root,err:=gitRead(ctx,p,"rev-parse","--show-toplevel")
+	if err!=nil || strings.TrimSpace(string(root))!=p.Workspace {return "","",errors.New("wrong workspace")}
+	origin,err:=gitRead(ctx,p,"remote","get-url","origin")
+	if err!=nil{return "","",err}
+	url:=strings.TrimSuffix(strings.TrimSpace(string(origin)),".git")
+	if url!="https://github.com/"+p.Repo && url!="git@github.com:"+p.Repo && url!="ssh://git@github.com/"+p.Repo {
+		return "","",errors.New("origin mismatch")
+	}
+	head,err:=gitRead(ctx,p,"rev-parse","HEAD")
+	h:=strings.TrimSpace(string(head))
+	if err!=nil || !shaRE.MatchString(h){return "","",errors.New("invalid HEAD")}
+	var hashes []string
+	for _,args:=range [][]string{
+		{"status","--porcelain=v1","-z","--untracked-files=all"},
+		{"diff","--no-ext-diff","--no-textconv","--binary","HEAD","--"},
+		{"diff","--cached","--no-ext-diff","--no-textconv","--binary","HEAD","--"},
+	} {
+		data,err:=gitRead(ctx,p,args...)
+		if err!=nil{return "","",err}
+		hashes=append(hashes,digest(data))
+	}
+	return h,strings.Join(hashes,":"),nil
+}
+
+type Terminal struct {
+	Type string `json:"type"`
+	Subtype string `json:"subtype"`
+	Error *bool `json:"is_error"`
+	Turns int `json:"num_turns"`
+	Result string `json:"result"`
+	Denied []any `json:"permission_denials"`
+}
+
+func execute(ctx context.Context,p Policy,t Task)(Terminal,error) {
+	before,signature,err:=workspaceState(ctx,p)
+	if err!=nil || before!=t.BaseSHA {return Terminal{},errors.New("workspace changed before launch")}
+	data,err:=runCommand(ctx,time.Duration(t.Timeout)*time.Second,4<<20,p.Workspace,agentEnv(),nil,p.Claude,
+		"--print","--permission-mode","dontAsk","--tools","Read","--allowedTools","Read","--strict-mcp-config",
+		"--max-turns","6","--output-format","stream-json","--verbose","/goal "+t.Prompt)
+	if err!=nil {return Terminal{},err}
+	result,err:=parseTerminal(data)
+	if err!=nil{return Terminal{},err}
+	after,signatureAfter,err:=workspaceState(ctx,p)
+	if err!=nil || before!=after || signature!=signatureAfter {return Terminal{},errors.New("workspace drift")}
+	return result,nil
+}
+
+func parseTerminal(data []byte)(Terminal,error) {
+	var terminal Terminal
+	count:=0
+	lines:=bytes.Split(bytes.TrimSpace(data),[]byte("\n"))
+	for i,line:=range lines {
+		var e Terminal
+		if err:=decodeJSON(line,&e);err!=nil || e.Type=="" {return terminal,errors.New("invalid event stream")}
+		if e.Type=="result" {
+			count++
+			if i!=len(lines)-1{return terminal,errors.New("nonterminal result")}
+			terminal=e
+		}
+	}
+	if count!=1 || terminal.Subtype!="success" || terminal.Error==nil || *terminal.Error ||
+		terminal.Turns<1 || terminal.Turns>6 || len(terminal.Denied)>0 ||
+		len(terminal.Result)>16384 || strings.TrimSpace(terminal.Result)=="" {
+		return terminal,fmt.Errorf("invalid CLI result")
+	}
+	return terminal,nil
+}
+
+func executablePath(path string) bool {
+	return filepath.IsAbs(path)
+}

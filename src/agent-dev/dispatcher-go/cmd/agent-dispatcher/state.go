@@ -1,0 +1,234 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"syscall"
+	"time"
+)
+
+const maxState = 16 << 20
+
+var (
+	repoRE = regexp.MustCompile("^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$")
+	idRE = regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+	shaRE = regexp.MustCompile("^[0-9a-f]{40}$")
+	errStopped = errors.New("owner stopped or policy expired")
+)
+
+// Local policy is an explicit, expiring delegation, never inferred from a
+// GitHub actor. The first release supports only the trusted read-only profile.
+type Policy struct {
+	Version int `json:"version"`
+	Repo string `json:"repo"`
+	Issue int64 `json:"issue"`
+	Author int64 `json:"author_id"`
+	Publisher int64 `json:"publisher_id"`
+	After int64 `json:"after_comment_id"`
+	Workspace string `json:"workspace"`
+	Claude string `json:"claude"`
+	Expires time.Time `json:"expires_at"`
+	PublishText bool `json:"publish_text"`
+}
+
+type Record struct {
+	TaskID string `json:"task_id"`
+	CommentID int64 `json:"comment_id"`
+	TaskSHA string `json:"task_sha256"`
+	State string `json:"state"`
+	Outcome string `json:"outcome,omitempty"`
+	Body string `json:"body,omitempty"`
+	RemoteID int64 `json:"remote_id,omitempty"`
+}
+
+type Journal struct {
+	Version int `json:"version"`
+	PolicySHA string `json:"policy_sha256"`
+	Records map[string]Record `json:"records"`
+}
+
+func privateInfo(path string, mode os.FileMode, dir bool) error {
+	info, err := os.Lstat(path)
+	if err != nil { return err }
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || int(st.Uid) != os.Geteuid() || info.Mode().Perm() != mode ||
+		(dir && !info.IsDir()) || (!dir && !info.Mode().IsRegular()) {
+		return errors.New("invalid private state path")
+	}
+	return nil
+}
+
+func canonicalDir(path string) error {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil { return err }
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || real != path {
+		return errors.New("absolute non-symlink directory required")
+	}
+	return privateInfo(path, 0700, true)
+}
+
+func readPrivate(path string, limit int64) ([]byte, error) {
+	if err := privateInfo(path, 0600, false); err != nil { return nil, err }
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil { return nil, err }
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil { return nil, err }
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || int(st.Uid) != os.Geteuid() || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+		return nil, errors.New("invalid opened state file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(data)) > limit { return nil, errors.New("state read failed or too large") }
+	return data, nil
+}
+
+func syncDir(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil { return err }
+	defer f.Close()
+	return f.Sync()
+}
+
+func writeNew(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil { return err }
+	_, err = f.Write(data)
+	if err == nil { err = f.Sync() }
+	if closeErr := f.Close(); err == nil { err = closeErr }
+	if err != nil { return err }
+	return syncDir(filepath.Dir(path))
+}
+
+func writeJournal(dir string, j *Journal) error {
+	data, err := json.Marshal(j)
+	if err != nil || len(data) > maxState { return errors.New("journal size limit") }
+	if err = privateInfo(filepath.Join(dir,"journal.json"), 0600, false); err != nil { return err }
+	f, err := os.CreateTemp(dir, ".journal-")
+	if err != nil { return err }
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if err == nil { err = f.Sync() }
+	if closeErr := f.Close(); err == nil { err = closeErr }
+	if err != nil { return err }
+	if err = os.Rename(f.Name(), filepath.Join(dir,"journal.json")); err != nil { return err }
+	return syncDir(dir)
+}
+
+func validatePolicy(p Policy, dir string) error {
+	if p.Version != 2 || !repoRE.MatchString(p.Repo) || p.Issue < 1 ||
+		p.Author < 1 || p.Publisher < 1 || p.Author == p.Publisher || p.After < 1 ||
+		!filepath.IsAbs(p.Workspace) || !filepath.IsAbs(p.Claude) || p.Expires.IsZero() {
+		return errors.New("invalid local policy")
+	}
+	root, err := filepath.EvalSymlinks(p.Workspace)
+	if err != nil || root != p.Workspace { return errors.New("canonical workspace required") }
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || (rel != ".." && !startsOutside(rel)) { return errors.New("state must be outside workspace") }
+	info, err := os.Stat(p.Claude)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return errors.New("invalid trusted Claude executable")
+	}
+	return nil
+}
+
+func startsOutside(rel string) bool {
+	return len(rel) >= 3 && rel[:3] == "../"
+}
+
+func initState(dir string, p Policy) error {
+	parent := filepath.Dir(dir)
+	real, err := filepath.EvalSymlinks(parent)
+	if err != nil || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || real != parent {
+		return errors.New("canonical state parent required")
+	}
+	if err := validatePolicy(p, dir); err != nil { return err }
+	if !time.Now().Before(p.Expires) { return errStopped }
+	if err := os.Mkdir(dir,0700); err != nil { return err }
+	if err := syncDir(parent); err != nil { return err }
+	data, err := json.Marshal(p)
+	if err != nil { return err }
+	j, err := json.Marshal(Journal{Version:2, PolicySHA:digest(data), Records:map[string]Record{}})
+	if err != nil { return err }
+	for _, entry := range []struct{name string; data []byte}{
+		{"policy.json",data},{"journal.json",j},{"lock",nil},
+	} {
+		if err := writeNew(filepath.Join(dir,entry.name),entry.data); err != nil { return err }
+	}
+	return nil
+}
+
+func loadState(dir string) (Policy,*Journal,error) {
+	var p Policy
+	var j Journal
+	if err := canonicalDir(dir); err != nil { return p,nil,err }
+	raw, err := readPrivate(filepath.Join(dir,"policy.json"),65536)
+	if err != nil { return p,nil,err }
+	if err = decodeStrict(raw,&p); err != nil { return p,nil,err }
+	if err = validatePolicy(p,dir); err != nil { return p,nil,err }
+	data, err := readPrivate(filepath.Join(dir,"journal.json"),maxState)
+	if err != nil { return p,nil,err }
+	if err = decodeStrict(data,&j); err != nil { return p,nil,err }
+	if j.Version != 2 || j.PolicySHA != digest(raw) || j.Records == nil {
+		return p,nil,errors.New("journal/policy mismatch")
+	}
+	seen := map[int64]bool{}
+	active := 0
+	for key,r := range j.Records {
+		if key != r.TaskID || !idRE.MatchString(key) || r.CommentID <= p.After ||
+			seen[r.CommentID] || len(r.TaskSHA)!=64 {
+			return p,nil,errors.New("invalid journal record")
+		}
+		seen[r.CommentID]=true
+		switch r.State {
+		case "RESERVED","UNCERTAIN":
+			active++
+		case "READY","PUBLISHING":
+			active++
+			if r.Body=="" || r.Outcome!="GOAL_CLI_OK" { return p,nil,errors.New("invalid pending result") }
+		case "PUBLISHED":
+			if r.RemoteID<1 || r.Body=="" || r.Outcome!="GOAL_CLI_OK" { return p,nil,errors.New("invalid published record") }
+		default: return p,nil,errors.New("invalid state")
+		}
+	}
+	if active>1 { return p,nil,errors.New("multiple unresolved records") }
+	return p,&j,nil
+}
+
+func lockState(dir string) (*os.File,error) {
+	if err := canonicalDir(dir); err != nil { return nil,err }
+	path := filepath.Join(dir,"lock")
+	if err := privateInfo(path,0600,false); err != nil { return nil,err }
+	fd,err:=syscall.Open(path,syscall.O_RDWR|syscall.O_NOFOLLOW,0)
+	if err!=nil { return nil,err }
+	f:=os.NewFile(uintptr(fd),path)
+	if err=syscall.Flock(fd,syscall.LOCK_EX|syscall.LOCK_NB); err!=nil {
+		f.Close()
+		return nil,errors.New("dispatcher already active or lock unavailable")
+	}
+	return f,nil
+}
+
+func stopState(dir string) error {
+	if err:=canonicalDir(dir); err!=nil { return err }
+	err:=writeNew(filepath.Join(dir,"STOP"),[]byte("OWNER_STOP\n"))
+	if errors.Is(err,os.ErrExist) { return nil }
+	return err
+}
+
+func allowed(dir string,p Policy) bool {
+	_,err:=os.Lstat(filepath.Join(dir,"STOP"))
+	return errors.Is(err,os.ErrNotExist) && time.Now().Before(p.Expires)
+}
+
+func transition(dir string,j *Journal,r Record) error {
+	j.Records[r.TaskID]=r
+	if err:=writeJournal(dir,j); err!=nil { return fmt.Errorf("durable transition failed: %w",err) }
+	return nil
+}

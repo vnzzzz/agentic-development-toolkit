@@ -1,0 +1,138 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const taskID="6b90c027-ea3c-4b82-96d7-121220260010"
+
+func fixture(t *testing.T)(string,Policy,*Journal,string){
+	t.Helper()
+	root:=t.TempDir()
+	work:=filepath.Join(root,"work")
+	if err:=os.Mkdir(work,0700);err!=nil{t.Fatal(err)}
+	git:=func(args ...string)string{
+		cmd:=exec.Command("git",append([]string{"-C",work},args...)...)
+		b,err:=cmd.CombinedOutput();if err!=nil{t.Fatalf("git: %v %s",err,b)}
+		return strings.TrimSpace(string(b))
+	}
+	git("init","-q")
+	git("remote","add","origin","https://github.com/example/repo")
+	git("-c","user.name=Test","-c","user.email=test@example.invalid","commit","--allow-empty","-qm","test")
+	head:=git("rev-parse","HEAD")
+	p:=Policy{Version:2,Repo:"example/repo",Issue:50,Author:1,Publisher:2,After:100,
+		Workspace:work,Claude:"/bin/true",Expires:time.Now().Add(time.Hour),PublishText:true}
+	dir:=filepath.Join(root,"state")
+	if err:=initState(dir,p);err!=nil{t.Fatal(err)}
+	_,j,err:=loadState(dir);if err!=nil{t.Fatal(err)}
+	return dir,p,j,head
+}
+
+func comment(p Policy,head string)Comment{
+	fields:=map[string]any{"version":2,"task_id":taskID,"repo":p.Repo,"profile":"goal-readonly",
+		"base_sha":head,"prompt":"Read README","timeout_seconds":10,"priority":0,
+		"expires_at":time.Now().Add(time.Minute).UTC().Format(time.RFC3339)}
+	b,_:=json.Marshal(fields)
+	c:=Comment{ID:101,Body:taskMarker+string(b),IssueURL:issueURL(p),Created:"2026-12-12T00:00:00Z",Updated:"2026-12-12T00:00:00Z"}
+	c.User.ID=p.Author
+	return c
+}
+
+type fakeRemote struct{p Policy; list []Comment; posts int; lost bool; committed bool}
+func(f *fakeRemote)comments(context.Context)([]Comment,error){return f.list,nil}
+func(f *fakeRemote)fetch(_ context.Context,id int64)(Comment,error){
+	for _,c:=range f.list{if c.ID==id{return c,nil}}
+	return Comment{},errors.New("not found")
+}
+func(f *fakeRemote)post(_ context.Context,b string)(Comment,error){
+	f.posts++
+	c:=Comment{ID:200,Body:b,IssueURL:issueURL(f.p),Created:"x",Updated:"x"}
+	c.User.ID=f.p.Publisher
+	if !f.lost || f.committed{f.list=append(f.list,c)}
+	if f.lost{return Comment{},errors.New("transport")}
+	return c,nil
+}
+
+func success(context.Context,Policy,Task)(Terminal,error){
+	return Terminal{Turns:2,Result:"public README"},nil
+}
+
+func TestRoundTripAndReplay(t *testing.T){
+	dir,p,j,head:=fixture(t)
+	api:=&fakeRemote{p:p,list:[]Comment{comment(p,head)}}
+	worked,err:=runCycle(context.Background(),dir,p,j,api,success)
+	if err!=nil || !worked || api.posts!=1{t.Fatalf("%v %v posts=%d",worked,err,api.posts)}
+	_,j,err=loadState(dir);if err!=nil{t.Fatal(err)}
+	if j.Records[taskID].State!="PUBLISHED"{t.Fatal("not published")}
+	worked,err=runCycle(context.Background(),dir,p,j,api,func(context.Context,Policy,Task)(Terminal,error){t.Fatal("replay");return Terminal{},nil})
+	if err!=nil || worked || api.posts!=1{t.Fatalf("%v %v",worked,err)}
+}
+
+func TestAmbiguousPost(t *testing.T){
+	for _,committed:=range []bool{true,false}{
+		t.Run(strconvBool(committed),func(t *testing.T){
+			dir,p,j,head:=fixture(t)
+			api:=&fakeRemote{p:p,list:[]Comment{comment(p,head)},lost:true,committed:committed}
+			_,err:=runCycle(context.Background(),dir,p,j,api,success)
+			if committed!=(err==nil){t.Fatalf("unexpected %v",err)}
+			_,j,err=loadState(dir);if err!=nil{t.Fatal(err)}
+			_,err=runCycle(context.Background(),dir,p,j,api,success)
+			if committed!=(err==nil) || api.posts!=1{t.Fatalf("reposted or unexpected error %v",err)}
+		})
+	}
+}
+func strconvBool(v bool)string{if v{return "committed"};return "lost"}
+
+func TestCrashAndStopBlock(t *testing.T){
+	dir,p,j,head:=fixture(t)
+	api:=&fakeRemote{p:p,list:[]Comment{comment(p,head)}}
+	_,err:=runCycle(context.Background(),dir,p,j,api,func(context.Context,Policy,Task)(Terminal,error){return Terminal{},errors.New("failure")})
+	if err==nil || j.Records[taskID].State!="UNCERTAIN"{t.Fatal("expected uncertain")}
+	_,err=runCycle(context.Background(),dir,p,j,api,success)
+	if err==nil || api.posts!=0{t.Fatal("must block")}
+	if err:=stopState(dir);err!=nil{t.Fatal(err)}
+	if allowed(dir,p){t.Fatal("stop ignored")}
+}
+
+func TestLockAndPolicyBinding(t *testing.T){
+	dir,_,_,_:=fixture(t)
+	f,err:=lockState(dir);if err!=nil{t.Fatal(err)}
+	defer f.Close()
+	if other,err:=lockState(dir);err==nil{other.Close();t.Fatal("concurrent lock")}
+	path:=filepath.Join(dir,"policy.json")
+	f2,err:=os.OpenFile(path,os.O_APPEND|os.O_WRONLY,0600);if err!=nil{t.Fatal(err)}
+	f2.WriteString(" ");f2.Close()
+	if _,_,err=loadState(dir);err==nil{t.Fatal("policy mutation accepted")}
+}
+
+func TestTaskValidation(t *testing.T){
+	_,p,_,head:=fixture(t)
+	c:=comment(p,head)
+	if _,err:=parseTask(c,p,head,time.Now());err!=nil{t.Fatal(err)}
+	for _,mutate:=range []func(*Comment){
+		func(c *Comment){c.Updated="edited"},
+		func(c *Comment){c.User.ID=999},
+		func(c *Comment){c.Body=strings.Replace(c.Body,"goal-readonly","other",1)},
+		func(c *Comment){c.Body=strings.Replace(c.Body,"\"priority\":0","\"priority\":0,\"priority\":1",1)},
+	}{
+		bad:=c;mutate(&bad)
+		if _,err:=parseTask(bad,p,head,time.Now());err==nil{t.Fatal("accepted bad task")}
+	}
+}
+
+func TestProcessBoundAndTerminal(t *testing.T){
+	ctx:=context.Background()
+	if _,err:=runCommand(ctx,100*time.Millisecond,100,"/",[]string{"PATH=/usr/bin:/bin"},nil,"/bin/sh","-c","sleep 10");err==nil{t.Fatal("timeout accepted")}
+	if _,err:=runCommand(ctx,time.Second,10,"/",[]string{"PATH=/usr/bin:/bin"},nil,"/bin/sh","-c","printf 123456789012345");err==nil{t.Fatal("limit accepted")}
+	good:=[]byte("{\"type\":\"system\"}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":2,\"result\":\"ok\"}\n")
+	if _,err:=parseTerminal(good);err!=nil{t.Fatal(err)}
+	if _,err:=parseTerminal(append(good,good...));err==nil{t.Fatal("duplicate terminal accepted")}
+}

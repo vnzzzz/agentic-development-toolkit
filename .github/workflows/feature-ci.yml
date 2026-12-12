@@ -73,12 +73,19 @@ jobs:
         with:
           go-version-file: src/agent-dev/dispatcher-go/go.mod
           cache: false
-      - name: Verify Dispatcher Go protocol parity
+      - name: Test and build Go Dispatcher
         working-directory: src/agent-dev/dispatcher-go
         env:
           CGO_ENABLED: "0"
           GOTOOLCHAIN: local
-        run: go test ./... && go vet ./...
+        run: |
+          go test ./...
+          go vet ./...
+          for arch in amd64 arm64; do
+            GOOS=linux GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "$RUNNER_TEMP/agent-dispatcher-$arch" ./cmd/agent-dispatcher
+            file "$RUNNER_TEMP/agent-dispatcher-$arch"
+            wc -c "$RUNNER_TEMP/agent-dispatcher-$arch"
+          done
       - name: Validate Feature source
         run: make validate
       - name: Install Dev Container CLI

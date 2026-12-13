@@ -14,11 +14,11 @@ import (
 // The candidate is local, not a published branch or an acceptance verdict.
 // A ref retains the object independently of the dirty task worktree.
 type Candidate struct {
-	SHA      string `json:"sha,omitempty"`
-	Tree     string `json:"tree,omitempty"`
-	Ref      string `json:"ref,omitempty"`
-	DiffSHA  string `json:"diff_sha256,omitempty"`
-	Files    int    `json:"changed_files"`
+	SHA     string `json:"sha,omitempty"`
+	Tree    string `json:"tree,omitempty"`
+	Ref     string `json:"ref,omitempty"`
+	DiffSHA string `json:"diff_sha256,omitempty"`
+	Files   int    `json:"changed_files"`
 }
 
 func validCandidatePath(path string) bool {

@@ -73,6 +73,9 @@ func (g github) verify(ctx context.Context) error {
 	if scope.Count != 1 || len(scope.Repos) != 1 || scope.Repos[0].Name != p.Repo {
 		return errors.New("installation scope mismatch")
 	}
+	if p.PRPublication != nil {
+		return verifyPublicationPermissions(ctx, p)
+	}
 	return nil
 }
 
@@ -260,6 +263,10 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 		case "ADVANCING":
 			started := time.Now()
 			if err := reconcileAdvance(ctx, dir, publicationForRecord(p, j, r), j, r, api); err != nil {
+				// Preserve the original mutation diagnostic on read-only reconciliation.
+				if r.Failure != nil {
+					return false, err
+				}
 				return false, recordFailure(dir, j, r.TaskID, "PR_ADVANCE", err, ctx.Err(), time.Since(started))
 			}
 			r = j.Records[r.TaskID]

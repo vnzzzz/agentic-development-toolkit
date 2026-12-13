@@ -112,3 +112,5 @@ Rulesetは`agent-dev`から自動作成しません。設定方法はGitHub公�
 [^5]: [GitHub Docs, Generating an installation access token for a GitHub App](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app)
 [^6]: [GitHub Docs, About rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets)
 [^7]: [GitHub Docs, Creating rulesets for a repository](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository)
+
+PR公開専用Dispatcher Appの最小権限はContents write、Issues write、Pull requests read、Metadata read。PRはcoordinatorが作成するため、DispatcherにActions writeは不要。`agent-github-auth permissions dispatcher` はrepository限定tokenを発行・失効し、選択した実効権限のみを出力する（空値は権限なし・未対応）。`status` にも同じ情報を表示する。App権限変更後はinstallation側の承認を確認する。公開repositoryの読取成功はwrite権限の証明ではない。

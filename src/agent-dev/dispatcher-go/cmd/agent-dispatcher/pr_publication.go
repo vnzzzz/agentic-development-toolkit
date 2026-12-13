@@ -79,6 +79,8 @@ func validateAdvanceRecord(p Policy, r Record) error {
 	return nil
 }
 
+var errAdvanceUnconfirmed = errors.New("PR advance uncertain or conflicting; no retry")
+
 type prRemote interface {
 	prHead(context.Context, Policy) (string, error)
 	pushAdvance(context.Context, Policy, PRAdvance) error
@@ -171,8 +173,14 @@ func beginAdvance(ctx context.Context, dir string, p Policy, j *Journal, r Recor
 		return errStopped
 	}
 	pub := api.(prRemote)
-	_ = pub.pushAdvance(ctx, p, *r.Advance)
-	return reconcileAdvance(ctx, dir, p, j, r, api)
+	pushErr := pub.pushAdvance(ctx, p, *r.Advance)
+	err := reconcileAdvance(ctx, dir, p, j, r, api)
+	// A matching remote new head establishes success even after a lost push
+	// response. Otherwise retain the fixed failure class; never retry a push.
+	if errors.Is(err, errAdvanceUnconfirmed) && pushErr != nil {
+		return pushErr
+	}
+	return err
 }
 
 func reconcileAdvance(ctx context.Context, dir string, p Policy, j *Journal, r Record, api remote) error {
@@ -183,7 +191,7 @@ func reconcileAdvance(ctx context.Context, dir string, p Policy, j *Journal, r R
 		return errStopped
 	}
 	if err := requirePRHead(ctx, p, r.Advance.NewSHA, api); err != nil {
-		return errors.New("PR advance uncertain or conflicting; no retry")
+		return errAdvanceUnconfirmed
 	}
 	r.State, r.Failure = "READY", nil
 	return transition(dir, j, r)
@@ -264,18 +272,22 @@ func (g github) pushAdvance(ctx context.Context, p Policy, a PRAdvance) error {
 	// This check is repeated immediately before the mutation. PR lifecycle
 	// and Git ref CAS are not a single atomic GitHub transaction.
 	if err := g.verify(ctx); err != nil {
-		return err
+		var failure advanceFailure
+		if errors.As(err, &failure) {
+			return failure
+		}
+		return advanceFailure("PUSH_PREFLIGHT")
 	}
 	head, err := g.prHead(ctx, p)
 	if err != nil || head != a.OldSHA {
-		return errors.New("bound PR moved before push")
+		return advanceFailure("PUSH_PREFLIGHT")
 	}
 	if q.PR == 0 {
 		if a.OldSHA != q.BootstrapHead {
-			return errors.New("bootstrap input mismatch")
+			return advanceFailure("PUSH_PREFLIGHT")
 		}
 		if err := requireNoBootstrapPR(ctx, p, a.OldSHA, g); err != nil {
-			return err
+			return advanceFailure("PUSH_PREFLIGHT")
 		}
 	}
 	// Refuse URL rewrites except the two harmless SSH-only mappings installed
@@ -287,13 +299,19 @@ func (g github) pushAdvance(ctx context.Context, p Policy, a PRAdvance) error {
 		"-c", "http.followRedirects=false", "-c", "http.sslVerify=true",
 		"-c", "push.default=nothing"}
 	if err := validateAdvanceGitConfig(ctx, p.Workspace, realGit, env, prefix); err != nil {
-		return err
+		return advanceFailure("PUSH_CONFIG")
 	}
 	// Explicit old SHA lease is CAS, not permission to rewrite ancestry.
 	// The candidate raw-parent check happened before durable intent.
 	args := append(prefix, advancePushArgs("https://github.com/"+p.Repo+".git", a)...)
-	_, err = runCommand(ctx, 120*time.Second, 16<<20, p.Workspace, env, nil, appGit, args...)
-	return err
+	_, code, err := runCommandExit(ctx, 120*time.Second, 16<<20, p.Workspace, env, nil, appGit, args...)
+	if err != nil {
+		return advanceFailure("PUSH_PROCESS_UNCERTAIN")
+	}
+	if code != 0 {
+		return advanceFailure("PUSH_CLI_EXIT")
+	}
+	return nil
 }
 
 /*

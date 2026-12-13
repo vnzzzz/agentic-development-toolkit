@@ -139,6 +139,23 @@ export AGENT_GITHUB_API_URL=https://example.invalid
 source /usr/local/lib/agent-dev/github-auth-lib.sh
 [[ $AGENT_GITHUB_API_URL == https://api.github.com ]]
 
+# Offline effective permission projection: no raw token or unexpected fields.
+(
+  agent_github_mint_response() {
+    printf '%s\\n' '{"token":"fixture-secret","permissions":{"issues":"write","pull_requests":"read","metadata":"read","unexpected":"fixture-secret"}}'
+  }
+  agent_github_revoke_token() { [[ $1 == fixture-secret ]]; }
+  permissions=$(agent_github_token_permissions dispatcher example/repo)
+  jq -e '.contents == "" and .pull_requests == "read" and .metadata == "read" and .issues == "write" and .actions == "" and (keys | length == 5)' <<<"$permissions" >/dev/null
+  [[ $permissions != *fixture-secret* ]]
+  agent_github_revoke_token() { return 1; }
+  if permissions=$(agent_github_token_permissions dispatcher example/repo 2>/dev/null); then
+    echo 'ERROR: permission probe accepted failed revocation' >&2
+    exit 1
+  fi
+  [[ -z $permissions ]]
+)
+
 agent_github_set_repo_full_name 'vnzzzz/example-repo'
 [[ $AGENT_GITHUB_REPO_OWNER == vnzzzz ]]
 [[ $AGENT_GITHUB_REPO_NAME == example-repo ]]

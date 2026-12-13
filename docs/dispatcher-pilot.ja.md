@@ -104,3 +104,7 @@ coordinatorが意図したinput SHAに通常の作業branchを1本だけ作成�
 ### 通信の信頼性と照合復旧
 
 APIは1試行45秒上限。GETのみtimeout・CLI非ゼロ終了・不明process後に1回再試行できる。不正応答・identity conflictは停止し、POST/PATCH/pushを無条件に反復しない。結果投稿は独立240秒上限でsession期限・STOPを維持し、永続化した単一POST intentの後最大3回GETで正確な結果を確認する。結果未観測は未送信の証明ではない。元taskと既存published historyも照合する。PATCH応答消失は完全一致GETでのみ確認し、最終通知は独立90秒。detached lifecycleにwrapper呼出回数・経過時間・固定分類の直近失敗・最終通知成否、journalに結果投稿失敗段階を保存する。wrapper回数はtoken発行・失効やHTTP回数の実測ではなく、CLI_EXITもHTTP status/認証原因の証明ではない。crash時には古いlifecycle/集計が残り得る。raw stderrは保存しない。Ownerが既存App wrapperで明示的に `agent-github-auth dispatcher -- /absolute/candidate reconcile --state /absolute/private-state` を実行すると、既存PUBLISHING intentのみGET照合し、task受付や書込再試行をせず、有効policy内の完全一致時のみjournal更新する。過去HALTED lifecycleは履歴として保持する。長いClaude read-only調査ではmax_seconds（1–14400）とmax_turns（1–200）を両方ローカル指定可能、未指定は120秒/6turnsのまま。tool追加やvalidation commandの許可はしない。
+
+### 公開権限の事前検証
+
+PR公開をopt-inした場合、認証済み起動時とpush直前に実効tokenのContents write、Pull requests readまたはwrite、Metadata read、Issues writeを要求する。導入済み認証helper `agent-github-auth permissions dispatcher` はrepository限定token発行応答からこれらとActions権限のみを抽出し、出力前にtokenを失効させる。metadata取得不明時は停止する。`check-policy` はofflineの静的検査を維持。公開repositoryのGET/fetch成功は認可の証明ではない。push失敗・不明時は固定診断分類（preflight、config、CLI exit、process不明）を保持する。stderr・token・推測したHTTP原因は保存せず、自動再実行しない。exact new SHAのreadbackは成功を確定するが、old SHAのみではpush未実行の証明にならない。

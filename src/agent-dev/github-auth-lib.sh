@@ -221,9 +221,9 @@ agent_github_installation_id() {
   printf '%s\n' "$installation_id"
 }
 
-agent_github_mint_token() {
+agent_github_mint_response() {
   local profile=$1 repo_full_name=$2
-  local jwt installation_id request response token
+  local jwt installation_id request response
 
   [[ -n $repo_full_name ]] || agent_github_die 'repository is required when minting a GitHub App token'
   agent_github_load_profile "$profile"
@@ -242,8 +242,28 @@ agent_github_mint_token() {
     --data "$request" \
     "$AGENT_GITHUB_API_URL/app/installations/$installation_id/access_tokens") || \
     agent_github_die "failed to mint a repository-scoped GitHub App installation token for $AGENT_GITHUB_REPO_FULL_NAME"
-  token=$(jq -er '.token | strings | select(length > 0)' <<<"$response") || agent_github_die "GitHub token response did not contain a token"
+  printf '%s\n' "$response"
+}
+
+agent_github_mint_token() {
+  local response token
+  response=$(agent_github_mint_response "$1" "$2") || return 1
+  token=$(jq -er '.token | strings | select(length > 0)' <<<"$response" 2>/dev/null) || agent_github_die "GitHub token response did not contain a token"
   printf '%s\n' "$token"
+}
+
+# Only this fixed permission projection leaves the function; never the raw
+# response or token. Revoke before parsing/printing permission metadata.
+agent_github_token_permissions() {
+  local response token
+  response=$(agent_github_mint_response "$1" "$2") || return 1
+  token=$(jq -er '.token | strings | select(length > 0)' <<<"$response" 2>/dev/null) || agent_github_die "GitHub token response did not contain a token"
+  agent_github_revoke_token "$token" >/dev/null 2>&1 || agent_github_die 'permission probe token revocation failed'
+  jq -ce 'def access: if . == "read" or . == "write" then . else "" end;
+    .permissions | select(type == "object") |
+    {contents: (.contents | access), pull_requests: (.pull_requests | access),
+     metadata: (.metadata | access), issues: (.issues | access), actions: (.actions | access)}' <<<"$response" 2>/dev/null ||
+    agent_github_die 'installation token permissions unavailable'
 }
 
 agent_github_revoke_token() {

@@ -34,7 +34,7 @@ func (f *fakePRRemote) pushAdvance(_ context.Context, _ Policy, a PRAdvance) err
 		f.head = a.NewSHA
 	}
 	if f.lost {
-		return errors.New("lost response")
+		return advanceFailure("PUSH_CLI_EXIT")
 	}
 	return nil
 }
@@ -137,12 +137,18 @@ func TestPRAdvanceLostResponseNeverRepushes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !committed && j.Records[taskID].State != "ADVANCING" {
-				t.Fatal("missing durable intent")
+			if !committed {
+				r := j.Records[taskID]
+				if r.State != "ADVANCING" || r.Failure == nil || r.Failure.Reason != "PUSH_CLI_EXIT" {
+					t.Fatal("missing durable intent or push diagnostic", r.Failure)
+				}
 			}
 			_, err = runCycle(context.Background(), dir, p, j, api, execute)
 			if (err == nil) != committed || api.pushes != 1 {
 				t.Fatal("unexpected mutation retry", err, api.pushes)
+			}
+			if !committed && j.Records[taskID].Failure.Reason != "PUSH_CLI_EXIT" {
+				t.Fatal("original push diagnostic lost during reconciliation")
 			}
 		})
 	}

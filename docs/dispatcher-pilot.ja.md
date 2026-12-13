@@ -84,3 +84,7 @@ checkは非変更検査で、credential・CLI実効設定監査の代替では�
 idle pollも全comment snapshotと公開済みimmutable task/result証跡を照合するが、未処理task候補がある場合だけGit workspaceを検査する。待機間隔は30〜35秒、60〜65秒、以降120秒、実行後にreset。reserve前の読取失敗のみ制限付きbackoff、連続3回で停止。不明実行・result POSTの再試行なし。常駐採用前にconsumerでAPI token発行頻度・idle/active resourceを実測する。目標は明示opt-inのDevContainer内軽量daemonであり、新規server・DB service・Docker socketを追加しない。ChatGPTのactive turnによる証跡確認と任意の定期通知は受入判定とは別とする。
 
 status writerはcancel可能なgateで直列化し、metadata accessはnetwork I/Oを待たない。task期限はstatus writer待機とstatus requestの双方に適用する。
+
+### 実行証跡と受入
+
+新規resultは `base_sha`（受理した入力commit）、`policy_sha256`（固定local policy digest）、branch scope時は `branch` を含む。v2 result metadataの追加であり、task schemaや保存済みresultは変更しない。旧resultは元task commentとdigestで検証できるが、欠けたmetadataを捏造しない。resultは実行証跡であり品質受入判定ではない。調整側のcontractは[受入・差し戻し](dispatcher-acceptance.ja.md)を参照。

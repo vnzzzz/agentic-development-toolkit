@@ -84,3 +84,7 @@ Set `live_status: true` only for a bounded worktree session (the catalog example
 Idle polls still reconcile full comment snapshots, including immutable published task and result evidence, but run Git workspace inspection only when unseen candidate task comments exist. Adaptive idle delay 30–35s, 60–65s, then 120s; reset after work. Only a pre-reservation read failure is retried, with bounded delay and halt on the third consecutive failure. No retry of uncertain execution or result POST. Actual API token churn and idle/active resource usage must be measured in the consumer before continuous adoption.
 
 Status writers are serialized with a cancellation-aware gate; metadata access never waits for network I/O. A task deadline applies while waiting for the status writer as well as during status requests.
+
+### Execution evidence and acceptance
+
+New results include `base_sha` (the admitted input commit), `policy_sha256` (the immutable local policy digest), and `branch` when branch-scoped. These extend v2 result metadata without changing the task schema or existing retained results. Older results can still be verified by their original task comment and digest; missing metadata must not be fabricated. A result is evidence of execution, not a quality acceptance decision. See [Acceptance and rework](dispatcher-acceptance.md) for the coordinator contract.

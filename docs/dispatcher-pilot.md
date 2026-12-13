@@ -1,19 +1,68 @@
-# Dispatcher (Go v2 pilot, unreleased)
+# Dispatcher
 
-The Owner chose a clean Go implementation before production use. The superseded Python implementation and its 56-test and live round-trip evidence are available at [8492bdf](https://github.com/vnzzzz/agentic-development-toolkit/tree/8492bdf833b456efd7226141bbfc2b9b8fe4f3b0) and [the live acceptance record](https://github.com/vnzzzz/agentic-development-toolkit/issues/50#issuecomment-7643835406). It is not part of the current runtime or a migration requirement. Never reset or reuse those journals; v2 has a new task/result marker and a new owner-created state directory. Only v2 tasks after the locally configured comment ID are eligible.
+[日本語](dispatcher-pilot.ja.md)
 
-The Go executable uses the standard library only: a single Linux process, existing Git/Claude/GitHub App wrapper, no database service or SQLite dependency. A private local directory contains an immutable policy, journal, lock and optional STOP latch. An exclusive flock prevents concurrent controllers. Each state transition is persisted by same-directory write, fsync, rename and directory fsync. Reserve before launch; unknown execution blocks subsequent tasks. Record a publication intent before POST, then reconcile the exact result and bot identity by GET. An unresolved POST is never retried. State must reside on a trusted local filesystem with working flock and fsync, outside the project workspace; this is not a distributed journal. Deleting/resetting state can defeat local protections. No automatic recovery or stop reset.
+## Target architecture
 
-Before reservation, stale-HEAD, expired and invalid task bodies from the authorized author are durably rejected by comment ID, body digest, parsed task UUID (if available) and a fixed reason. Status exposes those metadata-only rejections; a fresh UUID and new comment are required to resubmit. No result is posted for rejected work. Normal later tasks remain eligible. Transport identity inconsistencies, changed rejected comments, duplicate UUIDs, conflicting publisher results, reserved/uncertain execution and unresolved publication still halt fail-closed. Do not reset state to bypass these conditions.
+**The Owner should interact only with ChatGPT for routine development.** After an explicit, bounded session approval, ChatGPT coordinates implementation, validation, review and subsequent tasks without the Owner relaying prompts, starting a worker for every task, or copying ordinary technical reports.
 
-The default `goal-readonly` profile is read-only Claude Goal, bounded to six turns/120 seconds, with exact workspace origin/HEAD and tracked/index diff/untracked path checks, and filtered agent environment. An explicitly initialized local policy authorizes one repository/issue, author and publisher IDs, an expiry and a lower bound on new comment IDs. Priority 0–100 orders eligible tasks (higher first, then FIFO). The policy is an Owner decision; an authorized GitHub actor alone is not approval. The final bounded result is retained in the private journal; status never prints text. By default publish only result digest and status; the Owner can explicitly enable final text publication for a non-sensitive trusted repository. This is not a secret scanner or protection against malicious same-UID code/hooks. Stop/expiry/signal cancels the process group; detached descendants are not guaranteed stopped. No automatic startup.
+```mermaid
+flowchart TD
+    O["Owner: goals, priorities, approval, intervention"] <--> C["ChatGPT: planning, implementation, delegation, review"]
+    C <--> G["GitHub: issues, PRs, CI, review, task/result transport"]
+    subgraph D["Trusted consumer Dev Container"]
+        S["Dispatcher: session, task and workspace lifecycle"]
+        A["Claude Code: implementation and validation"]
+        B["Codex CLI: implementation and independent validation"]
+        S <--> A
+        S <--> B
+    end
+    G <--> S
+```
 
-Run `make dispatcher-build` in a source checkout with the Go version pinned in `go.mod`. CI and the existing manual Feature release workflow build stripped, CGO-disabled Linux amd64/arm64 executables and include them plus SHA-256 checksums in the Feature payload. Consumer installation selects the architecture and verifies the packaged files; no Go/Python runtime is needed by Dispatcher. CLI: agent-dispatcher init --state ABS --policy POLICY.json; agent-dispatcher status --state ABS; agent-github-auth dispatcher -- agent-dispatcher run --state ABS --wait 30m; agent-dispatcher stop --state ABS. The wait flag is a bounded polling window, not a guaranteed hard shutdown deadline for a task started near its end; policy expiry is enforced independently. A run without wait handles at most one task or pending publication. Policy JSON fields: version=2, repo, issue, author_id, publisher_id, after_comment_id, workspace (absolute canonical root), claude (absolute executable), expires_at (RFC3339), publish_text (boolean). Task comment marker is agent-dispatch/v2 followed by newline and a flat JSON object with exactly version=2, task_id (UUID), repo, profile=goal-readonly, base_sha, prompt, timeout_seconds, priority, expires_at. No production or destructive task authorization.
+This diagram describes the target, not the current implementation. GitHub is the durable coordination and evidence channel. The Dispatcher runs locally; it does not replace ChatGPT or decide project goals. Workers execute within the Owner-approved scope. Consumer-specific commands, dependencies and data permissions belong to the consumer repository.
 
-## Validation profile
+A reusable session should admit multiple authorized tasks, prepare isolated worktrees at exact approved commits, select locally authorized worker capabilities, return ordinary technical reports and preserve state across task transitions. The acceptance test is an end-to-end development sequence (implementation, real-data validation, review and follow-up) without manual prompt or result relay, per-task worker setup or manual workspace switching. The Owner retains pause/cancel, scope changes, merge, destructive operations, production, credential/admin and protected-data approvals. Session expiry, task limits, explicit stop and ambiguous execution must prevent unapproved continuation. The initial session launch and authorization remain explicit; no new server, DB service, Docker socket or automatic startup is required.
 
-An explicitly initialized policy can select `profile: "goal-validation"`, `max_seconds` (1–14400), `max_turns` (1–200) and `validation_commands` (1–32 locally authored literal commands). The remote task must select that exact profile and a timeout within the local bound. Claude receives Read/Glob/Grep/Bash and the literal `Bash(command)` allow rules with `dontAsk`; project/user/managed permissions and hooks can still affect execution. These flags are not an independent allowlist or sandbox. Use only trusted workspaces with audited effective settings; do not authorize broad shell, credential access, production operations or protected evaluation. No Edit/Write tools, and tracked/index/untracked-path invariance is checked; ignored scratch artifacts and pre-existing untracked contents are not covered. Validation uses a normal bounded print prompt, not the `/goal` prefix. The adapter supplies locally authorized command guidance: issue requested literal commands separately without wrappers or redirects. This does not widen CLI permissions. A reported permission denial is recorded as `UNCERTAIN` with diagnostic outcome `PERMISSION_DENIED`, without publication or automatic retry; a denial does not prove earlier tools had no side effects. Other ambiguous execution remains `EXECUTION_UNCERTAIN`. The local policy authorizes commands, not arbitrary remote CLI flags. The default read-only profile cannot specify validation commands or extended bounds. This profile is a step toward real validation, not a verified Researchi deployment.
+## Current contract
 
-Remaining: successful live validation profile, Codex, full development profile, credential volume recreation and release. The bounded read-only Go round trip and initial idle measurement have been demonstrated. No compatibility layer with the retired prototype. No live v2 policy or release is authorized by this implementation.
+The Go v2 implementation in Feature 1.3.0 has demonstrated bounded read-only and validation round trips. It supports one configured repository/issue and exact workspace HEAD. Reusable session/worktree management, a development profile and the local Codex adapter are not implemented. Do not reuse or reset journals from the retired prototype.
 
-See [GitHub App authentication](github-agent-identity.md) and [Security](../SECURITY.md).
+The executable is a single Linux process using the existing Git, Claude and GitHub App wrapper. See [Feature contract](dev-container-feature.md) for installation, build and release; [GitHub App authentication](github-agent-identity.md) and [Security](../SECURITY.md) for credential scope and trust boundaries. Same-UID execution and CLI permissions are not an OS sandbox. Detached descendants are not guaranteed stopped.
+
+### Authorization and failure semantics
+
+A private state directory on a trusted local filesystem outside the workspace holds an immutable policy, journal, lock and optional STOP latch. Exclusive flock and atomic, fsynced transitions reserve work before execution. Publication intent is persisted before POST and reconciled by exact result and bot identity. Ambiguous execution or publication blocks subsequent work; no automatic retry or reset.
+
+Only unedited structured comments from the configured author, after the local comment ID lower bound and within policy/task expiry, are eligible. Repository, profile, exact HEAD and task identity are checked. Higher priority (0–100) wins, then FIFO. Stale, expired and invalid tasks are durably rejected before reservation; resubmission requires a fresh UUID and comment. Conflicting or replayed identities halt rather than bypass the journal. The GitHub actor alone is not Owner approval.
+
+The task marker is `agent-dispatch/v2` followed by a newline and a flat JSON object with exactly `version` (2), `task_id` (UUID), `repo`, `profile`, `base_sha`, `prompt`, `timeout_seconds`, `priority` and `expires_at`. The final result and digest are retained privately; the default remote result contains only the digest and status. Enable `publish_text` explicitly for ordinary technical reports in trusted repositories. Never publish secrets or protected data; this is not a secret scanner.
+
+### Profiles
+
+| Profile | Behavior | Local bounds |
+|---|---|---|
+| `goal-readonly` (default) | Claude Goal, Read tool | 120 seconds, 6 turns |
+| `goal-validation` | Normal bounded print, Read/Glob/Grep and Bash with locally authored literal allow rules | `max_seconds` 1–14400, `max_turns` 1–200, `validation_commands` 1–32 |
+
+Both check exact origin/HEAD and tracked/index changes/untracked paths, not ignored scratch or contents of pre-existing untracked files. Validation has no Edit/Write tools; execute approved commands separately, without shell wrappers or redirects. Effective CLI user/project/managed settings and hooks still need review. Read-only cannot specify validation commands or extend its bounds. A permission denial is recorded as `UNCERTAIN` / `PERMISSION_DENIED`, not proof of no prior side effects. No result publication or automatic retry.
+
+## Operator workflow
+
+The following workflow includes the operator commands introduced after 1.3.0; use `agent-dispatcher --version` to check the installed executable. The installed policy example is version-matched and intentionally contains expired placeholders.
+
+```sh
+agent-dispatcher policy-example goal-validation > policy.json
+# Edit placeholders: repo, issue, actor IDs, comment lower bound,
+# canonical workspace, executable, expiry, and locally allowed commands.
+agent-dispatcher check-policy --state /absolute/new-state --policy policy.json
+agent-dispatcher init --state /absolute/new-state --policy policy.json
+AGENT_GITHUB_APP_STORAGE=persistent agent-dispatcher start --state /absolute/new-state --wait 30m
+agent-dispatcher inspect --state /absolute/new-state
+```
+
+Check is non-mutating; it does not audit credentials or effective CLI settings. Start executes the existing App wrapper in the configured workspace in the foreground; it does not fetch or create a worktree. On 1.3.0, author the policy manually and use `agent-github-auth dispatcher -- agent-dispatcher run --state ABS --wait 30m` from the configured workspace instead. Required policy fields: `version` (2), `repo`, `issue`, `author_id`, `publisher_id`, `after_comment_id`, `workspace` (absolute canonical root), `claude` (absolute executable), `expires_at` (RFC3339), `publish_text` (boolean); optional profile and bounds above.
+
+Optional `max_tasks` (1–1000, zero/omitted retains previous behavior) limits durable reservations across restarts. Polling exits when the cap is published; unresolved work still blocks or reconciles. The wait flag limits polling, not the execution of a task started near its end; policy expiry applies independently. Without wait, run handles at most one task or pending publication.
+
+Use `status --state ABS` for journal metadata and `inspect --state ABS` for lock, expiry, cap and counts; neither prints task/result text. Lock unavailable does not prove a PID is running. `stop --state ABS` sets the permanent STOP latch; expiry/stop/signal cancels the process group. Preserve state and evidence; never reset it to recover from ambiguous work.

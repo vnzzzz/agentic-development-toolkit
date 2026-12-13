@@ -1,19 +1,68 @@
-# Dispatcher（Go v2 pilot、未release）
+# Dispatcher
 
-Owner判断により実運用前にGoで再実装した。旧Python実装と56 testは[8492bdf](https://github.com/vnzzzz/agentic-development-toolkit/tree/8492bdf833b456efd7226141bbfc2b9b8fe4f3b0)、実往復は[受入記録](https://github.com/vnzzzz/agentic-development-toolkit/issues/50#issuecomment-7643835406)に保持し、現行runtime・移行要件には含めない。旧Journalのreset・流用は禁止。v2は新しいtask/result markerとOwnerが新規作成するstate directoryを利用し、ローカル指定のcomment IDより後のv2 taskのみ対象とする。
+[English](dispatcher-pilot.md)
 
-Go executableは標準ライブラリのみを使用する。Linuxの単一process、既存Git/Claude/GitHub App wrapperを再利用し、DB service・SQLite依存なし。非公開のlocal directoryに固定policy、journal、lock、任意のSTOP latchを保持する。flockによる排他、同一directory内write・fsync・rename・directory fsyncで状態遷移を永続化する。起動前reserve、不明実行時は後続停止、POST前intentを記録しexact resultとbot identityをGETで照合、不明POSTは再試行しない。stateはflock/fsyncが機能する信頼済みlocal filesystemのworkspace外に置く。分散Journalではなく、state削除/resetは保護を失わせる。自動復旧やstop resetはない。
+## 目標アーキテクチャ
 
-reserve前のstale HEAD、期限切れ、不正task bodyは許可authorのcomment ID・body digest・解析できたtask UUID・固定理由で永続的にrejectする。statusでmetadataのみ確認可能。再提出には新UUIDと新commentが必要で、拒否taskのresultは投稿しない。正常な後続taskは処理可能。transport identity不整合、拒否commentの変更、UUID重複、publisher result衝突、不明実行・投稿は引き続きfail-closedで停止する。state resetで回避しない。
+**通常の開発ではOwnerがChatGPTとのみやりとりすればよい状態を目指す。** Ownerが範囲を限定したsessionを明示承認した後は、ChatGPTが実装・検証・review・後続taskを調整し、Ownerによるprompt転送、taskごとのworker起動、通常の技術報告の転記を不要にする。
 
-既定の`goal-readonly`はread-only Claude Goal、6 turn/120秒上限、exact workspace origin/HEAD、tracked/index差分・untracked path確認、Agent環境変数のfilterを適用する。明示的に初期化したlocal policyでrepo/issue、author/publisher ID、期限、新規comment ID下限を許可する。priority 0〜100で降順、同値はFIFO。policyはOwner判断でありGitHub actorのみを承認としない。限定した最終結果は非公開Journalに保持し、statusには文面を表示しない。既定はresult digest・statusのみ投稿し、機密のない信頼済みrepoに対してOwnerが最終文面の投稿を明示有効化できる。secret scannerや敵対的同一UID code/hookの保護ではない。停止・期限・signalはprocess groupに作用し、別sessionの子孫停止を保証しない。自動起動なし。
+```mermaid
+flowchart TD
+    O["Owner：Goal・優先順位・承認・介入"] <--> C["ChatGPT：計画・実装・委譲・review"]
+    C <--> G["GitHub：Issue・PR・CI・review・指示/結果伝送"]
+    subgraph D["信頼済みconsumer Dev Container"]
+        S["Dispatcher：session・task・workspace lifecycle"]
+        A["Claude Code：実装・検証"]
+        B["Codex CLI：実装・独立検証"]
+        S <--> A
+        S <--> B
+    end
+    G <--> S
+```
 
-source checkoutではgo.modの固定Go versionで`make dispatcher-build`を実行する。CIと既存手動Feature release workflowがCGO無効・strip済みLinux amd64/arm64 executableとSHA-256 checksumをFeatureに同梱する。consumer installはarchitectureを選択して同梱fileを検証し、Dispatcher用Go/Python runtimeは不要。CLIは agent-dispatcher init --state ABS --policy POLICY.json、agent-dispatcher status --state ABS、agent-github-auth dispatcher -- agent-dispatcher run --state ABS --wait 30m、agent-dispatcher stop --state ABS。waitはpolling windowであり末尾で開始したtaskの強制終了期限ではない。policy期限は別途適用する。waitなしは1 taskまたは保留投稿1件まで。policy JSONのfield: version=2, repo, issue, author_id, publisher_id, after_comment_id, workspace（絶対canonical root）, claude（絶対executable）, expires_at（RFC3339）, publish_text（boolean）。task commentはagent-dispatch/v2に改行し、version=2, task_id（UUID）, repo, profile=goal-readonly, base_sha, prompt, timeout_seconds, priority, expires_atのflat JSONを続ける。本番・破壊的操作は許可しない。
+図は現行実装ではなく目標構成を示す。GitHubは永続的な調整・証跡の伝送路。Dispatcherはlocalで動作し、ChatGPTやGoal決定を置換しない。workerはOwner承認範囲で実行する。consumer固有のcommand・依存関係・data権限はconsumer repositoryが管理する。
 
-## 検証profile
+再利用可能なsessionで複数の承認済みtaskを受け付け、承認済みexact commitの隔離worktreeを準備し、localで許可されたworker能力を選択して通常の技術報告を返し、task遷移時の状態を保全する。完了条件は、実装・実データ検証・review・後続対応の一連の流れで、手動prompt/結果転送、taskごとのworker準備、手動workspace切替が不要になること。pause/cancel、scope変更、merge、破壊的操作、本番、credential/admin、保護dataの承認はOwnerが保持する。session期限・task上限・明示停止・不明実行により無許可の継続を防ぐ。初回sessionの起動と承認は明示的に行う。新規server・DB service・Docker socket・自動起動は不要。
 
-明示的なlocal policyで`profile: "goal-validation"`、`max_seconds`（1〜14400）、`max_turns`（1〜200）、`validation_commands`（1〜32個のlocal literal command）を指定可能。remote taskはexact profileとlocal上限内timeoutが必須。ClaudeにはRead/Glob/Grep/Bashとliteral `Bash(command)` allow rule、dontAskを指定する。project/user/managed permissionやhookは別途作用し、独立したallowlist/sandboxではない。実効設定を確認した信頼済みworkspaceのみ利用し、広範なshell、credential、本番、保護評価を許可しない。Edit/Write toolなし、tracked/index/untracked path不変を確認するがignored scratchと既存untracked内容は対象外。検証は`/goal` prefixではなく通常の制限付きprint promptを使用する。adapterはローカル許可commandを提示し、要求されたliteral commandをwrapperやredirectなしで個別実行するよう指示する。CLI permissionは緩和しない。CLIがpermission denialを報告した場合は`UNCERTAIN`と診断outcome `PERMISSION_DENIED`を記録し、投稿・自動再試行を行わない。拒否は先行toolの副作用がない証明ではない。他の不明実行は`EXECUTION_UNCERTAIN`のまま。local policyがcommandを許可し、remoteから任意CLI flagを受け取らない。既定readonly profileではcommand・上限拡張不可。実検証に向けた段階でありResearchi導入済みではない。
+## 現行contract
 
-残りは検証profileの実機成功、Codex、通常開発profile、credential volume再作成検証、release。限定readonly Go実機往復と初期idle測定は実証済み。旧試作との互換layerは設けない。この実装は実v2 policyやreleaseの承認ではない。
+Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。現行は設定済み1 repository/Issueとexact workspace HEADに対応する。再利用session/worktree管理、通常開発profile、local Codex adapterは未実装。旧試作のjournalを再利用・resetしない。
 
-[GitHub App認証](github-agent-identity.ja.md)、[セキュリティ](../SECURITY.ja.md)を参照してください。
+実行ファイルはLinux単一processで既存Git・Claude・GitHub App wrapperを利用する。導入・build・releaseは[Feature contract](dev-container-feature.ja.md)、credential範囲・trust boundaryは[GitHub App認証](github-agent-identity.ja.md)と[Security](../SECURITY.ja.md)を正本とする。同一UID実行・CLI permissionはOS sandboxではない。別sessionの子孫停止は保証しない。
+
+### 承認・失敗時の扱い
+
+信頼済みlocal filesystemのworkspace外に非公開state directoryを置き、固定policy、journal、lock、任意のSTOP latchを保持する。flock排他とatomic/fsync遷移で実行前にreserveする。POST前に投稿intentを永続化し、exact resultとbot identityで照合する。不明実行・投稿は後続を停止し、自動再試行・resetしない。
+
+指定authorの未編集structured commentのみ、localのcomment ID下限以後かつpolicy/task期限内で受理する。repository、profile、exact HEAD、task identityを検査。priority 0〜100の降順、同値FIFO。stale・期限切れ・不正taskはreserve前に永続rejectし、再提出には新UUIDとcommentが必要。衝突・replayはjournalを迂回せず停止する。GitHub actorだけをOwner承認としない。
+
+task markerは `agent-dispatch/v2` に改行し、`version` (2)、`task_id` (UUID)、`repo`、`profile`、`base_sha`、`prompt`、`timeout_seconds`、`priority`、`expires_at` のみのflat JSONを続ける。最終結果とdigestは非公開で保持し、既定のremote resultはdigest・statusのみ。信頼済みrepositoryの通常技術報告は `publish_text` を明示有効化できる。秘密・保護dataは投稿禁止。secret scannerではない。
+
+### Profile
+
+| Profile | 動作 | Local上限 |
+|---|---|---|
+| `goal-readonly`（既定） | Claude Goal、Read | 120秒、6 turn |
+| `goal-validation` | 通常の制限付きprint、Read/Glob/Grepとlocal literal許可rule付きBash | `max_seconds` 1〜14400、`max_turns` 1〜200、`validation_commands` 1〜32 |
+
+両profileでexact origin/HEAD、tracked/index差分・untracked pathを確認するが、ignored scratch・既存untracked内容は対象外。validationはEdit/Writeなし、許可commandをwrapperやredirectなしで個別実行する。CLIのuser/project/managed設定・hookの実効監査は別途必要。readonlyはvalidation command・上限拡張不可。permission denialは `UNCERTAIN` / `PERMISSION_DENIED` と記録し、先行副作用なしとは見なさない。結果投稿・自動再試行なし。
+
+## Operator workflow
+
+以下には1.3.0以降に追加されたoperator commandを含む。`agent-dispatcher --version` で導入済み実行ファイルを確認する。policy例は実行ファイルとversion一致し、意図的に期限切れplaceholderを含む。
+
+```sh
+agent-dispatcher policy-example goal-validation > policy.json
+# repo、Issue、actor ID、comment下限、canonical workspace、
+# executable、期限、local許可commandを編集する。
+agent-dispatcher check-policy --state /absolute/new-state --policy policy.json
+agent-dispatcher init --state /absolute/new-state --policy policy.json
+AGENT_GITHUB_APP_STORAGE=persistent agent-dispatcher start --state /absolute/new-state --wait 30m
+agent-dispatcher inspect --state /absolute/new-state
+```
+
+checkは非変更検査で、credential・CLI実効設定監査の代替ではない。startは設定workspaceで既存App wrapperをforeground実行し、fetch・worktree生成は行わない。1.3.0ではpolicyを手動作成し、設定workspaceで `agent-github-auth dispatcher -- agent-dispatcher run --state ABS --wait 30m` を実行する。必須policy fieldは `version` (2)、`repo`、`issue`、`author_id`、`publisher_id`、`after_comment_id`、`workspace` (絶対canonical root)、`claude` (絶対executable)、`expires_at` (RFC3339)、`publish_text` (boolean)。任意profile・上限は上記。
+
+任意の `max_tasks` (1〜1000、0/省略は従来動作)で再起動をまたぐ永続reserve数を制限する。上限までPUBLISHEDでpolling終了。不明workは従来どおり停止または照合する。waitはpolling windowであり末尾で開始したtaskの強制終了期限ではない。policy期限は別途適用。waitなしのrunは1 taskまたは保留投稿1件まで。
+
+`status --state ABS` はjournal metadata、`inspect --state ABS` はlock・期限・上限・件数を表示し、task/result本文は表示しない。lock unavailableはPID稼働の証明ではない。`stop --state ABS` は永続STOP latchを設定する。期限・停止・signalはprocess groupをcancelする。不明workからの復旧のためにstateをresetせず、証跡を保全する。

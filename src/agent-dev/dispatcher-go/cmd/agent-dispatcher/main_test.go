@@ -431,3 +431,69 @@ func TestPermissionDenialRemainsUncertain(t *testing.T) {
 		t.Fatal("uncertain denial did not block subsequent execution")
 	}
 }
+
+func TestDurableTaskLimit(t *testing.T) {
+	old, p, _, head := fixture(t)
+	dir := filepath.Join(filepath.Dir(old), "capped")
+	p.MaxTasks = 1
+	if err := initState(dir, p); err != nil {
+		t.Fatal(err)
+	}
+	_, j, err := loadState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := comment(p, head)
+	second := comment(p, head)
+	second.ID = 102
+	second.Body = strings.Replace(second.Body, taskID, "6b90c027-ea3c-4b82-96d7-121220260099", 1)
+	api := &fakeRemote{p: p, list: []Comment{first, second}}
+	worked, err := runCycle(context.Background(), dir, p, j, api, success)
+	if err != nil || !worked || api.posts != 1 {
+		t.Fatal(worked, err, api.posts)
+	}
+	p, j, err = loadState(dir)
+	if err != nil || !taskLimitReached(p, j) {
+		t.Fatal("durable cap missing", err)
+	}
+	worked, err = runCycle(context.Background(), dir, p, j, api, func(context.Context, Policy, Task) (Terminal, error) {
+		t.Fatal("task cap bypassed")
+		return Terminal{}, nil
+	})
+	if err != nil || worked || api.posts != 1 {
+		t.Fatal(worked, err, api.posts)
+	}
+	if err := run(dir, time.Minute); err != nil {
+		t.Fatal("exhausted restart must exit without transport", err)
+	}
+}
+
+func TestPolicyCheckIsNonMutating(t *testing.T) {
+	old, p, _, _ := fixture(t)
+	dir := filepath.Join(filepath.Dir(old), "new-state")
+	if err := checkPolicy(dir, p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("check created state", err)
+	}
+	if err := checkPolicy(old, p); err == nil {
+		t.Fatal("existing state accepted")
+	}
+	p.MaxTasks = -1
+	if err := checkPolicy(dir, p); err == nil {
+		t.Fatal("negative cap accepted")
+	}
+}
+
+func TestPolicyExamplesRequireExplicitConfiguration(t *testing.T) {
+	for _, profile := range []string{"goal-readonly", "goal-validation"} {
+		p, err := policyExample(profile)
+		if err != nil || p.Profile != profile || p.MaxTasks != 1 || time.Now().Before(p.Expires) {
+			t.Fatal("unsafe template", err)
+		}
+		if err := validateProfile(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

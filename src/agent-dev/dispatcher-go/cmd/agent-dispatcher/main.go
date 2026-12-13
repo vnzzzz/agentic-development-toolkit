@@ -265,6 +265,20 @@ func publish(ctx context.Context, dir string, j *Journal, p Policy, r Record, ap
 	return nil
 }
 
+// A cap is bound to the immutable policy and durable reservations, not a
+// process-local counter. An unresolved task must be reconciled before exit.
+func taskLimitReached(p Policy, j *Journal) bool {
+	if p.MaxTasks == 0 || len(j.Records) < p.MaxTasks {
+		return false
+	}
+	for _, r := range j.Records {
+		if r.State != "PUBLISHED" {
+			return false
+		}
+	}
+	return true
+}
+
 func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote, launch func(context.Context, Policy, Task) (Terminal, error)) (bool, error) {
 	if ctx.Err() != nil || !allowed(dir, p) {
 		return false, errStopped
@@ -276,6 +290,9 @@ func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote,
 		case "READY", "PUBLISHING":
 			return true, publish(ctx, dir, j, p, r, api)
 		}
+	}
+	if taskLimitReached(p, j) {
+		return false, nil
 	}
 	head, _, err := workspaceState(ctx, p)
 	if err != nil {
@@ -365,6 +382,10 @@ func run(dir string, wait time.Duration) error {
 	if !allowed(dir, p) {
 		return errStopped
 	}
+	if taskLimitReached(p, j) {
+		fmt.Println("TASK_LIMIT_REACHED")
+		return nil
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithDeadline(ctx, p.Expires)
@@ -394,6 +415,10 @@ func run(dir string, wait time.Duration) error {
 		if err != nil {
 			return err
 		}
+		if taskLimitReached(p, j) {
+			fmt.Println("TASK_LIMIT_REACHED")
+			return nil
+		}
 		if wait == 0 || !time.Now().Before(deadline) {
 			if !worked {
 				fmt.Println("NO_APPROVED_TASK")
@@ -411,18 +436,85 @@ func run(dir string, wait time.Duration) error {
 	}
 }
 
+func readPolicyFile(path string) (Policy, error) {
+	var p Policy
+	data, err := os.ReadFile(path)
+	if err != nil || len(data) > 65536 {
+		return p, errors.New("invalid policy file")
+	}
+	if err = decodeStrict(data, &p); err != nil {
+		return p, err
+	}
+	return p, nil
+}
+
+// Explicit foreground launch using the existing repository-scoped App wrapper.
+// The wrapper still performs all credential and repository checks.
+func start(dir string, wait time.Duration) error {
+	p, j, err := loadState(dir)
+	if err != nil {
+		return err
+	}
+	if !allowed(dir, p) {
+		return errStopped
+	}
+	if taskLimitReached(p, j) {
+		fmt.Println("TASK_LIMIT_REACHED")
+		return nil
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if err := os.Chdir(p.Workspace); err != nil {
+		return err
+	}
+	wrapper := "/usr/local/bin/agent-github-auth"
+	return syscall.Exec(wrapper, []string{wrapper, "dispatcher", "--", executable,
+		"run", "--state", dir, "--wait", wait.String()}, os.Environ())
+}
+
+func policyExample(profile string) (Policy, error) {
+	p := Policy{Version: 2, Repo: "OWNER/REPO", Issue: 1, Author: 1, Publisher: 2,
+		After: 1, Workspace: "/absolute/worktree", Claude: "/absolute/claude",
+		Expires: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), Profile: profile, MaxTasks: 1}
+	switch profile {
+	case "goal-readonly":
+	case "goal-validation":
+		p.MaxSeconds = 900
+		p.MaxTurns = 16
+		p.ValidationCommands = []string{"git status --short"}
+	default:
+		return p, errors.New("unknown profile")
+	}
+	// Intentionally expired placeholders: edit before validation or init.
+	return p, nil
+}
+
 func cli(args []string) error {
 	if len(args) == 1 && (args[0] == "--version" || args[0] == "version") {
 		fmt.Println("agent-dispatcher " + version)
 		return nil
 	}
 	if len(args) == 0 {
-		return errors.New("usage: agent-dispatcher init|run|status|stop --state ABS")
+		return errors.New("usage: agent-dispatcher policy-example PROFILE | check-policy|init|start|run|status|inspect|stop --state ABS")
+	}
+	if args[0] == "policy-example" {
+		if len(args) != 2 {
+			return errors.New("usage: agent-dispatcher policy-example goal-readonly|goal-validation")
+		}
+		p, err := policyExample(args[1])
+		if err != nil {
+			return err
+		}
+		encoder := json.NewEncoder(os.Stdout)
+		encoder.SetIndent("", "  ")
+		return encoder.Encode(p)
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	dir := fs.String("state", "", "absolute private state directory")
-	policy := fs.String("policy", "", "local policy JSON (init only)")
-	wait := fs.Duration("wait", 0, "bounded queue polling window, max 24h (run only)")
+	policy := fs.String("policy", "", "local policy JSON (check-policy or init)")
+	wait := fs.Duration("wait", 0, "bounded queue polling window, max 24h (start or run)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
@@ -430,19 +522,27 @@ func cli(args []string) error {
 		return errors.New("invalid arguments")
 	}
 	switch args[0] {
-	case "init":
+	case "init", "check-policy":
 		if *policy == "" || *wait != 0 {
-			return errors.New("init requires local policy")
+			return errors.New("local policy required")
 		}
-		data, err := os.ReadFile(*policy)
-		if err != nil || len(data) > 65536 {
-			return errors.New("invalid policy file")
-		}
-		var p Policy
-		if err = decodeStrict(data, &p); err != nil {
+		p, err := readPolicyFile(*policy)
+		if err != nil {
 			return err
 		}
+		if args[0] == "check-policy" {
+			if err := checkPolicy(*dir, p); err != nil {
+				return err
+			}
+			fmt.Println("POLICY_VALID")
+			return nil
+		}
 		return initState(*dir, p)
+	case "start":
+		if *policy != "" {
+			return errors.New("policy fixed at initialization")
+		}
+		return start(*dir, *wait)
 	case "run":
 		if *policy != "" {
 			return errors.New("policy fixed at initialization")
@@ -453,6 +553,30 @@ func cli(args []string) error {
 			return errors.New("unexpected parameters")
 		}
 		return stopState(*dir)
+	case "inspect":
+		if *policy != "" || *wait != 0 {
+			return errors.New("unexpected parameters")
+		}
+		p, j, err := loadState(*dir)
+		if err != nil {
+			return err
+		}
+		lockStatus := "locked_or_unavailable"
+		if lock, err := lockState(*dir); err == nil {
+			lockStatus = "idle"
+			lock.Close()
+		}
+		counts := map[string]int{}
+		for _, record := range j.Records {
+			counts[record.State]++
+		}
+		return json.NewEncoder(os.Stdout).Encode(map[string]any{
+			"repo": p.Repo, "issue": p.Issue, "workspace": p.Workspace,
+			"profile": policyProfile(p), "expires_at": p.Expires, "publish_text": p.PublishText,
+			"policy_sha256": j.PolicySHA, "max_tasks": p.MaxTasks, "records": counts,
+			"lock": lockStatus, "policy_active": allowed(*dir, p),
+			"task_limit_reached": taskLimitReached(p, j),
+		})
 	case "status":
 		if *policy != "" || *wait != 0 {
 			return errors.New("unexpected parameters")

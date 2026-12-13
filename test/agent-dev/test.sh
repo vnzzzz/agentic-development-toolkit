@@ -96,10 +96,33 @@ command -v agent-dispatcher >/dev/null
   jq -n --arg workspace "$probe/work" --arg claude "$(command -v claude)" \
     --arg expires "$(date -u -d "+1 hour" +%Y-%m-%dT%H:%M:%SZ)" \
     '{version:2,repo:"example/repo",issue:1,author_id:1,publisher_id:2,after_comment_id:1,workspace:$workspace,claude:$claude,expires_at:$expires,publish_text:false}' > "$probe/policy.json"
+  agent-dispatcher policy-example goal-validation | jq -e '
+    .version == 2 and .profile == "goal-validation" and .max_tasks == 1
+    and .publish_text == false and .validation_commands == ["git status --short"]
+  ' >/dev/null
+  agent-dispatcher check-policy --state "$probe/state" --policy "$probe/policy.json"
+  [[ ! -e "$probe/state" ]]
   agent-dispatcher init --state "$probe/state" --policy "$probe/policy.json"
   agent-dispatcher status --state "$probe/state" | jq -e '.version == 2 and .records == {}' >/dev/null
   [[ $(stat -c %a "$probe/state") == 700 ]]
+  agent-dispatcher inspect --state "$probe/state" | jq -e '
+    .repo == "example/repo" and .policy_active and .lock == "idle"
+    and .max_tasks == 0 and .records == {} and (.task_limit_reached | not)
+  ' >/dev/null
+  # Exercise the installed launcher from outside the policy workspace.
+  # A synthetic ambient credential must be rejected before any network call.
+  if launch_output=$(cd "$probe" && GH_TOKEN=fixture-not-a-token agent-dispatcher start --state "$probe/state" 2>&1); then
+    echo "ERROR: Dispatcher start accepted ambient credentials" >&2
+    exit 1
+  fi
+  grep -Fq 'ambient GitHub credential is set in GH_TOKEN' <<<"$launch_output"
+  agent-dispatcher status --state "$probe/state" | jq -e '.records == {}' >/dev/null
   agent-dispatcher stop --state "$probe/state"
+  agent-dispatcher inspect --state "$probe/state" | jq -e '(.policy_active | not)' >/dev/null
+  if agent-dispatcher start --state "$probe/state" >/dev/null 2>&1; then
+    echo "ERROR: stopped Dispatcher accepted start" >&2
+    exit 1
+  fi
   if agent-dispatcher run --state "$probe/state" >/dev/null 2>&1; then
     echo "ERROR: stopped Dispatcher accepted execution" >&2
     exit 1

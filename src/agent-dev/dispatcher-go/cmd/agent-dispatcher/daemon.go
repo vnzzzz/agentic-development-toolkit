@@ -40,6 +40,10 @@ func readLifecycle(dir, policySHA string) (*daemonLifecycle, error) {
 		(state.Phase != "STARTING" && state.Phase != "ACTIVE" && state.Phase != "EXITED" && state.Phase != "HALTED") {
 		return nil, errors.New("invalid detached lifecycle")
 	}
+	terminal := state.Phase == "EXITED" || state.Phase == "HALTED"
+	if terminal == state.EndedAt.IsZero() || (!state.EndedAt.IsZero() && state.EndedAt.Before(state.StartedAt)) {
+		return nil, errors.New("invalid detached lifecycle timestamps")
+	}
 	return &state, nil
 }
 
@@ -76,12 +80,39 @@ func saveLifecycle(dir string, state daemonLifecycle) error {
 	return syncDir(dir)
 }
 
+// All Dispatcher processes of the same effective UID in a normal Linux
+// container share a fixed lock directory, independent of workspace and
+// state path. Do not use a caller-controlled TMPDIR or remove this lock.
+func lockDispatcherAt(dir string) (*os.File, error) {
+	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, errors.New("dispatcher container lock directory unavailable")
+	}
+	if err := canonicalDir(dir); err != nil {
+		return nil, err
+	}
+	if err := writeNew(filepath.Join(dir, "lock"), nil); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, errors.New("dispatcher container lock unavailable")
+	}
+	return lockState(dir)
+}
+
+func lockDispatcher() (*os.File, error) {
+	return lockDispatcherAt(filepath.Join("/tmp", "agent-dispatcher-"+decimal(int64(os.Geteuid()))))
+}
+
 func checkDetachedSession(dir string, p Policy, j *Journal, wait time.Duration) error {
 	if !sessionMode(p) || p.MaxTasks <= 0 || wait <= 0 || wait > 24*time.Hour {
 		return errors.New("detached start requires bounded worktree session and positive wait")
 	}
 	if !allowed(dir, p) || taskLimitReached(p, j) {
 		return errors.New("detached session stopped, expired or exhausted")
+	}
+	lifecycle, err := readLifecycle(dir, j.PolicySHA)
+	if err != nil {
+		return err
+	}
+	if lifecycle != nil && lifecycle.Phase != "EXITED" {
+		return errors.New("previous detached lifecycle not clean; owner review required")
 	}
 	for _, r := range j.Records {
 		if r.State != "PUBLISHED" {

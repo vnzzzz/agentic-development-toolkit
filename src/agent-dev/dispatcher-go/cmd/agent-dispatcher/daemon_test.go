@@ -53,6 +53,34 @@ func TestDetachedPolicyAndLifecycle(t *testing.T) {
 	if _, err := readLifecycle(dir, "wrong"); err == nil {
 		t.Fatal("wrong policy accepted")
 	}
+	for _, phase := range []string{"ACTIVE", "STARTING", "HALTED"} {
+		state.Phase = phase
+		state.EndedAt = time.Time{}
+		if phase == "HALTED" {
+			state.EndedAt = time.Now().UTC()
+		}
+		if err := saveLifecycle(dir, state); err != nil {
+			t.Fatal(err)
+		}
+		if checkDetachedSession(dir, p, j, time.Minute) == nil {
+			t.Fatal("unclean restart accepted", phase)
+		}
+	}
+	state.Phase = "EXITED"
+	state.EndedAt = time.Time{}
+	if err := saveLifecycle(dir, state); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readLifecycle(dir, j.PolicySHA); err == nil {
+		t.Fatal("terminal lifecycle without end time accepted")
+	}
+	state.EndedAt = time.Now().UTC()
+	if err := saveLifecycle(dir, state); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkDetachedSession(dir, p, j, time.Minute); err != nil {
+		t.Fatal("clean idle restart rejected", err)
+	}
 	if err := stopState(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +146,8 @@ func TestDetachedProcessLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "proof")
-	cmd := exec.Command(executable, "-test.run=^TestDetachedChildHelper$")
+	// Verify that the inherited handshake survives an exec-style shell wrapper.
+	cmd := exec.Command("/bin/sh", "-c", `exec "$@"`, "wrapper", executable, "-test.run=^TestDetachedChildHelper$")
 	cmd.Env = append(os.Environ(), "DISPATCHER_TEST_CHILD="+path)
 	if err := launchDetached(cmd, 5*time.Second); err != nil {
 		t.Fatal(err)
@@ -219,5 +248,51 @@ func TestLauncherEOFBeforeReadinessCancels(t *testing.T) {
 	}
 	if err := <-h.ackResult; err == nil {
 		t.Fatal("EOF accepted as acknowledgement")
+	}
+}
+
+func TestDispatcherContainerLockAcrossStates(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "dispatcher")
+	first, err := lockDispatcherAt(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := lockDispatcherAt(root)
+	if err == nil {
+		second.Close()
+		t.Fatal("second independent session acquired container lock")
+	}
+	if err := first.Close(); err != nil {
+		t.Fatal(err)
+	}
+	next, err := lockDispatcherAt(root)
+	if err != nil {
+		t.Fatal("clean lock release did not permit another session", err)
+	}
+	defer next.Close()
+}
+
+func TestDispatcherContainerLockRejectsUnsafePath(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if lock, err := lockDispatcherAt(link); err == nil {
+		lock.Close()
+		t.Fatal("symlink lock directory accepted")
+	}
+	unsafe := filepath.Join(root, "unsafe")
+	if err := os.Mkdir(unsafe, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if lock, err := lockDispatcherAt(unsafe); err == nil {
+		lock.Close()
+		t.Fatal("nonprivate lock directory accepted")
 	}
 }

@@ -19,3 +19,7 @@ launcherは既存App wrapperをterminal handleなしの独立Linux sessionで起
 `inspect` は最終detached lifecycle metadata（STARTING/ACTIVE/EXITED/HALTED）、既存lock/policy/journal件数を表示する。特にcontainer異常終了後のmetadataは現時点の稼働証明ではない。raw stdout/stderr logは保持せず、detached時のwrapper出力は破棄する。journalは永続実行証跡。preflight失敗時は一般化した起動errorとし、診断はforeground起動を利用する。handshakeはpreflight/ackを確認するもので無期限の稼働保証ではない。不明ackは盲目的再試行せずinspectする。STOPはsessionの永続latchで実行中も検査する。PID指定signal commandは公開しない。
 
 Dev Container lifecycle hookは未有効化。自動起動・再開、異なるpolicy間のrepository排他、実認証consumer検証、resource実測、remote cancel、受入/差し戻しは別残作業。同一UID実行はOS sandboxではなく、別sessionのworker子孫停止は保証しない。
+
+### 追加の起動・再開安全条件
+
+state lockに加え、同一container filesystem・実効UIDの固定private `/tmp/agent-dispatcher-<effective-uid>/lock` を使用し、異なるstate directoryからのDispatcher同時実行も拒否する。実行中にlockを削除しない。異なるUID・別 `/tmp` mountは対象外のため、consumerは単一の非特権dispatcher identityを使用する。既存STARTING/ACTIVE/HALTED snapshotはclean shutdownの証明ではなく、detached再開を拒否する。必要に応じforegroundで確認・reconcileし、新たなdetached sessionは新規限定policyで開始する。lifecycle証跡を編集/resetしない。

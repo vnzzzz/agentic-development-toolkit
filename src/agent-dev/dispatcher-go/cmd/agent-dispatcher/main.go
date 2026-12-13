@@ -477,6 +477,11 @@ func run(dir string, wait time.Duration) error {
 }
 
 func runWithHandshake(dir string, wait time.Duration, handshake *startupHandshake) (runErr error) {
+	containerLock, err := lockDispatcher()
+	if err != nil {
+		return err
+	}
+	defer containerLock.Close()
 	lock, err := lockState(dir)
 	if err != nil {
 		return err

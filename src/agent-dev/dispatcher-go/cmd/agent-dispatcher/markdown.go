@@ -85,7 +85,35 @@ func parseResultMetadata(body string) (resultMetadata, error) {
 // exact body readback binds the actual rendered report to the reservation.
 func safeReport(s string) string {
 	s = strings.ToValidUTF8(s, "�")
+	s = strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n")
 	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "@", "＠", "![", "！[", "\x00", "�").Replace(s)
+}
+
+// Fixed commands have structured local evidence; render that evidence as a
+// table instead of dumping their internal JSON as a technical report.
+func commandReport(raw string, exit int) (string, error) {
+	var report struct {
+		ExitCode    int    `json:"exit_code"`
+		ArgvSHA     string `json:"argv_sha256"`
+		StdoutBytes int    `json:"stdout_bytes"`
+		StdoutSHA   string `json:"stdout_sha256"`
+		StdoutTail  string `json:"stdout_tail"`
+	}
+	if err := decodeStrict([]byte(raw), &report); err != nil || report.ExitCode != exit || report.StdoutBytes < 0 ||
+		len(report.ArgvSHA) != 64 || len(report.StdoutSHA) != 64 {
+		return "", errors.New("invalid command evidence")
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "| Command evidence | Value |\n| --- | --- |\n| stdout bytes | %d |\n| stdout SHA-256 | `%s` |\n| argv SHA-256 | `%s` |\n", report.StdoutBytes, report.StdoutSHA, report.ArgvSHA)
+	if report.StdoutTail != "" {
+		b.WriteString("\n**Output tail (bounded):**\n\n")
+		// An indented block cannot close a fence or inject Markdown structure.
+		tail := strings.ReplaceAll(strings.ReplaceAll(report.StdoutTail, "\r\n", "\n"), "\r", "\n")
+		for _, line := range strings.Split(tail, "\n") {
+			fmt.Fprintf(&b, "    %s\n", safeReport(line))
+		}
+	}
+	return b.String(), nil
 }
 
 func (m resultMetadata) body(issue int64, publishText bool, report string) (string, error) {
@@ -113,6 +141,13 @@ func (m resultMetadata) body(issue int64, publishText bool, report string) (stri
 	}
 	if publishText {
 		visibleReport := safeReport(report)
+		if m.ExitCode != nil {
+			var err error
+			visibleReport, err = commandReport(report, *m.ExitCode)
+			if err != nil {
+				return "", err
+			}
+		}
 		// Preserve a bounded readable projection even if escaping expands it.
 		if len(visibleReport) > 32000 {
 			visibleReport = strings.ToValidUTF8(visibleReport[:32000], "") + "\n\n[Report truncated; raw digest retained.]"

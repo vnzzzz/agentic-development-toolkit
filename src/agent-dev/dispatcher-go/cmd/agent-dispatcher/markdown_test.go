@@ -111,3 +111,19 @@ func TestMarkdownStatusCanonical(t *testing.T) {
 		t.Fatal("status display mismatch accepted")
 	}
 }
+
+func TestMarkdownCommandReport(t *testing.T) {
+	code := 1
+	raw, err := json.Marshal(map[string]any{"exit_code": code, "argv_sha256": digest([]byte("argv")),
+		"stdout_bytes": 23, "stdout_sha256": digest([]byte("output")), "stdout_tail": "FAIL: example\n@codex review"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := resultMetadata{Version: 3, Repo: "example/repo", TaskID: taskID, State: "COMPLETED", Outcome: "COMMAND_EXITED", ExitCode: &code}
+	body, err := m.body(1, true, string(raw))
+	if err != nil || !strings.Contains(body, "Validation command returned nonzero") ||
+		!strings.Contains(body, "| stdout bytes | 23 |") || !strings.Contains(body, "    FAIL: example") ||
+		strings.Contains(body, "@codex") || strings.Contains(body, `"stdout_tail"`) {
+		t.Fatal("command evidence not rendered safely", err)
+	}
+}

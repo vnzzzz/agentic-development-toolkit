@@ -258,6 +258,16 @@ func TestDispatcherContainerLockAcrossStates(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer first.Close()
+	// An independently launched process must also be excluded.
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(executable, "-test.run=^TestContainerLockChildHelper$")
+	cmd.Env = append(os.Environ(), "DISPATCHER_TEST_LOCK="+root)
+	if data, err := cmd.CombinedOutput(); err != nil {
+		t.Fatal("cross-process exclusion failed", err, string(data))
+	}
 	second, err := lockDispatcherAt(root)
 	if err == nil {
 		second.Close()
@@ -294,5 +304,17 @@ func TestDispatcherContainerLockRejectsUnsafePath(t *testing.T) {
 	if lock, err := lockDispatcherAt(unsafe); err == nil {
 		lock.Close()
 		t.Fatal("nonprivate lock directory accepted")
+	}
+}
+
+func TestContainerLockChildHelper(t *testing.T) {
+	root := os.Getenv("DISPATCHER_TEST_LOCK")
+	if root == "" {
+		return
+	}
+	lock, err := lockDispatcherAt(root)
+	if err == nil {
+		lock.Close()
+		t.Fatal("another process acquired the container lock")
 	}
 }

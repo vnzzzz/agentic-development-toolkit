@@ -121,10 +121,8 @@ func resultTask(c Comment, p Policy) (string, error) {
 	if c.User.ID != p.Publisher || !strings.HasPrefix(c.Body, resultMarker) {
 		return "", nil
 	}
-	var r struct {
-		TaskID string `json:"task_id"`
-	}
-	if err := json.Unmarshal([]byte(strings.TrimPrefix(c.Body, resultMarker)), &r); err != nil || !idRE.MatchString(r.TaskID) ||
+	r, err := parseResultMetadata(c.Body)
+	if err != nil || r.Repo != p.Repo || !idRE.MatchString(r.TaskID) ||
 		c.ID < 1 || c.IssueURL != issueURL(p) || c.Created == "" || c.Created != c.Updated {
 		return "", errors.New("invalid publisher record")
 	}
@@ -447,36 +445,23 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 			outcome = "DEVELOPMENT_READY"
 		}
 	}
-	fields := map[string]any{"version": 2, "repo": p.Repo, "task_id": t.ID, "comment_id": t.CommentID,
-		"task_sha256": t.SHA, "profile": t.Profile, "state": "COMPLETED", "outcome": outcome, "num_turns": terminal.Turns,
-		"result_sha256": digest([]byte(terminal.Result)), "base_sha": t.BaseSHA, "policy_sha256": j.PolicySHA}
-	if t.Branch != "" {
-		fields["branch"] = t.Branch
-	}
-	// A completed invocation is execution evidence, not acceptance.
-	// base_sha identifies the admitted input, never a claimed output commit.
-	if terminal.CommandExit != nil {
-		fields["exit_code"] = *terminal.CommandExit
-	}
-	if terminal.Candidate != nil {
-		fields["candidate"] = terminal.Candidate
-	}
+	m := resultMetadata{Version: 3, Repo: p.Repo, TaskID: t.ID, CommentID: t.CommentID,
+		TaskSHA: t.SHA, Profile: t.Profile, State: "COMPLETED", Outcome: outcome, NumTurns: terminal.Turns,
+		ResultSHA: digest([]byte(terminal.Result)), BaseSHA: t.BaseSHA, PolicySHA: j.PolicySHA,
+		Branch: t.Branch, ExitCode: terminal.CommandExit, Candidate: terminal.Candidate}
 	if publicationTask(p, *t) && terminal.Candidate != nil && terminal.Candidate.SHA != "" {
 		r.Advance = &PRAdvance{PR: p.PRPublication.PR, Branch: p.PRPublication.Branch,
 			OldSHA: t.BaseSHA, NewSHA: terminal.Candidate.SHA}
-		fields["pr_advance"] = r.Advance
+		m.Advance = r.Advance
 	}
-	if p.PublishText {
-		fields["result"] = terminal.Result
-	}
-	body, err := json.Marshal(fields)
+	body, err := m.body(p.Issue, p.PublishText, terminal.Result)
 	if err != nil {
 		return false, err
 	}
 	r.State = "READY"
 	r.Outcome = outcome
 	r.Result = terminal.Result
-	r.Body = resultMarker + string(body)
+	r.Body = body
 	if r.Advance != nil {
 		started := time.Now()
 		if err := beginAdvance(taskCtx, dir, p, j, r, *t, *terminal.Candidate, api); err != nil {

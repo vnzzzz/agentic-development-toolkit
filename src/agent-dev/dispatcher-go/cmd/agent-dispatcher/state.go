@@ -255,7 +255,7 @@ func initState(dir string, p Policy) error {
 	if err != nil {
 		return err
 	}
-	journal := Journal{Version: 2, PolicySHA: digest(data), Records: map[string]Record{}}
+	journal := Journal{Version: 3, PolicySHA: digest(data), Records: map[string]Record{}}
 	if p.LiveStatus {
 		binding, err := newStatusBinding()
 		if err != nil {
@@ -303,7 +303,7 @@ func loadState(dir string) (Policy, *Journal, error) {
 	if err = decodeStrict(data, &j); err != nil {
 		return p, nil, err
 	}
-	if j.Version != 2 || j.PolicySHA != digest(raw) || j.Records == nil {
+	if j.Version != 3 || j.PolicySHA != digest(raw) || j.Records == nil {
 		return p, nil, errors.New("journal/policy mismatch")
 	}
 	if err := validateStatusBinding(p, j.Status); err != nil {

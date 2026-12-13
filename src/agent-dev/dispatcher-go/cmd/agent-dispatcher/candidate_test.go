@@ -81,7 +81,7 @@ func TestDevelopmentLocalCandidateRoundTrip(t *testing.T) {
 		BaseSHA   string    `json:"base_sha"`
 		Result    string    `json:"result"`
 	}
-	if err := json.Unmarshal([]byte(strings.TrimPrefix(j.Records[taskID].Body, resultMarker)), &result); err != nil {
+	if err := json.Unmarshal(testMetadata(t, j.Records[taskID].Body, resultMarker), &result); err != nil {
 		t.Fatal(err)
 	}
 	got := result.Candidate

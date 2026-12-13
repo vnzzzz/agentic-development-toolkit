@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -59,17 +58,8 @@ func validateAdvanceRecord(p Policy, r Record) error {
 		(r.State != "ADVANCING" && r.State != "READY" && r.State != "PUBLISHING" && r.State != "PUBLISHED") {
 		return errors.New("invalid durable PR advance")
 	}
-	var body struct {
-		TaskID    string     `json:"task_id"`
-		Repo      string     `json:"repo"`
-		Profile   string     `json:"profile"`
-		BaseSHA   string     `json:"base_sha"`
-		Branch    string     `json:"branch"`
-		Candidate Candidate  `json:"candidate"`
-		Advance   *PRAdvance `json:"pr_advance"`
-	}
-	if !strings.HasPrefix(r.Body, resultMarker) ||
-		json.Unmarshal([]byte(strings.TrimPrefix(r.Body, resultMarker)), &body) != nil ||
+	body, err := parseResultMetadata(r.Body)
+	if err != nil || body.Candidate == nil ||
 		body.TaskID != r.TaskID || body.Repo != p.Repo || body.Profile != q.Profile ||
 		body.Branch != a.Branch || body.BaseSHA != a.OldSHA || body.Candidate.SHA != a.NewSHA ||
 		body.Candidate.Ref != "refs/agent-dispatcher/candidates/"+r.TaskID ||

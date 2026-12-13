@@ -18,7 +18,23 @@ Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。�
 
 指定authorの未編集structured commentのみ、localのcomment ID下限以後かつpolicy/task期限内で受理する。repository、profile、exact HEAD、task identityを検査。priority 0〜100の降順、同値FIFO。stale・期限切れ・不正taskはreserve前に永続rejectし、再提出には新UUIDとcommentが必要。衝突・replayはjournalを迂回せず停止する。GitHub actorだけをOwner承認としない。
 
-task markerは `agent-dispatch/v2` に改行し、`version` (2)、`task_id` (UUID)、`repo`、`profile`、`base_sha`、`prompt`、`timeout_seconds`、`priority`、`expires_at` のみのflat JSONを続ける。最終結果とdigestは非公開で保持し、既定のremote resultはdigest・statusのみ。信頼済みrepositoryの通常技術報告は `publish_text` を明示有効化できる。秘密・保護dataは投稿禁止。secret scannerではない。
+正規のtaskは人間可読Markdown。先頭に厳密なHTML comment `<!-- agent-dispatch-task/v3`、単一行flat JSON、`-->`、空行を置き、その後の本文だけをagentへの指示とする。metadataは `version` (3)、`task_id`、`repo`、`profile`、`base_sha`、`timeout_seconds`、`priority`、`expires_at`（branch scopeのみ `branch` を追加）。隠しprompt・追加delimiter・旧形式は受理しない。本文を含む全commentのdigestを保持し、author・権限・期限・exact SHA検査は維持する。通常commentは起動しない。新sessionは新規journal (v3) とする。旧sessionは証跡として保全し再利用しない。
+
+```markdown
+<!-- agent-dispatch-task/v3
+{"version":3,"task_id":"6b90c027-ea3c-4b82-96d7-121220260010","repo":"OWNER/REPO","profile":"goal-readonly","base_sha":"0000000000000000000000000000000000000000","timeout_seconds":60,"priority":50,"expires_at":"2000-01-01T00:00:00Z"}
+-->
+
+## 🔍 Review the current implementation
+
+**Goal:** Verify the implementation against its documented contract.
+
+**Scope:** Read the implementation and tests; no edits.
+
+**Acceptance:** Report findings, exact evidence, and remaining gaps.
+```
+
+（例は意図的に期限切れ。実行時は正しい値を指定する。）
 
 ### Profile
 
@@ -53,15 +69,26 @@ checkは非変更検査で、credential・CLI実効設定監査の代替では�
 
 任意の `approved_heads` に異なるexact local commit SHAを1〜32件、`max_tasks` を1〜32に設定する。既存workspaceはrepository anchorになり、現行HEADではなくcatalog内commitのみ受理する。reserveしたtaskごとにprivate state配下へ新規detached worktreeを作り、準備はtask期限に含め、workerはそのworkspaceで実行する。Git checkout hook・lazy fetchを無効化するが、信頼済みcheckout filter/configと同一UIDの制約は残る。remote fetch・force・reset・流用・自動cleanupなし。commit欠損・target path既存・不明準備は停止し、reserveと成果物を保全する。local catalogは固定で既存単一profile/command policyを利用し、このmodeで新SHAは別session承認が必要。
 
-代替として `approved_branches`（exact branch名または末尾slashのnamespace prefixを1〜32、`approved_heads` と排他）と `max_tasks` 1〜32を指定できる。このmodeのv2 taskのみ既存envelopeに文字列 `branch` を1 field追加する。local scope内branchのGitHub refが要求exact SHAと一致することを検査し、reserve後に固定repoから既存App Git wrapperで当該branchだけを新規task refへfetch（Contents: read必須）、SHA照合後checkoutする。tag/prune/configured refspec mapping/FETCH_HEAD書込/URL rewrite/redirectなし。branch移動・取得失敗は証跡保全して停止。信頼済みlocal Git config/filter前提、任意refspec/remote URL・権限拡張・worker Git権限追加なし。目標構成の全体実現ではない。
+代替として `approved_branches`（exact branch名または末尾slashのnamespace prefixを1〜32、`approved_heads` と排他）と `max_tasks` 1〜32を指定できる。このmodeのtaskのみMarkdown envelopeに文字列 `branch` を1 field追加する。local scope内branchのGitHub refが要求exact SHAと一致することを検査し、reserve後に固定repoから既存App Git wrapperで当該branchだけを新規task refへfetch（Contents: read必須）、SHA照合後checkoutする。tag/prune/configured refspec mapping/FETCH_HEAD書込/URL rewrite/redirectなし。branch移動・取得失敗は証跡保全して停止。信頼済みlocal Git config/filter前提、任意refspec/remote URL・権限拡張・worker Git権限追加なし。目標構成の全体実現ではない。
 
 ### ローカル実行カタログ
 
-限定worktree sessionでは任意の `profiles` に1〜32件のローカル名と明示 `mode`（`goal-readonly`、`goal-validation`、`command`）およびmode別上限を定義できる。トップレベルの `profile`、`max_seconds`、`max_turns`、`validation_commands` との併用不可。既存taskの `profile` で名前を厳密に指定し、`inspect` は名前のみ表示する。`command` は `max_seconds` と信頼済み絶対実行ファイルを先頭とする固定 `argv` が必須で、task promptは `run` のみ。Dispatcherによるremote引数置換・shell解釈なし。実行ファイルおよび呼び出すcheckout内コードはoperatorが信頼する必要がある。非zeroを含む通常終了は `COMMAND_EXITED` と明示 `exit_code`（成功判定ではない）。timeout・signal・出力上限超過・worktree driftはuncertain。argv/標準出力のdigest、byte数、標準出力末尾1024byteを記録し、stderr・全stdoutは保存しない。`publish_text` は安全な技術出力のみに明示許可する。任意 `source_path` は実task worktree内のcanonical directoryにPYTHONPATHを固定し、ambient PYTHONPATHの継承・変更を行わない。依存関係は自動導入せず、locked環境実行等の具体的コマンドをローカル承認する。任意env map・credential拡張・write profile・sandbox追加なし。
+限定worktree sessionでは任意の `profiles` に1〜32件のローカル名と明示 `mode`（`goal-readonly`、`goal-validation`、`command`）およびmode別上限を定義できる。トップレベルの `profile`、`max_seconds`、`max_turns`、`validation_commands` との併用不可。既存taskの `profile` で名前を厳密に指定し、`inspect` は名前のみ表示する。`command` は `max_seconds` と信頼済み絶対実行ファイルを先頭とする固定 `argv` が必須で、可視本文は下記の固定validation形式のみ。Dispatcherによるremote引数置換・shell解釈なし。実行ファイルおよび呼び出すcheckout内コードはoperatorが信頼する必要がある。非zeroを含む通常終了は `COMMAND_EXITED` と明示 `exit_code`（成功判定ではない）。timeout・signal・出力上限超過・worktree driftはuncertain。argv/標準出力のdigest、byte数、標準出力末尾1024byteを記録し、stderr・全stdoutは保存しない。`publish_text` は安全な技術出力のみに明示許可する。任意 `source_path` は実task worktree内のcanonical directoryにPYTHONPATHを固定し、ambient PYTHONPATHの継承・変更を行わない。依存関係は自動導入せず、locked環境実行等の具体的コマンドをローカル承認する。任意env map・credential拡張・write profile・sandbox追加なし。
+
+```markdown
+## ▶️ Run validation
+
+**Profile:** `PROFILE`
+
+**Input:** `EXACT_SHA`
+
+Execute the locally authorized fixed command. No remote arguments.
+```
+
 
 ### 稼働状態付き限定session
 
-限定worktree sessionでのみ `live_status: true` を設定できる（catalog例では有効）。private journalにrandom session IDと単一のbot作成・更新可能な `agent-dispatch-status/v1` commentを結び付ける。POST前に作成intentを永続化し、応答喪失はGETで照合し再POSTしない。immutable task/resultとは別にphase、session/policy identity、heartbeat、最終queue poll成功時刻、その時点の候補数（検証済みqueue件数ではない）、取得可能な実行task/SHA、件数、最終結果comment IDを保持する。prompt・command・report本文は含めない。同じcommentを遷移時と5分間隔（長時間task中も）で更新する。task実行中は最終pollが古くてもよい。heartbeatが10分を超えたらstale/unknownとし、稼働や成功の証明としない。STOP/期限後はmetadataのみの最終状態更新を1回行えるが、新task権限は付与しない。状態更新失敗で新規実行を停止し、reserve済みの不明実行はuncertain、永続化済み結果は既存journal規則で復旧する。crash時はstaleになり得る。更新前にcomment identityを確認し、不一致・欠損・作成不明は再作成せず停止。remote cancel・自動detached起動は未実装。
+限定worktree sessionでのみ `live_status: true` を設定できる（catalog例では有効）。private journalにrandom session IDと単一のbot作成・更新可能な `agent-dispatch-status/v2` commentを結び付ける。POST前に作成intentを永続化し、応答喪失はGETで照合し再POSTしない。人間可読な見出し・進捗表・次actionとhidden metadataを同じcommentに保持する。immutable task/resultとは別にphase、session/policy identity、heartbeat、最終queue poll成功時刻、その時点の候補数（検証済みqueue件数ではない）、取得可能な実行task/SHA、件数、最終結果comment IDを保持する。prompt・command・report本文は含めない。同じcommentを遷移時と5分間隔（長時間task中も）で更新する。task実行中は最終pollが古くてもよい。heartbeatが10分を超えたらstale/unknownとし、稼働や成功の証明としない。STOP/期限後はmetadataのみの最終状態更新を1回行えるが、新task権限は付与しない。状態更新失敗で新規実行を停止し、reserve済みの不明実行はuncertain、永続化済み結果は既存journal規則で復旧する。crash時はstaleになり得る。更新前にcomment identityを確認し、不一致・欠損・作成不明は再作成せず停止。remote cancel・自動detached起動は未実装。
 
 idle pollも全comment snapshotと公開済みimmutable task/result証跡を照合するが、未処理task候補がある場合だけGit workspaceを検査する。待機間隔は30〜35秒、60〜65秒、以降120秒、実行後にreset。reserve前の読取失敗のみ制限付きbackoff、連続3回で停止。不明実行・result POSTの再試行なし。常駐採用前にconsumerでAPI token発行頻度・idle/active resourceを実測する。目標は明示opt-inのDevContainer内軽量daemonであり、新規server・DB service・Docker socketを追加しない。ChatGPTのactive turnによる証跡確認と任意の定期通知は受入判定とは別とする。
 
@@ -69,7 +96,7 @@ status writerはcancel可能なgateで直列化し、metadata accessはnetwork I
 
 ### 実行証跡と受入
 
-新規resultは `base_sha`（受理した入力commit）、`policy_sha256`（固定local policy digest）、branch scope時は `branch` を含む。v2 result metadataの追加であり、task schemaや保存済みresultは変更しない。旧resultは元task commentとdigestで検証できるが、欠けたmetadataを捏造しない。resultは実行証跡であり品質受入判定ではない。調整側のcontractは[受入・差し戻し](dispatcher-acceptance.ja.md)を参照。
+結果は `agent-dispatch-result/v3` の単一hidden metadataと可視Markdown。実行outcome、profile、入力SHA、exit/turn、candidate・PR、元task link、次の対応を表示し、実行と受入を区別する。既定はdigest・実行証跡のみ。 `publish_text` を明示有効化した場合だけ技術報告をMarkdownで表示する。raw resultのdigest (`result_sha256`) と可視本文全体のdigest (`display_sha256`) は別。HTML・mention・画像構文を無害化し、表示上限を超える部分は省略する。秘密/保護dataは投稿禁止（secret scannerではない）。metadataに報告本文は複製しない。immutable全commentとexact readbackを維持する。調整側のcontractは[受入・差し戻し](dispatcher-acceptance.ja.md)。
 
 ### 任意のCodex read-only profile
 

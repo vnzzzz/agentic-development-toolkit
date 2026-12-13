@@ -108,7 +108,7 @@ command -v agent-dispatcher >/dev/null
   agent-dispatcher check-policy --state "$probe/state" --policy "$probe/policy.json"
   [[ ! -e "$probe/state" ]]
   agent-dispatcher init --state "$probe/state" --policy "$probe/policy.json"
-  agent-dispatcher status --state "$probe/state" | jq -e '.version == 2 and .records == {}' >/dev/null
+  agent-dispatcher status --state "$probe/state" | jq -e '.version == 3 and .records == {}' >/dev/null
   [[ $(stat -c %a "$probe/state") == 700 ]]
   agent-dispatcher inspect --state "$probe/state" | jq -e '
     .repo == "example/repo" and .policy_active and .lock == "idle"

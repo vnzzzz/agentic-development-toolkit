@@ -79,10 +79,10 @@ func prTaskComment(p Policy, head, id, profile string, n int64) Comment {
 	}
 	c := catalogComment(p, head, profile, prompt)
 	var fields map[string]any
-	_ = json.Unmarshal([]byte(strings.TrimPrefix(c.Body, taskMarker)), &fields)
+	_ = json.Unmarshal(fixtureMetadata(c.Body, taskMarker), &fields)
 	fields["branch"], fields["task_id"] = p.PRPublication.Branch, id
 	body, _ := json.Marshal(fields)
-	c.ID, c.Body = n, taskMarker+string(body)
+	c.ID, c.Body = n, joinComment(taskMarker, body, fixturePrompt(c.Body))
 	return c
 }
 

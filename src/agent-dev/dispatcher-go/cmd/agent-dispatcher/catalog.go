@@ -168,7 +168,7 @@ func profileEnv(workspace, source string) ([]string, error) {
 }
 
 func executeCommand(ctx context.Context, p Policy, t Task, s ExecutionProfile, env []string) (Terminal, error) {
-	if t.Prompt != "run" || len(s.Argv) == 0 {
+	if t.Prompt != commandPrompt(t) || len(s.Argv) == 0 {
 		return Terminal{}, errors.New("direct command requires fixed run request")
 	}
 	data, code, err := runCommandExit(ctx, time.Duration(t.Timeout)*time.Second, 16<<20,

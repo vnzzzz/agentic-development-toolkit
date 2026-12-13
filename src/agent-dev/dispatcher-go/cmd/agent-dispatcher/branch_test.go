@@ -12,10 +12,10 @@ import (
 func branchComment(p Policy, head, branch string) Comment {
 	c := comment(p, head)
 	var fields map[string]any
-	_ = json.Unmarshal([]byte(strings.TrimPrefix(c.Body, taskMarker)), &fields)
+	_ = json.Unmarshal(fixtureMetadata(c.Body, taskMarker), &fields)
 	fields["branch"] = branch
 	b, _ := json.Marshal(fields)
-	c.Body = taskMarker + string(b)
+	c.Body = joinComment(taskMarker, b, fixturePrompt(c.Body))
 	return c
 }
 

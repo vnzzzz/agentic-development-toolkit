@@ -47,11 +47,11 @@ func fixture(t *testing.T) (string, Policy, *Journal, string) {
 }
 
 func comment(p Policy, head string) Comment {
-	fields := map[string]any{"version": 2, "task_id": taskID, "repo": p.Repo, "profile": "goal-readonly",
-		"base_sha": head, "prompt": "Read README", "timeout_seconds": 10, "priority": 0,
+	fields := map[string]any{"version": 3, "task_id": taskID, "repo": p.Repo, "profile": "goal-readonly",
+		"base_sha": head, "timeout_seconds": 10, "priority": 0,
 		"expires_at": time.Now().Add(time.Minute).UTC().Format(time.RFC3339)}
 	b, _ := json.Marshal(fields)
-	c := Comment{ID: 101, Body: taskMarker + string(b), IssueURL: issueURL(p), Created: "2026-12-12T00:00:00Z", Updated: "2026-12-12T00:00:00Z"}
+	c := Comment{ID: 101, Body: joinComment(taskMarker, b, "Read README"), IssueURL: issueURL(p), Created: "2026-12-12T00:00:00Z", Updated: "2026-12-12T00:00:00Z"}
 	c.User.ID = p.Author
 	return c
 }
@@ -341,12 +341,12 @@ func TestExpiredTaskRecordedWithoutLaunch(t *testing.T) {
 	dir, p, j, head := fixture(t)
 	c := comment(p, head)
 	var m map[string]any
-	if err := json.Unmarshal([]byte(strings.TrimPrefix(c.Body, taskMarker)), &m); err != nil {
+	if err := json.Unmarshal(testMetadata(t, c.Body, taskMarker), &m); err != nil {
 		t.Fatal(err)
 	}
 	m["expires_at"] = time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
 	body, _ := json.Marshal(m)
-	c.Body = taskMarker + string(body)
+	c.Body = joinComment(taskMarker, body, "Read README")
 	api := &fakeRemote{p: p, list: []Comment{c}}
 	worked, err := runCycle(context.Background(), dir, p, j, api, func(context.Context, Policy, Task) (Terminal, error) {
 		t.Fatal("expired task launched")
@@ -367,7 +367,7 @@ func TestInvalidSchemaUUIDRemainsRejectedAfterReload(t *testing.T) {
 			dir, p, j, head := fixture(t)
 			c := comment(p, head)
 			var m map[string]any
-			if err := json.Unmarshal([]byte(strings.TrimPrefix(c.Body, taskMarker)), &m); err != nil {
+			if err := json.Unmarshal(testMetadata(t, c.Body, taskMarker), &m); err != nil {
 				t.Fatal(err)
 			}
 			switch variant {
@@ -383,7 +383,7 @@ func TestInvalidSchemaUUIDRemainsRejectedAfterReload(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			c.Body = taskMarker + string(body)
+			c.Body = joinComment(taskMarker, body, "Read README")
 			api := &fakeRemote{p: p, list: []Comment{c}}
 			neverLaunch := func(context.Context, Policy, Task) (Terminal, error) {
 				t.Fatal("rejected task launched")

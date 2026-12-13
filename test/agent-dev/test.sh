@@ -144,7 +144,7 @@ source /usr/local/lib/agent-dev/github-auth-lib.sh
   # Called indirectly by the installed library's permission probe.
   # shellcheck disable=SC2329
   agent_github_mint_response() {
-    printf '%s\\n' '{"token":"fixture-secret","permissions":{"issues":"write","pull_requests":"read","metadata":"read","unexpected":"fixture-secret"}}'
+    printf '%s\n' '{"token":"fixture-secret","permissions":{"issues":"write","pull_requests":"read","metadata":"read","unexpected":"fixture-secret"}}'
   }
   # shellcheck disable=SC2329
   agent_github_revoke_token() { [[ $1 == fixture-secret ]]; }

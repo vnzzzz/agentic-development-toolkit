@@ -26,7 +26,7 @@ flowchart TD
 
 ## 現行contract
 
-Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。現行は設定済み1 repository/Issueとexact workspace HEADに対応する。限定local commit catalogがsession/worktree管理の次段階。新commit取得、再利用task-command catalog、通常開発profile、local Codex adapterは未実装。旧試作のjournalを再利用・resetしない。
+Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。現行は設定済み1 repository/Issueとexact workspace HEADに対応する。限定worktree sessionは固定local commit catalogまたは明示承認branch scopeを利用できる。再利用task-command catalog、通常開発profile、local Codex adapterは未実装。旧試作のjournalを再利用・resetしない。
 
 実行ファイルはLinux単一processで既存Git・Claude・GitHub App wrapperを利用する。導入・build・releaseは[Feature contract](dev-container-feature.ja.md)、credential範囲・trust boundaryは[GitHub App認証](github-agent-identity.ja.md)と[Security](../SECURITY.ja.md)を正本とする。同一UID実行・CLI permissionはOS sandboxではない。別sessionの子孫停止は保証しない。
 
@@ -67,6 +67,8 @@ checkは非変更検査で、credential・CLI実効設定監査の代替では�
 
 `status --state ABS` はjournal metadata、`inspect --state ABS` はlock・期限・上限・件数を表示し、task/result本文は表示しない。lock unavailableはPID稼働の証明ではない。`stop --state ABS` は永続STOP latchを設定する。期限・停止・signalはprocess groupをcancelする。不明workからの復旧のためにstateをresetせず、証跡を保全する。
 
-### 限定worktree session（候補）
+### 限定worktree session
 
-任意の `approved_heads` に異なるexact local commit SHAを1〜32件、`max_tasks` を1〜32に設定する。既存workspaceはrepository anchorになり、現行HEADではなくcatalog内commitのみ受理する。reserveしたtaskごとにprivate state配下へ新規detached worktreeを作り、準備はtask期限に含め、workerはそのworkspaceで実行する。Git checkout hook・lazy fetchを無効化するが、信頼済みcheckout filter/configと同一UIDの制約は残る。remote fetch・force・reset・流用・自動cleanupなし。commit欠損・target path既存・不明準備は停止し、reserveと成果物を保全する。catalogは固定で既存単一profile/command policyを利用し、新SHAは別session承認が必要。目標構成の全体実現ではない。
+任意の `approved_heads` に異なるexact local commit SHAを1〜32件、`max_tasks` を1〜32に設定する。既存workspaceはrepository anchorになり、現行HEADではなくcatalog内commitのみ受理する。reserveしたtaskごとにprivate state配下へ新規detached worktreeを作り、準備はtask期限に含め、workerはそのworkspaceで実行する。Git checkout hook・lazy fetchを無効化するが、信頼済みcheckout filter/configと同一UIDの制約は残る。remote fetch・force・reset・流用・自動cleanupなし。commit欠損・target path既存・不明準備は停止し、reserveと成果物を保全する。local catalogは固定で既存単一profile/command policyを利用し、このmodeで新SHAは別session承認が必要。
+
+代替として `approved_branches`（exact branch名または末尾slashのnamespace prefixを1〜32、`approved_heads` と排他）と `max_tasks` 1〜32を指定できる。このmodeのv2 taskのみ既存envelopeに文字列 `branch` を1 field追加する。local scope内branchのGitHub refが要求exact SHAと一致することを検査し、reserve後に固定repoから既存App Git wrapperで当該branchだけを新規task refへfetch（Contents: read必須）、SHA照合後checkoutする。tag/prune/configured refspec mapping/FETCH_HEAD書込/URL rewrite/redirectなし。branch移動・取得失敗は証跡保全して停止。信頼済みlocal Git config/filter前提、任意refspec/remote URL・権限拡張・worker Git権限追加なし。目標構成の全体実現ではない。

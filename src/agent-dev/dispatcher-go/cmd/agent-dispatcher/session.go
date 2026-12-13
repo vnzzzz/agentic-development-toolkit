@@ -13,8 +13,11 @@ import (
 // An opt-in catalog of exact local commits, not permission to fetch arbitrary
 // code or accept a remote workspace path. A fresh worktree is kept per task.
 func validateSession(p Policy) error {
-	if len(p.ApprovedHeads) == 0 {
+	if !sessionMode(p) {
 		return nil
+	}
+	if len(p.ApprovedBranches) != 0 {
+		return validateBranchScope(p)
 	}
 	if len(p.ApprovedHeads) > 32 || p.MaxTasks < 1 || p.MaxTasks > 32 {
 		return errors.New("worktree session requires bounded catalog and task count")
@@ -57,7 +60,7 @@ func sessionGit(ctx context.Context, workspace string, args ...string) ([]byte, 
 }
 
 func prepareTaskWorkspace(ctx context.Context, dir string, p Policy, t Task) (Policy, error) {
-	if len(p.ApprovedHeads) == 0 || !approvedHead(p, "", t.BaseSHA) ||
+	if !sessionMode(p) || !sessionTaskAllowed(p, t) ||
 		!idRE.MatchString(t.ID) || ctx.Err() != nil || !allowed(dir, p) {
 		return p, errors.New("workspace preparation outside session")
 	}
@@ -77,7 +80,7 @@ func prepareTaskWorkspace(ctx context.Context, dir string, p Policy, t Task) (Po
 	if _, err := os.Lstat(work); !errors.Is(err, os.ErrNotExist) {
 		return p, errors.New("task worktree already exists or unavailable")
 	}
-	// No force, reset, fetch, cleanup or reuse. A failed/partial checkout is
+	// No force, reset, cleanup or reuse during checkout. A failed/partial checkout is
 	// preserved with the reserved record for owner review.
 	if _, err := sessionGit(ctx, p.Workspace, "worktree", "add", "--detach", "--", work, t.BaseSHA); err != nil {
 		return p, errors.New("task worktree preparation failed")

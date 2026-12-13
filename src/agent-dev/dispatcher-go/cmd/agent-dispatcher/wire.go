@@ -97,10 +97,12 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 		Priority: n("priority"), Profile: s("profile"), CommentID: c.ID, SHA: digest([]byte(c.Body))}
 	// Require the priority field even if it is zero.
 	_, priorityOK := m["priority"].(int64)
+	spec, profileErr := resolveProfile(p, t.Profile)
 	t.Expires, err = time.Parse(time.RFC3339, s("expires_at"))
-	if err != nil || n("version") != 2 || s("repo") != p.Repo || t.Profile != policyProfile(p) ||
+	if err != nil || n("version") != 2 || s("repo") != p.Repo || profileErr != nil ||
 		!idRE.MatchString(t.ID) || !shaRE.MatchString(t.BaseSHA) ||
-		!priorityOK || t.Priority < 0 || t.Priority > 100 || t.Timeout < 1 || t.Timeout > profileSeconds(p) ||
+		!priorityOK || t.Priority < 0 || t.Priority > 100 || t.Timeout < 1 || t.Timeout > spec.seconds() ||
+		(spec.Mode == "command" && t.Prompt != "run") ||
 		len(t.Prompt) > 4000 || strings.TrimSpace(t.Prompt) == "" ||
 		strings.HasPrefix(strings.TrimSpace(t.Prompt), "/") || strings.ContainsRune(t.Prompt, 0) {
 		return t, errors.New("invalid task fields or stale HEAD")

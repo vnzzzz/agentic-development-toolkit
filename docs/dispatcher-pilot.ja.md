@@ -26,7 +26,7 @@ flowchart TD
 
 ## 現行contract
 
-Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。現行は設定済み1 repository/Issueとexact workspace HEADに対応する。限定worktree sessionは固定local commit catalogまたは明示承認branch scopeを利用できる。再利用task-command catalog、通常開発profile、local Codex adapterは未実装。旧試作のjournalを再利用・resetしない。
+Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。現行は設定済み1 repository/Issueとexact workspace HEADに対応する。限定worktree sessionは固定local commit catalogまたは明示承認branch scopeを利用できる。限定worktree sessionでnamed execution profileを利用できる。通常開発profile、local Codex adapterは未実装。旧試作のjournalを再利用・resetしない。
 
 実行ファイルはLinux単一processで既存Git・Claude・GitHub App wrapperを利用する。導入・build・releaseは[Feature contract](dev-container-feature.ja.md)、credential範囲・trust boundaryは[GitHub App認証](github-agent-identity.ja.md)と[Security](../SECURITY.ja.md)を正本とする。同一UID実行・CLI permissionはOS sandboxではない。別sessionの子孫停止は保証しない。
 
@@ -72,3 +72,7 @@ checkは非変更検査で、credential・CLI実効設定監査の代替では�
 任意の `approved_heads` に異なるexact local commit SHAを1〜32件、`max_tasks` を1〜32に設定する。既存workspaceはrepository anchorになり、現行HEADではなくcatalog内commitのみ受理する。reserveしたtaskごとにprivate state配下へ新規detached worktreeを作り、準備はtask期限に含め、workerはそのworkspaceで実行する。Git checkout hook・lazy fetchを無効化するが、信頼済みcheckout filter/configと同一UIDの制約は残る。remote fetch・force・reset・流用・自動cleanupなし。commit欠損・target path既存・不明準備は停止し、reserveと成果物を保全する。local catalogは固定で既存単一profile/command policyを利用し、このmodeで新SHAは別session承認が必要。
 
 代替として `approved_branches`（exact branch名または末尾slashのnamespace prefixを1〜32、`approved_heads` と排他）と `max_tasks` 1〜32を指定できる。このmodeのv2 taskのみ既存envelopeに文字列 `branch` を1 field追加する。local scope内branchのGitHub refが要求exact SHAと一致することを検査し、reserve後に固定repoから既存App Git wrapperで当該branchだけを新規task refへfetch（Contents: read必須）、SHA照合後checkoutする。tag/prune/configured refspec mapping/FETCH_HEAD書込/URL rewrite/redirectなし。branch移動・取得失敗は証跡保全して停止。信頼済みlocal Git config/filter前提、任意refspec/remote URL・権限拡張・worker Git権限追加なし。目標構成の全体実現ではない。
+
+### ローカル実行カタログ
+
+限定worktree sessionでは任意の `profiles` に1〜32件のローカル名と明示 `mode`（`goal-readonly`、`goal-validation`、`command`）およびmode別上限を定義できる。トップレベルの `profile`、`max_seconds`、`max_turns`、`validation_commands` との併用不可。既存taskの `profile` で名前を厳密に指定し、`inspect` は名前のみ表示する。`command` は `max_seconds` と信頼済み絶対実行ファイルを先頭とする固定 `argv` が必須で、task promptは `run` のみ。Dispatcherによるremote引数置換・shell解釈なし。実行ファイルおよび呼び出すcheckout内コードはoperatorが信頼する必要がある。非zeroを含む通常終了は `COMMAND_EXITED` と明示 `exit_code`（成功判定ではない）。timeout・signal・出力上限超過・worktree driftはuncertain。argv/標準出力のdigest、byte数、標準出力末尾1024byteを記録し、stderr・全stdoutは保存しない。`publish_text` は安全な技術出力のみに明示許可する。任意 `source_path` は実task worktree内のcanonical directoryにPYTHONPATHを固定し、ambient PYTHONPATHの継承・変更を行わない。依存関係は自動導入せず、locked環境実行等の具体的コマンドをローカル承認する。任意env map・credential拡張・write profile・sandbox追加なし。

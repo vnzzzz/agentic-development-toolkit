@@ -375,9 +375,16 @@ func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote,
 		}
 		return false, errors.New("execution uncertain; owner review required")
 	}
+	outcome := "GOAL_CLI_OK"
+	if terminal.CommandExit != nil {
+		outcome = "COMMAND_EXITED"
+	}
 	fields := map[string]any{"version": 2, "repo": p.Repo, "task_id": t.ID, "comment_id": t.CommentID,
-		"task_sha256": t.SHA, "profile": t.Profile, "state": "COMPLETED", "outcome": "GOAL_CLI_OK", "num_turns": terminal.Turns,
+		"task_sha256": t.SHA, "profile": t.Profile, "state": "COMPLETED", "outcome": outcome, "num_turns": terminal.Turns,
 		"result_sha256": digest([]byte(terminal.Result))}
+	if terminal.CommandExit != nil {
+		fields["exit_code"] = *terminal.CommandExit
+	}
 	if p.PublishText {
 		fields["result"] = terminal.Result
 	}
@@ -386,7 +393,7 @@ func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote,
 		return false, err
 	}
 	r.State = "READY"
-	r.Outcome = "GOAL_CLI_OK"
+	r.Outcome = outcome
 	r.Result = terminal.Result
 	r.Body = resultMarker + string(body)
 	if err = transition(dir, j, r); err != nil {
@@ -601,7 +608,7 @@ func cli(args []string) error {
 			"profile": policyProfile(p), "expires_at": p.Expires, "publish_text": p.PublishText,
 			"policy_sha256": j.PolicySHA, "max_tasks": p.MaxTasks, "records": counts,
 			"lock": lockStatus, "policy_active": allowed(*dir, p),
-			"task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches,
+			"task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p),
 		})
 	case "status":
 		if *policy != "" || *wait != 0 {

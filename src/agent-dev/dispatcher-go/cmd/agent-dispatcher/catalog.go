@@ -1,0 +1,168 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+)
+
+// A catalog is local immutable authorization, not an instruction supplied by
+// a task. The wire profile field selects one exact name; no remote arguments.
+type ExecutionProfile struct {
+	Mode               string   `json:"mode"`
+	MaxSeconds         int64    `json:"max_seconds,omitempty"`
+	MaxTurns           int      `json:"max_turns,omitempty"`
+	ValidationCommands []string `json:"validation_commands,omitempty"`
+	Argv               []string `json:"argv,omitempty"`
+	SourcePath         string   `json:"source_path,omitempty"`
+}
+
+var profileNameRE = regexp.MustCompile("^[a-z][a-z0-9-]{0,63}$")
+
+func (s ExecutionProfile) legacy(p Policy) Policy {
+	p.Profiles = nil
+	p.Profile = s.Mode
+	p.MaxSeconds = s.MaxSeconds
+	p.MaxTurns = s.MaxTurns
+	p.ValidationCommands = s.ValidationCommands
+	return p
+}
+
+func (s ExecutionProfile) seconds() int64 {
+	if s.Mode == "command" {
+		return s.MaxSeconds
+	}
+	return profileSeconds(s.legacy(Policy{}))
+}
+
+func resolveProfile(p Policy, name string) (ExecutionProfile, error) {
+	if len(p.Profiles) == 0 {
+		if name != policyProfile(p) {
+			return ExecutionProfile{}, errors.New("unknown profile")
+		}
+		return ExecutionProfile{Mode: policyProfile(p), MaxSeconds: p.MaxSeconds,
+			MaxTurns: p.MaxTurns, ValidationCommands: p.ValidationCommands}, nil
+	}
+	s, ok := p.Profiles[name]
+	if !ok {
+		return ExecutionProfile{}, errors.New("unknown profile")
+	}
+	return s, nil
+}
+
+func profileNames(p Policy) []string {
+	if len(p.Profiles) == 0 {
+		return []string{policyProfile(p)}
+	}
+	names := make([]string, 0, len(p.Profiles))
+	for name := range p.Profiles {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func validateCatalog(p Policy) error {
+	if len(p.Profiles) == 0 {
+		return validateProfile(p)
+	}
+	if !sessionMode(p) || len(p.Profiles) > 32 || p.Profile != "" ||
+		p.MaxSeconds != 0 || p.MaxTurns != 0 || len(p.ValidationCommands) != 0 {
+		return errors.New("catalog requires bounded worktree session and no legacy profile")
+	}
+	for name, s := range p.Profiles {
+		if !profileNameRE.MatchString(name) {
+			return errors.New("invalid local profile name")
+		}
+		if s.SourcePath != "" && (filepath.IsAbs(s.SourcePath) || filepath.Clean(s.SourcePath) != s.SourcePath ||
+			s.SourcePath == ".." || startsOutside(s.SourcePath) || len(s.SourcePath) > 256 ||
+			strings.ContainsAny(s.SourcePath, "\x00\r\n:")) {
+			return errors.New("invalid worktree source path")
+		}
+		if s.Mode != "command" {
+			if len(s.Argv) != 0 {
+				return errors.New("argv only allowed for direct command profile")
+			}
+			if err := validateProfile(s.legacy(p)); err != nil {
+				return err
+			}
+			// An omitted mode must not silently become read-only.
+			if s.Mode == "" {
+				return errors.New("catalog mode required")
+			}
+			continue
+		}
+		if s.MaxSeconds < 1 || s.MaxSeconds > 14400 || s.MaxTurns != 0 ||
+			len(s.ValidationCommands) != 0 || len(s.Argv) < 1 || len(s.Argv) > 32 ||
+			!filepath.IsAbs(s.Argv[0]) || filepath.Clean(s.Argv[0]) != s.Argv[0] {
+			return errors.New("invalid direct command bounds")
+		}
+		for _, arg := range s.Argv {
+			if len(arg) > 1024 || strings.ContainsRune(arg, 0) {
+				return errors.New("invalid direct command argument")
+			}
+		}
+		info, err := os.Stat(s.Argv[0])
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+			return errors.New("invalid trusted command executable")
+		}
+	}
+	return nil
+}
+
+// Only an explicitly approved, canonical path under the actual task checkout
+// may become PYTHONPATH. No ambient PYTHONPATH or arbitrary environment map.
+func profileEnv(workspace, source string) ([]string, error) {
+	env := agentEnv()
+	if source == "" {
+		return env, nil
+	}
+	path := filepath.Join(workspace, source)
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil || real != path || (path != workspace && !strings.HasPrefix(path, workspace+string(os.PathSeparator))) {
+		return nil, errors.New("invalid task source directory")
+	}
+	info, err := os.Stat(path)
+	if err != nil || !info.IsDir() {
+		return nil, errors.New("task source directory missing")
+	}
+	return append(env, "PYTHONPATH="+path), nil
+}
+
+func executeCommand(ctx context.Context, p Policy, t Task, s ExecutionProfile, env []string) (Terminal, error) {
+	if t.Prompt != "run" || len(s.Argv) == 0 {
+		return Terminal{}, errors.New("direct command requires fixed run request")
+	}
+	data, code, err := runCommandExit(ctx, time.Duration(t.Timeout)*time.Second, 16<<20,
+		p.Workspace, env, nil, s.Argv[0], s.Argv[1:]...)
+	if err != nil {
+		return Terminal{}, err
+	}
+	argv, err := json.Marshal(s.Argv)
+	if err != nil {
+		return Terminal{}, err
+	}
+	tail := data
+	if len(tail) > 1024 {
+		tail = tail[len(tail)-1024:]
+	}
+	report, err := json.Marshal(map[string]any{
+		"exit_code": code, "argv_sha256": digest(argv),
+		"stdout_bytes": len(data), "stdout_sha256": digest(data),
+		"stdout_tail": strings.ToValidUTF8(string(tail), "\uFFFD"),
+	})
+	if err != nil {
+		return Terminal{}, err
+	}
+	return Terminal{Result: string(report), CommandExit: &code}, nil
+}
+
+func completedOutcome(outcome string) bool {
+	return outcome == "GOAL_CLI_OK" || outcome == "COMMAND_EXITED"
+}

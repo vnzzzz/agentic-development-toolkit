@@ -75,7 +75,7 @@ func agentEnv() []string {
 }
 
 func gitRead(ctx context.Context, p Policy, args ...string) ([]byte, error) {
-	if len(p.ApprovedHeads) != 0 {
+	if sessionMode(p) {
 		return sessionGit(ctx, p.Workspace, args...)
 	}
 	path, err := exec.LookPath("git")

@@ -40,6 +40,7 @@ type Policy struct {
 	MaxTurns           int       `json:"max_turns,omitempty"`
 	MaxTasks           int       `json:"max_tasks,omitempty"`
 	ApprovedHeads      []string  `json:"approved_heads,omitempty"`
+	ApprovedBranches   []string  `json:"approved_branches,omitempty"`
 }
 
 type Record struct {

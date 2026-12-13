@@ -334,20 +334,33 @@ func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote,
 	taskCtx, cancel := context.WithDeadline(ctx, t.Expires)
 	workerPolicy := p
 	var terminal Terminal
-	if len(p.ApprovedHeads) != 0 {
+	if sessionMode(p) {
 		// Preparation is part of the reserved task and its total time budget.
 		var cancelBudget context.CancelFunc
 		taskCtx, cancelBudget = context.WithTimeout(taskCtx, time.Duration(t.Timeout)*time.Second)
 		defer cancelBudget()
-		workerPolicy, err = prepareTaskWorkspace(taskCtx, dir, p, *t)
+		if len(p.ApprovedBranches) != 0 {
+			acquirer, ok := api.(branchAcquirer)
+			if !ok {
+				err = errors.New("branch acquisition unavailable")
+			} else {
+				err = acquirer.acquireBranch(taskCtx, p, *t)
+			}
+		}
+		if err == nil && taskCtx.Err() == nil && allowed(dir, p) {
+			workerPolicy, err = prepareTaskWorkspace(taskCtx, dir, p, *t)
+		} else if err == nil {
+			err = errStopped
+		}
 	}
 	if err == nil && taskCtx.Err() == nil && allowed(dir, p) {
 		terminal, err = launch(taskCtx, workerPolicy, *t)
 	} else if err == nil {
 		err = errStopped
 	}
+	taskErr := taskCtx.Err()
 	cancel()
-	if err != nil || ctx.Err() != nil || !allowed(dir, p) || !time.Now().Before(t.Expires) {
+	if err != nil || taskErr != nil || ctx.Err() != nil || !allowed(dir, p) || !time.Now().Before(t.Expires) {
 		r.State = "UNCERTAIN"
 		r.Outcome = "EXECUTION_UNCERTAIN"
 		// A denial is useful diagnostic evidence, not proof of no side effects.
@@ -588,7 +601,7 @@ func cli(args []string) error {
 			"profile": policyProfile(p), "expires_at": p.Expires, "publish_text": p.PublishText,
 			"policy_sha256": j.PolicySHA, "max_tasks": p.MaxTasks, "records": counts,
 			"lock": lockStatus, "policy_active": allowed(*dir, p),
-			"task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads,
+			"task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches,
 		})
 	case "status":
 		if *policy != "" || *wait != 0 {

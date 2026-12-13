@@ -33,6 +33,7 @@ type Comment struct {
 type Task struct {
 	ID        string
 	BaseSHA   string
+	Branch    string
 	Prompt    string
 	Profile   string
 	Timeout   int64
@@ -83,12 +84,16 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	// Preserve an unambiguous UUID for rejection journaling even when the
 	// decoded object has the wrong field count. Never accept that schema.
 	t.ID, _ = m["task_id"].(string)
-	if len(m) != 9 {
+	expectedFields := 9
+	if len(p.ApprovedBranches) != 0 {
+		expectedFields++
+	}
+	if len(m) != expectedFields {
 		return t, errors.New("invalid task schema")
 	}
 	s := func(k string) string { v, _ := m[k].(string); return v }
 	n := func(k string) int64 { v, _ := m[k].(int64); return v }
-	t = Task{ID: s("task_id"), BaseSHA: s("base_sha"), Prompt: s("prompt"), Timeout: n("timeout_seconds"),
+	t = Task{ID: s("task_id"), BaseSHA: s("base_sha"), Branch: s("branch"), Prompt: s("prompt"), Timeout: n("timeout_seconds"),
 		Priority: n("priority"), Profile: s("profile"), CommentID: c.ID, SHA: digest([]byte(c.Body))}
 	// Require the priority field even if it is zero.
 	_, priorityOK := m["priority"].(int64)
@@ -107,7 +112,11 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	if !now.Before(t.Expires) {
 		return t, errTaskExpired
 	}
-	if !approvedHead(p, head, t.BaseSHA) {
+	if len(p.ApprovedBranches) != 0 {
+		if !approvedBranch(p, t.Branch) {
+			return t, errors.New("branch outside local scope")
+		}
+	} else if !approvedHead(p, head, t.BaseSHA) {
 		return t, errStaleHead
 	}
 	return t, nil

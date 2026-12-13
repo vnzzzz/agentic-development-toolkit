@@ -56,6 +56,13 @@ func resolveProfile(p Policy, name string) (ExecutionProfile, error) {
 	return s, nil
 }
 
+func displayedProfile(p Policy) string {
+	if len(p.Profiles) != 0 {
+		return "catalog"
+	}
+	return policyProfile(p)
+}
+
 func profileNames(p Policy) []string {
 	if len(p.Profiles) == 0 {
 		return []string{policyProfile(p)}
@@ -69,8 +76,11 @@ func profileNames(p Policy) []string {
 }
 
 func validateCatalog(p Policy) error {
-	if len(p.Profiles) == 0 {
+	if p.Profiles == nil {
 		return validateProfile(p)
+	}
+	if len(p.Profiles) == 0 {
+		return errors.New("empty execution catalog")
 	}
 	if !sessionMode(p) || len(p.Profiles) > 32 || p.Profile != "" ||
 		p.MaxSeconds != 0 || p.MaxTurns != 0 || len(p.ValidationCommands) != 0 {

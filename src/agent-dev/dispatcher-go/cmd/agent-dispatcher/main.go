@@ -513,6 +513,14 @@ func policyExample(profile string) (Policy, error) {
 		Expires: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), Profile: profile, MaxTasks: 1}
 	switch profile {
 	case "goal-readonly":
+	case "catalog":
+		p.Profile = ""
+		p.ApprovedBranches = []string{"main"}
+		p.MaxTasks = 4
+		p.Profiles = map[string]ExecutionProfile{
+			"inspect": {Mode: "goal-readonly"},
+			"check":   {Mode: "command", MaxSeconds: 900, Argv: []string{"/absolute/validation-command"}},
+		}
 	case "goal-validation":
 		p.MaxSeconds = 900
 		p.MaxTurns = 16
@@ -534,7 +542,7 @@ func cli(args []string) error {
 	}
 	if args[0] == "policy-example" {
 		if len(args) != 2 {
-			return errors.New("usage: agent-dispatcher policy-example goal-readonly|goal-validation")
+			return errors.New("usage: agent-dispatcher policy-example goal-readonly|goal-validation|catalog")
 		}
 		p, err := policyExample(args[1])
 		if err != nil {
@@ -605,7 +613,7 @@ func cli(args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{
 			"repo": p.Repo, "issue": p.Issue, "workspace": p.Workspace,
-			"profile": policyProfile(p), "expires_at": p.Expires, "publish_text": p.PublishText,
+			"profile": displayedProfile(p), "expires_at": p.Expires, "publish_text": p.PublishText,
 			"policy_sha256": j.PolicySHA, "max_tasks": p.MaxTasks, "records": counts,
 			"lock": lockStatus, "policy_active": allowed(*dir, p),
 			"task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p),

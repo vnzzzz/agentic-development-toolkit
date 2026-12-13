@@ -123,3 +123,17 @@ func TestCatalogSourcePath(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectCommandAmbiguityAndDrift(t *testing.T) {
+	_, p, _, head := fixture(t)
+	p.ApprovedHeads = []string{head}
+	p.MaxTasks = 1
+	for _, command := range []string{"sleep 5", "kill -TERM $$", "touch unexpected.txt"} {
+		p.Profiles = map[string]ExecutionProfile{
+			"check": {Mode: "command", MaxSeconds: 2, Argv: []string{"/bin/sh", "-c", command}},
+		}
+		if _, err := execute(context.Background(), p, Task{Profile: "check", BaseSHA: head, Timeout: 1, Prompt: "run"}); err == nil {
+			t.Fatal("ambiguous or drifting command accepted", command)
+		}
+	}
+}

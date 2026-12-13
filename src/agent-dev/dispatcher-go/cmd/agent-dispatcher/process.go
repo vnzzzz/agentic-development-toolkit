@@ -34,7 +34,10 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 
 func runCommand(parent context.Context, timeout time.Duration, limit int, dir string, env []string, input []byte, path string, args ...string) ([]byte, error) {
 	data, code, err := runCommandExit(parent, timeout, limit, dir, env, input, path, args...)
-	if err != nil || code != 0 {
+	if err != nil {
+		return nil, err
+	}
+	if code != 0 {
 		return nil, errors.New("command failed, timed out or stopped")
 	}
 	return data, nil

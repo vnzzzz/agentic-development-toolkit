@@ -22,15 +22,30 @@ var version = "dev"
 
 func decimal(n int64) string { return strconv.FormatInt(n, 10) }
 
-type github struct{ p Policy }
+type github struct {
+	p     Policy
+	stats *transportStats
+}
 
 func (g github) call(ctx context.Context, input []byte, out any, args ...string) error {
-	data, err := runCommand(ctx, 45*time.Second, 16<<20, g.p.Workspace, os.Environ(), input, ghPath,
-		append([]string{"api", "--hostname", "github.com"}, args...)...)
-	if err != nil {
-		return err
+	if len(args) < 3 || args[0] != "--method" || (args[1] != "GET" && args[1] != "POST" && args[1] != "PATCH") {
+		return errors.New("unsupported API method")
 	}
-	return decodeJSON(data, out)
+	method := args[1]
+	return withReadRetry(ctx, method, g.stats, func(parent context.Context) error {
+		callCtx, cancel := context.WithTimeout(parent, apiCallBudget)
+		defer cancel()
+		start := time.Now()
+		data, code, err := runCommandExit(callCtx, apiCallBudget, 16<<20, g.p.Workspace, os.Environ(), input, ghPath,
+			append([]string{"api", "--hostname", "github.com"}, args...)...)
+		if err != nil || code != 0 {
+			return transportCallFailure(method, err, code, callCtx.Err(), time.Since(start))
+		}
+		if err := decodeJSON(data, out); err != nil {
+			return transportCallFailure(method, nil, 0, nil, time.Since(start))
+		}
+		return nil
+	})
 }
 
 func (g github) verify(ctx context.Context) error {
@@ -216,56 +231,6 @@ func matchResult(comments []Comment, r Record, p Policy) (int64, error) {
 	return found, nil
 }
 
-func publish(ctx context.Context, dir string, j *Journal, p Policy, r Record, api remote) error {
-	all, err := api.comments(ctx)
-	if err != nil {
-		return err
-	}
-	found, err := matchResult(all, r, p)
-	if err != nil {
-		return err
-	}
-	if found == 0 {
-		if r.State == "PUBLISHING" {
-			return errors.New("unresolved publication; no retry")
-		}
-		if r.State != "READY" {
-			return errors.New("invalid publication state")
-		}
-		r.State = "PUBLISHING"
-		if err := transition(dir, j, r); err != nil {
-			return err
-		}
-		if ctx.Err() != nil || !allowed(dir, p) {
-			return errStopped
-		}
-		// An interrupted/failed POST remains PUBLISHING. Reconcile by GET only.
-		c, postErr := api.post(ctx, r.Body)
-		if postErr == nil {
-			found, err = matchResult([]Comment{c}, r, p)
-			if err != nil || found == 0 {
-				return errors.New("unexpected POST response")
-			}
-		}
-		all, err = api.comments(ctx)
-		if err != nil {
-			return err
-		}
-		confirmed, err := matchResult(all, r, p)
-		if err != nil || confirmed == 0 || (found != 0 && confirmed != found) {
-			return errors.New("publication uncertain; no retry")
-		}
-		found = confirmed
-	}
-	r.State = "PUBLISHED"
-	r.RemoteID = found
-	if err := transition(dir, j, r); err != nil {
-		return err
-	}
-	fmt.Printf("PUBLISHED task=%s comment=%d\n", r.TaskID, found)
-	return nil
-}
-
 // A cap is bound to the immutable policy and durable reservations, not a
 // process-local counter. An unresolved task must be reconciled before exit.
 func taskLimitReached(p Policy, j *Journal) bool {
@@ -293,14 +258,16 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 		case "RESERVED", "UNCERTAIN":
 			return false, errors.New("unresolved execution; owner review required")
 		case "ADVANCING":
+			started := time.Now()
 			if err := reconcileAdvance(ctx, dir, publicationForRecord(p, j, r), j, r, api); err != nil {
-				return false, err
+				return false, recordFailure(dir, j, r.TaskID, "PR_ADVANCE", err, ctx.Err(), time.Since(started))
 			}
 			r = j.Records[r.TaskID]
 			fallthrough
 		case "READY", "PUBLISHING":
+			started := time.Now()
 			if err := obs.phase(ctx, j, "PUBLISHING", &Task{ID: r.TaskID}, ""); err != nil {
-				return false, err
+				return false, recordFailure(dir, j, r.TaskID, "PUBLISHING_STATUS", err, ctx.Err(), time.Since(started))
 			}
 			if err := publish(ctx, dir, j, p, r, api); err != nil {
 				return false, err
@@ -501,7 +468,12 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 	r.Result = terminal.Result
 	r.Body = resultMarker + string(body)
 	if r.Advance != nil {
+		started := time.Now()
 		if err := beginAdvance(taskCtx, dir, p, j, r, *t, *terminal.Candidate, api); err != nil {
+			// Only a durable advance intent is eligible for publication diagnostics.
+			if current := j.Records[r.TaskID]; current.State == "ADVANCING" {
+				return false, recordFailure(dir, j, r.TaskID, "PR_ADVANCE", err, taskCtx.Err(), time.Since(started))
+			}
 			return false, err
 		}
 		r = j.Records[r.TaskID]
@@ -509,8 +481,9 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 		return false, err
 	}
 	cancel()
+	publicationStarted := time.Now()
 	if err := obs.phase(ctx, j, "PUBLISHING", t, ""); err != nil {
-		return false, err
+		return false, recordFailure(dir, j, r.TaskID, "PUBLISHING_STATUS", err, ctx.Err(), time.Since(publicationStarted))
 	}
 	if err := publish(ctx, dir, j, p, r, api); err != nil {
 		return false, err
@@ -540,6 +513,8 @@ func runWithHandshake(dir string, wait time.Duration, handshake *startupHandshak
 	if !allowed(dir, p) {
 		return errStopped
 	}
+	stats := &transportStats{}
+	finalStatus := "NOT_ATTEMPTED"
 	if handshake != nil {
 		if err := checkDetachedSession(dir, p, j, wait); err != nil {
 			return err
@@ -555,6 +530,8 @@ func runWithHandshake(dir string, wait time.Duration, handshake *startupHandshak
 				lifecycle.Phase = "HALTED"
 			}
 			lifecycle.EndedAt = time.Now().UTC()
+			lifecycle.Transport = stats.snapshot()
+			lifecycle.FinalStatus = finalStatus
 			if err := saveLifecycle(dir, lifecycle); err != nil && runErr == nil {
 				runErr = err
 			}
@@ -589,7 +566,7 @@ func runWithHandshake(dir string, wait time.Duration, handshake *startupHandshak
 			}
 		}
 	}()
-	api := github{p}
+	api := github{p: p, stats: stats}
 	if err = api.verify(ctx); err != nil {
 		return err
 	}
@@ -601,10 +578,18 @@ func runWithHandshake(dir string, wait time.Duration, handshake *startupHandshak
 		stopHeartbeat := obs.heartbeat(ctx)
 		defer func() {
 			stopHeartbeat()
-			if err := obs.finish(j, runErr, taskLimitReached(p, j)); err != nil && runErr == nil {
-				runErr = err
+			if err := obs.finish(j, runErr, taskLimitReached(p, j)); err != nil {
+				finalStatus = "FAILED"
+				if runErr == nil {
+					runErr = err
+				}
+			} else {
+				finalStatus = "CONFIRMED"
 			}
 		}()
+	}
+	if !p.LiveStatus {
+		finalStatus = "DISABLED"
 	}
 	if handshake != nil {
 		// Live status initialization is part of readiness, not work admission.
@@ -736,7 +721,7 @@ func cli(args []string) error {
 		return nil
 	}
 	if len(args) == 0 {
-		return errors.New("usage: agent-dispatcher policy-example PROFILE | check-policy|init|start|run|status|inspect|stop --state ABS")
+		return errors.New("usage: agent-dispatcher policy-example PROFILE | check-policy|init|start|run|status|inspect|stop|reconcile --state ABS")
 	}
 	if args[0] == "policy-example" {
 		if len(args) != 2 {
@@ -803,6 +788,11 @@ func cli(args []string) error {
 			return runWithHandshake(*dir, *wait, handshake)
 		}
 		return run(*dir, *wait)
+	case "reconcile":
+		if *policy != "" || *wait != 0 {
+			return errors.New("unexpected parameters")
+		}
+		return reconcileOnly(*dir)
 	case "stop":
 		if *policy != "" || *wait != 0 {
 			return errors.New("unexpected parameters")

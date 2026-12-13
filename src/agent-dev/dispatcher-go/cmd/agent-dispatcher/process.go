@@ -286,14 +286,14 @@ func policyProfile(p Policy) string {
 }
 
 func profileSeconds(p Policy) int64 {
-	if policyProfile(p) == "goal-validation" || policyProfile(p) == "goal-development" {
+	if p.MaxSeconds != 0 {
 		return p.MaxSeconds
 	}
 	return 120
 }
 
 func profileTurns(p Policy) int {
-	if policyProfile(p) == "goal-validation" || policyProfile(p) == "goal-development" {
+	if p.MaxTurns != 0 {
 		return p.MaxTurns
 	}
 	return 6
@@ -302,8 +302,12 @@ func profileTurns(p Policy) int {
 func validateProfile(p Policy) error {
 	switch policyProfile(p) {
 	case "goal-readonly":
-		if len(p.ValidationCommands) != 0 || p.MaxSeconds != 0 || p.MaxTurns != 0 {
+		if len(p.ValidationCommands) != 0 {
 			return errors.New("read-only profile cannot authorize validation commands")
+		}
+		if (p.MaxSeconds != 0 || p.MaxTurns != 0) &&
+			(p.MaxSeconds < 1 || p.MaxSeconds > 14400 || p.MaxTurns < 1 || p.MaxTurns > 200) {
+			return errors.New("invalid read-only bounds")
 		}
 	case "goal-validation", "goal-development":
 		if p.MaxSeconds < 1 || p.MaxSeconds > 14400 || p.MaxTurns < 1 || p.MaxTurns > 200 ||

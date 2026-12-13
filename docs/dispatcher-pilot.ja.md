@@ -118,3 +118,7 @@ coordinatorが意図したinput SHAに通常の作業branchを1本だけ作成�
 ### 準備予算と失敗診断
 
 既定では従来通りtask timeoutは準備と実行を含む。限定worktree policyで `preparation_seconds`（1–300、未指定/0は従来挙動）を明示可能。PREPARING/RUNNING通知・branch取得・checkoutを別予算で行い、準備成功後に元の実行timeoutを開始する。絶対task/session期限・STOPは双方に適用しpublication/acceptance規則は変えない。不明実行時にprivate journalへ固定stage/reasonと経過msを保持（stderr、raw設定、任意error textなし）。観測した失敗段階であり根本原因の証明ではない。最終metadata通知は独立45秒。transport-only status失敗後も同一bound commentを再確認して最終通知を1回試行できるが、sticky admission failureを解除しない。identity conflictは上書きしない。remote障害ではstale statusが残り得るためlocal証跡を正本とし、不明sessionのreset/replayは禁止。
+
+### 通信の信頼性と照合復旧
+
+APIは1試行45秒上限。GETのみtimeout・CLI非ゼロ終了・不明process後に1回再試行できる。不正応答・identity conflictは停止し、POST/PATCH/pushを無条件に反復しない。結果投稿は独立240秒上限でsession期限・STOPを維持し、永続化した単一POST intentの後最大3回GETで正確な結果を確認する。結果未観測は未送信の証明ではない。元taskと既存published historyも照合する。PATCH応答消失は完全一致GETでのみ確認し、最終通知は独立90秒。detached lifecycleにwrapper呼出回数・経過時間・固定分類の直近失敗・最終通知成否、journalに結果投稿失敗段階を保存する。wrapper回数はtoken発行・失効やHTTP回数の実測ではなく、CLI_EXITもHTTP status/認証原因の証明ではない。crash時には古いlifecycle/集計が残り得る。raw stderrは保存しない。Ownerが既存App wrapperで明示的に `agent-github-auth dispatcher -- /absolute/candidate reconcile --state /absolute/private-state` を実行すると、既存PUBLISHING intentのみGET照合し、task受付や書込再試行をせず、有効policy内の完全一致時のみjournal更新する。過去HALTED lifecycleは履歴として保持する。長いClaude read-only調査ではmax_seconds（1–14400）とmax_turns（1–200）を両方ローカル指定可能、未指定は120秒/6turnsのまま。tool追加やvalidation commandの許可はしない。

@@ -407,6 +407,11 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 	outcome := "GOAL_CLI_OK"
 	if terminal.CommandExit != nil {
 		outcome = "COMMAND_EXITED"
+	} else if terminal.Candidate != nil {
+		outcome = "DEVELOPMENT_NO_CHANGE"
+		if terminal.Candidate.SHA != "" {
+			outcome = "DEVELOPMENT_READY"
+		}
 	}
 	fields := map[string]any{"version": 2, "repo": p.Repo, "task_id": t.ID, "comment_id": t.CommentID,
 		"task_sha256": t.SHA, "profile": t.Profile, "state": "COMPLETED", "outcome": outcome, "num_turns": terminal.Turns,
@@ -418,6 +423,9 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 	// base_sha identifies the admitted input, never a claimed output commit.
 	if terminal.CommandExit != nil {
 		fields["exit_code"] = *terminal.CommandExit
+	}
+	if terminal.Candidate != nil {
+		fields["candidate"] = terminal.Candidate
 	}
 	if p.PublishText {
 		fields["result"] = terminal.Result

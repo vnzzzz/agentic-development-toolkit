@@ -148,7 +148,7 @@ func TestNonzeroExitWithIncompleteStdout(t *testing.T) {
 	// stdout beyond WaitDelay. Incomplete capture must never be published.
 	// The child self-terminates; the Dispatcher cannot guarantee detached
 	// descendant cancellation.
-	command := `"$1" /bin/sh -c 'sleep 3; printf late' & printf initial; exit 7`
+	command := `"$1" /bin/sh -c 'touch detached-ready; sleep 3; printf late' & while [ ! -f detached-ready ]; do sleep 0.01; done; printf initial; exit 7`
 	data, code, err := runCommandExit(context.Background(), 10*time.Second, 1024,
 		t.TempDir(), []string{"PATH=/usr/bin:/bin"}, nil, "/bin/sh", "-c", command, "fixture", setsid)
 	if err == nil || code != -1 || data != nil || !strings.Contains(err.Error(), "stdout collection incomplete") {

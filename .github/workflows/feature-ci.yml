@@ -78,6 +78,8 @@ jobs:
           CGO_ENABLED: "0"
           GOTOOLCHAIN: local
         run: make validate
+      - name: Race and repeated Dispatcher concurrency checks
+        run: make dispatcher-race
       - name: Build Dispatcher for Feature
         run: make dispatcher-build
       - name: Install Dev Container CLI

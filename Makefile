@@ -16,7 +16,7 @@ SHELL_SCRIPTS := \
 	test/agent-dev/test.sh \
 	test/release-version-check.sh
 
-.PHONY: validate test dispatcher-build dispatcher-check dispatcher-fmt
+.PHONY: validate test dispatcher-build dispatcher-check dispatcher-fmt dispatcher-race
 
 validate: dispatcher-check
 	jq -e . src/agent-dev/devcontainer-feature.json >/dev/null
@@ -28,6 +28,11 @@ dispatcher-check:
 	cd $(GO_MODULE) && unformatted="$$(gofmt -l .)" && test -z "$$unformatted" || { printf 'gofmt required for:\n%s\n' "$$unformatted" >&2; exit 1; }
 	cd $(GO_MODULE) && CGO_ENABLED=0 GOTOOLCHAIN=local go test -v ./...
 	cd $(GO_MODULE) && CGO_ENABLED=0 GOTOOLCHAIN=local go vet ./...
+
+# Race instrumentation is a validation tool, never part of release binaries.
+dispatcher-race:
+	cd $(GO_MODULE) && CGO_ENABLED=1 GOTOOLCHAIN=local GORACE=atexit_sleep_ms=0 go test -race -count=1 -v ./...
+	cd $(GO_MODULE) && CGO_ENABLED=1 GOTOOLCHAIN=local GORACE=atexit_sleep_ms=0 go test -race -count=3 -run 'Test(DispatcherContainerLock|DetachedHandshakeRequiresAck|LauncherEOF|PRContinuationSameBranch|PRAdvanceLostResponse|BootstrapOneAdvance)' -v ./cmd/agent-dispatcher
 
 dispatcher-fmt:
 	cd $(GO_MODULE) && GOTOOLCHAIN=local go fmt ./...

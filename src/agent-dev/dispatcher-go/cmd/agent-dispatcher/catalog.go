@@ -23,6 +23,7 @@ type ExecutionProfile struct {
 	SourcePath         string   `json:"source_path,omitempty"`
 	CodexExecutable    string   `json:"codex_executable,omitempty"`
 	CodexHome          string   `json:"codex_home,omitempty"`
+	WritePaths         []string `json:"write_paths,omitempty"`
 }
 
 var profileNameRE = regexp.MustCompile("^[a-z][a-z0-9-]{0,63}$")
@@ -79,6 +80,9 @@ func profileNames(p Policy) []string {
 
 func validateCatalog(p Policy) error {
 	if p.Profiles == nil {
+		if policyProfile(p) == "goal-development" {
+			return errors.New("development requires a bounded named catalog")
+		}
 		return validateProfile(p)
 	}
 	if len(p.Profiles) == 0 {
@@ -96,6 +100,13 @@ func validateCatalog(p Policy) error {
 			s.SourcePath == ".." || startsOutside(s.SourcePath) || len(s.SourcePath) > 256 ||
 			strings.ContainsAny(s.SourcePath, "\x00\r\n:")) {
 			return errors.New("invalid worktree source path")
+		}
+		if s.Mode == "goal-development" {
+			if err := validateWritePaths(s.WritePaths); err != nil {
+				return err
+			}
+		} else if len(s.WritePaths) != 0 {
+			return errors.New("write paths require development mode")
 		}
 		if s.Mode == "codex-readonly" {
 			if err := validateCodexProfile(p, s); err != nil {
@@ -185,5 +196,6 @@ func executeCommand(ctx context.Context, p Policy, t Task, s ExecutionProfile, e
 }
 
 func completedOutcome(outcome string) bool {
-	return outcome == "GOAL_CLI_OK" || outcome == "COMMAND_EXITED" || outcome == "CODEX_CLI_OK"
+	return outcome == "GOAL_CLI_OK" || outcome == "COMMAND_EXITED" || outcome == "CODEX_CLI_OK" ||
+		outcome == "DEVELOPMENT_READY" || outcome == "DEVELOPMENT_NO_CHANGE"
 }

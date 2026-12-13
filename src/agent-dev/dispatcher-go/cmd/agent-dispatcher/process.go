@@ -180,14 +180,15 @@ func workspaceState(ctx context.Context, p Policy) (string, string, error) {
 var errPermissionDenied = errors.New("CLI reported permission denial")
 
 type Terminal struct {
-	Type        string `json:"type"`
-	Subtype     string `json:"subtype"`
-	Error       *bool  `json:"is_error"`
-	Turns       int    `json:"num_turns"`
-	Result      string `json:"result"`
-	Denied      []any  `json:"permission_denials"`
-	CommandExit *int   `json:"-"`
-	Codex       bool   `json:"-"`
+	Type        string     `json:"type"`
+	Subtype     string     `json:"subtype"`
+	Error       *bool      `json:"is_error"`
+	Turns       int        `json:"num_turns"`
+	Result      string     `json:"result"`
+	Denied      []any      `json:"permission_denials"`
+	CommandExit *int       `json:"-"`
+	Codex       bool       `json:"-"`
+	Candidate   *Candidate `json:"-"`
 }
 
 func execute(ctx context.Context, p Policy, t Task) (Terminal, error) {
@@ -212,6 +213,13 @@ func execute(ctx context.Context, p Policy, t Task) (Terminal, error) {
 		worker := spec.legacy(p)
 		t.Profile = spec.Mode
 		var args []string
+		if spec.Mode == "goal-development" {
+			scope, e := json.Marshal(spec.WritePaths)
+			if e != nil {
+				return Terminal{}, e
+			}
+			t.Prompt = "Local candidate path scope: " + string(scope) + "\n\n" + t.Prompt
+		}
 		args, err = claudeArgs(worker, t)
 		if err == nil {
 			var data []byte
@@ -225,7 +233,16 @@ func execute(ctx context.Context, p Policy, t Task) (Terminal, error) {
 		return Terminal{}, err
 	}
 	after, signatureAfter, err := workspaceState(ctx, p)
-	if err != nil || before != after || signature != signatureAfter {
+	if err != nil || before != after {
+		return Terminal{}, errors.New("workspace drift")
+	}
+	if spec.Mode == "goal-development" {
+		candidate, err := buildCandidate(ctx, p, t, spec.WritePaths)
+		if err != nil {
+			return Terminal{}, err
+		}
+		result.Candidate = &candidate
+	} else if signature != signatureAfter {
 		return Terminal{}, errors.New("workspace drift")
 	}
 	return result, nil
@@ -269,14 +286,14 @@ func policyProfile(p Policy) string {
 }
 
 func profileSeconds(p Policy) int64 {
-	if policyProfile(p) == "goal-validation" {
+	if policyProfile(p) == "goal-validation" || policyProfile(p) == "goal-development" {
 		return p.MaxSeconds
 	}
 	return 120
 }
 
 func profileTurns(p Policy) int {
-	if policyProfile(p) == "goal-validation" {
+	if policyProfile(p) == "goal-validation" || policyProfile(p) == "goal-development" {
 		return p.MaxTurns
 	}
 	return 6
@@ -288,9 +305,9 @@ func validateProfile(p Policy) error {
 		if len(p.ValidationCommands) != 0 || p.MaxSeconds != 0 || p.MaxTurns != 0 {
 			return errors.New("read-only profile cannot authorize validation commands")
 		}
-	case "goal-validation":
+	case "goal-validation", "goal-development":
 		if p.MaxSeconds < 1 || p.MaxSeconds > 14400 || p.MaxTurns < 1 || p.MaxTurns > 200 ||
-			len(p.ValidationCommands) < 1 || len(p.ValidationCommands) > 32 {
+			(policyProfile(p) == "goal-validation" && len(p.ValidationCommands) < 1) || len(p.ValidationCommands) > 32 {
 			return errors.New("invalid validation bounds")
 		}
 		// Literal locally authored rules, not an independent shell sandbox.
@@ -316,9 +333,16 @@ func claudeArgs(p Policy, t Task) ([]string, error) {
 	tools := "Read"
 	allowed := []string{"Read"}
 	prompt := "/goal " + t.Prompt
-	if t.Profile == "goal-validation" {
-		tools = "Read,Glob,Grep,Bash"
+	if t.Profile == "goal-validation" || t.Profile == "goal-development" {
+		tools = "Read,Glob,Grep"
 		allowed = append(allowed, "Glob", "Grep")
+		if t.Profile == "goal-development" {
+			tools += ",Edit,Write"
+			allowed = append(allowed, "Edit", "Write")
+		}
+		if len(p.ValidationCommands) > 0 {
+			tools += ",Bash"
+		}
 		for _, cmd := range p.ValidationCommands {
 			allowed = append(allowed, "Bash("+cmd+")")
 		}
@@ -333,6 +357,9 @@ func claudeArgs(p Policy, t Task) ([]string, error) {
 			"Do not add redirects, pipes, semicolons, &&, echo, wrappers, or other commands. " +
 			"Use tool results to report success or failure; do not retry a denied command or claim unperformed work. " +
 			"Finish with a bounded report, including any blockers.\n\nTask:\n" + t.Prompt
+	}
+	if t.Profile == "goal-development" {
+		prompt = "Develop only inside this isolated task worktree and the locally specified candidate path scope. Do not stage, commit, push, change refs, use external services, or modify other workspaces. Leave edits for Dispatcher candidate capture. No production operations.\n\n" + prompt
 	}
 	args := []string{"--print", "--permission-mode", "dontAsk", "--tools", tools, "--allowedTools"}
 	args = append(args, allowed...)

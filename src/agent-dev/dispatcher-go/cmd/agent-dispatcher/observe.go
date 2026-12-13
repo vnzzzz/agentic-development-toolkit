@@ -276,7 +276,21 @@ func (o *liveObserver) sendLocked(ctx context.Context, terminal bool) error {
 	}
 	c, err := o.api.patchStatus(ctx, o.id, body)
 	if err != nil {
-		return o.fail(false)
+		if ctx.Err() != nil {
+			return o.fail(false)
+		}
+		// Lost PATCH response: an exact readback proves this same update.
+		// Do not repeat the mutation or accept merely a matching session.
+		c, err = o.api.fetch(ctx, o.id)
+		if err != nil {
+			return o.fail(false)
+		}
+		if c.ID != o.id || !statusIdentity(c, o.p, snapshot) {
+			return o.fail(true)
+		}
+		if c.Body != body {
+			return o.fail(false)
+		}
 	}
 	if c.ID != o.id || c.Body != body || !statusIdentity(c, o.p, snapshot) {
 		return o.fail(true)
@@ -382,7 +396,7 @@ func (o *liveObserver) finish(j *Journal, runErr error, complete bool) error {
 			break
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), terminalStatusBudget)
 	defer cancel()
 	return o.setPhase(ctx, j, phase, task, reason, true)
 }

@@ -19,10 +19,12 @@ const startupCleanupGrace = 20 * time.Second
 // No daemon PID is used as authority. The existing journal lock governs
 // execution, and STOP is the only operator cancellation mechanism.
 type daemonLifecycle struct {
-	PolicySHA string    `json:"policy_sha256"`
-	Phase     string    `json:"phase"`
-	StartedAt time.Time `json:"started_at"`
-	EndedAt   time.Time `json:"ended_at"`
+	PolicySHA   string            `json:"policy_sha256"`
+	Phase       string            `json:"phase"`
+	StartedAt   time.Time         `json:"started_at"`
+	EndedAt     time.Time         `json:"ended_at"`
+	Transport   *transportSummary `json:"transport,omitempty"`
+	FinalStatus string            `json:"final_status,omitempty"`
 }
 
 func readLifecycle(dir, policySHA string) (*daemonLifecycle, error) {
@@ -39,6 +41,14 @@ func readLifecycle(dir, policySHA string) (*daemonLifecycle, error) {
 		state.StartedAt.IsZero() ||
 		(state.Phase != "STARTING" && state.Phase != "ACTIVE" && state.Phase != "EXITED" && state.Phase != "HALTED") {
 		return nil, errors.New("invalid detached lifecycle")
+	}
+	if !validTransportSummary(state.Transport) {
+		return nil, errors.New("invalid transport diagnostics")
+	}
+	switch state.FinalStatus {
+	case "", "NOT_ATTEMPTED", "DISABLED", "CONFIRMED", "FAILED":
+	default:
+		return nil, errors.New("invalid final status diagnostics")
 	}
 	terminal := state.Phase == "EXITED" || state.Phase == "HALTED"
 	if terminal == state.EndedAt.IsZero() || (!state.EndedAt.IsZero() && state.EndedAt.Before(state.StartedAt)) {

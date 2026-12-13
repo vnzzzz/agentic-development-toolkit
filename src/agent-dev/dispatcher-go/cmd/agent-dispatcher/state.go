@@ -42,6 +42,7 @@ type Policy struct {
 	ApprovedHeads      []string                    `json:"approved_heads,omitempty"`
 	ApprovedBranches   []string                    `json:"approved_branches,omitempty"`
 	Profiles           map[string]ExecutionProfile `json:"profiles,omitempty"`
+	LiveStatus         bool                        `json:"live_status,omitempty"`
 }
 
 type Record struct {
@@ -68,6 +69,7 @@ type Journal struct {
 	PolicySHA  string              `json:"policy_sha256"`
 	Records    map[string]Record   `json:"records"`
 	Rejections map[int64]Rejection `json:"rejections,omitempty"`
+	Status     *StatusBinding      `json:"live_status,omitempty"`
 }
 
 func privateInfo(path string, mode os.FileMode, dir bool) error {
@@ -184,6 +186,9 @@ func validatePolicy(p Policy, dir string) error {
 	if err := validateSession(p); err != nil {
 		return err
 	}
+	if p.LiveStatus && !sessionMode(p) {
+		return errors.New("live status requires bounded worktree session")
+	}
 	if err := validateCatalog(p); err != nil {
 		return err
 	}
@@ -239,7 +244,15 @@ func initState(dir string, p Policy) error {
 	if err != nil {
 		return err
 	}
-	j, err := json.Marshal(Journal{Version: 2, PolicySHA: digest(data), Records: map[string]Record{}})
+	journal := Journal{Version: 2, PolicySHA: digest(data), Records: map[string]Record{}}
+	if p.LiveStatus {
+		binding, err := newStatusBinding()
+		if err != nil {
+			return err
+		}
+		journal.Status = binding
+	}
+	j, err := json.Marshal(journal)
 	if err != nil {
 		return err
 	}
@@ -281,6 +294,9 @@ func loadState(dir string) (Policy, *Journal, error) {
 	}
 	if j.Version != 2 || j.PolicySHA != digest(raw) || j.Records == nil {
 		return p, nil, errors.New("journal/policy mismatch")
+	}
+	if err := validateStatusBinding(p, j.Status); err != nil {
+		return p, nil, err
 	}
 	seen := map[int64]bool{}
 	active := 0

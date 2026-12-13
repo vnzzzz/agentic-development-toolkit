@@ -129,3 +129,5 @@ Run these in the Toolkit Dev Container. To update Go, change the exact patch ver
 [^4]: [Dev Containers Features, GitHub CLI](https://github.com/devcontainers/features/tree/main/src/github-cli)
 [^5]: [Visual Studio Code, Supporting Remote Development](https://code.visualstudio.com/api/advanced-topics/remote-extensions)
 [^6]: [Dev Container Specification, Lockfiles](https://github.com/devcontainers/spec/blob/main/docs/specs/devcontainer-lockfile.md)
+
+`make dispatcher-race` runs the complete Go suite under the race detector and repeats selected concurrency and recovery tests three times in the existing Feature CI. It requires CGO and a C compiler only for validation; release binaries remain static and do not include race instrumentation. This is not a substitute for actual authenticated consumer tests or the final security audit.

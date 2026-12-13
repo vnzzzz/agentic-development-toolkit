@@ -129,3 +129,5 @@ Toolkit Dev Container内で実行します。Go更新時はgo.modのexact patch 
 [^4]: [Dev Containers Features, GitHub CLI](https://github.com/devcontainers/features/tree/main/src/github-cli)
 [^5]: [Visual Studio Code, Supporting Remote Development](https://code.visualstudio.com/api/advanced-topics/remote-extensions)
 [^6]: [Dev Container Specification, Lockfiles](https://github.com/devcontainers/spec/blob/main/docs/specs/devcontainer-lockfile.md)
+
+`make dispatcher-race` はGo全suiteをRace Detector付きで実行し、既存Feature CIで選定した並行処理・復旧testを3回反復する。CGO・C compilerは検証時のみ必要で、release binaryはstaticのままrace instrumentationを含めない。実認証consumer testや最終security auditの代替ではない。

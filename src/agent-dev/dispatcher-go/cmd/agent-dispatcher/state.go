@@ -72,6 +72,7 @@ type Journal struct {
 	Records    map[string]Record   `json:"records"`
 	Rejections map[int64]Rejection `json:"rejections,omitempty"`
 	Status     *StatusBinding      `json:"live_status,omitempty"`
+	BoundPR    int64               `json:"bound_pr,omitempty"`
 }
 
 func privateInfo(path string, mode os.FileMode, dir bool) error {
@@ -311,7 +312,7 @@ func loadState(dir string) (Policy, *Journal, error) {
 			return p, nil, errors.New("invalid journal record")
 		}
 		seen[r.CommentID] = true
-		if err := validateAdvanceRecord(p, r); err != nil {
+		if err := validateAdvanceRecord(publicationForRecord(p, &j, r), r); err != nil {
 			return p, nil, err
 		}
 		switch r.State {
@@ -331,6 +332,9 @@ func loadState(dir string) (Policy, *Journal, error) {
 		default:
 			return p, nil, errors.New("invalid state")
 		}
+	}
+	if err := validateBootstrapJournal(p, &j); err != nil {
+		return p, nil, err
 	}
 	rejectedIDs := map[string]bool{}
 	for id, r := range j.Rejections {

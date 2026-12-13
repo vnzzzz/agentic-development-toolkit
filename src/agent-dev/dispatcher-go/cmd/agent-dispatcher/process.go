@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -61,14 +62,53 @@ func runCommandExit(parent context.Context, timeout time.Duration, limit int, di
 	}
 	cmd.WaitDelay = 2 * time.Second
 	out := &boundedBuffer{max: limit, cancel: cancel}
-	cmd.Stdout = out
+	// Own the pipe and observe EOF independently of Cmd.Wait. In particular,
+	// a nonzero process exit must not mask an incomplete stdout copy.
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return nil, -1, errors.New("stdout pipe unavailable")
+	}
+	defer reader.Close()
+	defer writer.Close()
+	cmd.Stdout = writer
 	// Never capture or print stderr containing potentially sensitive CLI data.
-	err := cmd.Run()
-	if cmd.Process != nil {
-		if e := syscall.Kill(-cmd.Process.Pid, 0); !errors.Is(e, syscall.ESRCH) {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			return nil, -1, errors.New("residual or unknown process group")
+	if err := cmd.Start(); err != nil {
+		return nil, -1, errors.New("command start failed")
+	}
+	_ = writer.Close()
+	copied := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(out, reader)
+		if err != nil {
+			cancel()
 		}
+		copied <- err
+	}()
+	err = cmd.Wait()
+	abortCopy := func() {
+		_ = reader.Close()
+		<-copied
+	}
+	if e := syscall.Kill(-cmd.Process.Pid, 0); !errors.Is(e, syscall.ESRCH) {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		abortCopy()
+		return nil, -1, errors.New("residual or unknown process group")
+	}
+	// Detached descendants can keep the pipe open even after the group has
+	// gone. Do not claim complete output or wait indefinitely for them.
+	timer := time.NewTimer(cmd.WaitDelay)
+	defer timer.Stop()
+	select {
+	case copyErr := <-copied:
+		if copyErr != nil {
+			return nil, -1, errors.New("stdout collection incomplete")
+		}
+	case <-timer.C:
+		abortCopy()
+		return nil, -1, errors.New("stdout collection incomplete")
+	case <-ctx.Done():
+		abortCopy()
+		return nil, -1, errors.New("command timed out or stopped")
 	}
 	if ctx.Err() != nil {
 		return nil, -1, errors.New("command timed out or stopped")

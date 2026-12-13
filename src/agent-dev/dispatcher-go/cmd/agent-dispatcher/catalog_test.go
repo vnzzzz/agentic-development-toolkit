@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -135,5 +136,22 @@ func TestDirectCommandAmbiguityAndDrift(t *testing.T) {
 		if _, err := execute(context.Background(), p, Task{Profile: "check", BaseSHA: head, Timeout: 1, Prompt: "run"}); err == nil {
 			t.Fatal("ambiguous or drifting command accepted", command)
 		}
+	}
+}
+
+func TestNonzeroExitWithIncompleteStdout(t *testing.T) {
+	setsid, err := exec.LookPath("setsid")
+	if err != nil {
+		t.Fatal("setsid required for Linux detached process regression", err)
+	}
+	// The parent exits normally with code 7 while a detached child retains
+	// stdout beyond WaitDelay. Incomplete capture must never be published.
+	// The child self-terminates; the Dispatcher cannot guarantee detached
+	// descendant cancellation.
+	command := `"$1" /bin/sh -c 'sleep 3; printf late' & printf initial; exit 7`
+	data, code, err := runCommandExit(context.Background(), 10*time.Second, 1024,
+		t.TempDir(), []string{"PATH=/usr/bin:/bin"}, nil, "/bin/sh", "-c", command, "fixture", setsid)
+	if err == nil || code != -1 || data != nil || !strings.Contains(err.Error(), "stdout collection incomplete") {
+		t.Fatal("incomplete nonzero exit accepted", code, string(data), err)
 	}
 }

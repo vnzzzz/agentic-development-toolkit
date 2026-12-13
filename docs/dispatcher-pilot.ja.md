@@ -76,3 +76,9 @@ checkは非変更検査で、credential・CLI実効設定監査の代替では�
 ### ローカル実行カタログ
 
 限定worktree sessionでは任意の `profiles` に1〜32件のローカル名と明示 `mode`（`goal-readonly`、`goal-validation`、`command`）およびmode別上限を定義できる。トップレベルの `profile`、`max_seconds`、`max_turns`、`validation_commands` との併用不可。既存taskの `profile` で名前を厳密に指定し、`inspect` は名前のみ表示する。`command` は `max_seconds` と信頼済み絶対実行ファイルを先頭とする固定 `argv` が必須で、task promptは `run` のみ。Dispatcherによるremote引数置換・shell解釈なし。実行ファイルおよび呼び出すcheckout内コードはoperatorが信頼する必要がある。非zeroを含む通常終了は `COMMAND_EXITED` と明示 `exit_code`（成功判定ではない）。timeout・signal・出力上限超過・worktree driftはuncertain。argv/標準出力のdigest、byte数、標準出力末尾1024byteを記録し、stderr・全stdoutは保存しない。`publish_text` は安全な技術出力のみに明示許可する。任意 `source_path` は実task worktree内のcanonical directoryにPYTHONPATHを固定し、ambient PYTHONPATHの継承・変更を行わない。依存関係は自動導入せず、locked環境実行等の具体的コマンドをローカル承認する。任意env map・credential拡張・write profile・sandbox追加なし。
+
+### 稼働状態付き限定session
+
+限定worktree sessionでのみ `live_status: true` を設定できる（catalog例では有効）。private journalにrandom session IDと単一のbot作成・更新可能な `agent-dispatch-status/v1` commentを結び付ける。POST前に作成intentを永続化し、応答喪失はGETで照合し再POSTしない。immutable task/resultとは別にphase、session/policy identity、heartbeat、最終queue poll成功時刻、その時点の候補数（検証済みqueue件数ではない）、取得可能な実行task/SHA、件数、最終結果comment IDを保持する。prompt・command・report本文は含めない。同じcommentを遷移時と5分間隔（長時間task中も）で更新する。task実行中は最終pollが古くてもよい。heartbeatが10分を超えたらstale/unknownとし、稼働や成功の証明としない。STOP/期限後はmetadataのみの最終状態更新を1回行えるが、新task権限は付与しない。状態更新失敗で新規実行を停止し、reserve済みの不明実行はuncertain、永続化済み結果は既存journal規則で復旧する。crash時はstaleになり得る。更新前にcomment identityを確認し、不一致・欠損・作成不明は再作成せず停止。remote cancel・自動detached起動は未実装。
+
+idle pollも全comment snapshotと公開済みimmutable task/result証跡を照合するが、未処理task候補がある場合だけGit workspaceを検査する。待機間隔は30〜35秒、60〜65秒、以降120秒、実行後にreset。reserve前の読取失敗のみ制限付きbackoff、連続3回で停止。不明実行・result POSTの再試行なし。常駐採用前にconsumerでAPI token発行頻度・idle/active resourceを実測する。目標は明示opt-inのDevContainer内軽量daemonであり、新規server・DB service・Docker socketを追加しない。ChatGPTのactive turnによる証跡確認と任意の定期通知は受入判定とは別とする。

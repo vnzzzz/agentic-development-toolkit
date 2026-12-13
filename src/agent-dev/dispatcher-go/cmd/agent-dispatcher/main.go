@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"os/signal"
 	"sort"
@@ -280,6 +281,10 @@ func taskLimitReached(p Policy, j *Journal) bool {
 }
 
 func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote, launch func(context.Context, Policy, Task) (Terminal, error)) (bool, error) {
+	return runObservedCycle(ctx, dir, p, j, api, launch, nil)
+}
+
+func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote, launch func(context.Context, Policy, Task) (Terminal, error), obs *liveObserver) (bool, error) {
 	if ctx.Err() != nil || !allowed(dir, p) {
 		return false, errStopped
 	}
@@ -288,19 +293,34 @@ func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote,
 		case "RESERVED", "UNCERTAIN":
 			return false, errors.New("unresolved execution; owner review required")
 		case "READY", "PUBLISHING":
-			return true, publish(ctx, dir, j, p, r, api)
+			if err := obs.phase(ctx, j, "PUBLISHING", &Task{ID: r.TaskID}, ""); err != nil {
+				return false, err
+			}
+			if err := publish(ctx, dir, j, p, r, api); err != nil {
+				return false, err
+			}
+			return true, obs.phase(ctx, j, "PUBLISHED", &Task{ID: r.TaskID}, "")
 		}
 	}
 	if taskLimitReached(p, j) {
 		return false, nil
 	}
-	head, _, err := workspaceState(ctx, p)
-	if err != nil {
-		return false, err
-	}
 	all, err := api.comments(ctx)
 	if err != nil {
+		return false, errPollUnavailable
+	}
+	if err := verifyPublishedHistory(all, j, p); err != nil {
 		return false, err
+	}
+	pending := pendingCandidates(all, j, p)
+	obs.polled(pending)
+	// Reconcile every snapshot, but skip Git status/diff on idle polls.
+	var head string
+	if pending > 0 {
+		head, _, err = workspaceState(ctx, p)
+		if err != nil {
+			return false, err
+		}
 	}
 	before := len(j.Rejections)
 	t, err := selectTask(all, j, p, head, time.Now())
@@ -314,7 +334,10 @@ func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote,
 		}
 	}
 	if t == nil {
-		return false, nil
+		return false, obs.phase(ctx, j, "IDLE", nil, "")
+	}
+	if err := obs.healthy(); err != nil {
+		return false, err
 	}
 	c, err := api.fetch(ctx, t.CommentID)
 	if err != nil {
@@ -335,10 +358,13 @@ func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote,
 	workerPolicy := p
 	var terminal Terminal
 	if sessionMode(p) {
-		// Preparation is part of the reserved task and its total time budget.
 		var cancelBudget context.CancelFunc
 		taskCtx, cancelBudget = context.WithTimeout(taskCtx, time.Duration(t.Timeout)*time.Second)
 		defer cancelBudget()
+	}
+	err = obs.phase(taskCtx, j, "PREPARING", t, "")
+	if err == nil && sessionMode(p) {
+		// Preparation and status transitions share the reserved task budget.
 		if len(p.ApprovedBranches) != 0 {
 			acquirer, ok := api.(branchAcquirer)
 			if !ok {
@@ -352,6 +378,9 @@ func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote,
 		} else if err == nil {
 			err = errStopped
 		}
+	}
+	if err == nil && taskCtx.Err() == nil && allowed(dir, p) {
+		err = obs.phase(taskCtx, j, "RUNNING", t, "")
 	}
 	if err == nil && taskCtx.Err() == nil && allowed(dir, p) {
 		terminal, err = launch(taskCtx, workerPolicy, *t)
@@ -399,10 +428,16 @@ func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote,
 	if err = transition(dir, j, r); err != nil {
 		return false, err
 	}
-	return true, publish(ctx, dir, j, p, r, api)
+	if err := obs.phase(ctx, j, "PUBLISHING", t, ""); err != nil {
+		return false, err
+	}
+	if err := publish(ctx, dir, j, p, r, api); err != nil {
+		return false, err
+	}
+	return true, obs.phase(ctx, j, "PUBLISHED", t, "")
 }
 
-func run(dir string, wait time.Duration) error {
+func run(dir string, wait time.Duration) (runErr error) {
 	lock, err := lockState(dir)
 	if err != nil {
 		return err
@@ -442,12 +477,43 @@ func run(dir string, wait time.Duration) error {
 	if err = api.verify(ctx); err != nil {
 		return err
 	}
+	obs, err := openLiveObserver(ctx, dir, p, j, api)
+	if err != nil {
+		return err
+	}
+	if obs != nil {
+		stopHeartbeat := obs.heartbeat(ctx)
+		defer func() {
+			stopHeartbeat()
+			if err := obs.finish(j, runErr, taskLimitReached(p, j)); err != nil && runErr == nil {
+				runErr = err
+			}
+		}()
+	}
 	deadline := time.Now().Add(wait)
+	idle, failures := 0, 0
 	for {
-		worked, err := runCycle(ctx, dir, p, j, api, execute)
+		if err := obs.healthy(); err != nil {
+			return err
+		}
+		worked, err := runObservedCycle(ctx, dir, p, j, api, execute, obs)
+		if errors.Is(err, errPollUnavailable) && wait > 0 && ctx.Err() == nil && time.Now().Before(deadline) {
+			failures++
+			if failures >= 3 {
+				return err
+			}
+			if err := pausePoll(ctx, deadline, pollDelay(failures-1, rand.IntN(6))); err != nil {
+				return err
+			}
+			if !time.Now().Before(deadline) {
+				return err
+			}
+			continue
+		}
 		if err != nil {
 			return err
 		}
+		failures = 0
 		if taskLimitReached(p, j) {
 			fmt.Println("TASK_LIMIT_REACHED")
 			return nil
@@ -459,13 +525,16 @@ func run(dir string, wait time.Duration) error {
 			return nil
 		}
 		if worked {
+			idle = 0
 			continue
 		}
-		select {
-		case <-ctx.Done():
-			return errStopped
-		case <-time.After(min(15*time.Second, time.Until(deadline))):
+		if err := pausePoll(ctx, deadline, pollDelay(idle, rand.IntN(6))); err != nil {
+			return err
 		}
+		if !time.Now().Before(deadline) {
+			return nil
+		}
+		idle = min(idle+1, 2)
 	}
 }
 
@@ -517,6 +586,7 @@ func policyExample(profile string) (Policy, error) {
 		p.Profile = ""
 		p.ApprovedBranches = []string{"main"}
 		p.MaxTasks = 4
+		p.LiveStatus = true
 		p.Profiles = map[string]ExecutionProfile{
 			"inspect": {Mode: "goal-readonly"},
 			"check":   {Mode: "command", MaxSeconds: 900, Argv: []string{"/absolute/validation-command"}},
@@ -616,7 +686,7 @@ func cli(args []string) error {
 			"profile": displayedProfile(p), "expires_at": p.Expires, "publish_text": p.PublishText,
 			"policy_sha256": j.PolicySHA, "max_tasks": p.MaxTasks, "records": counts,
 			"lock": lockStatus, "policy_active": allowed(*dir, p),
-			"task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p),
+			"task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p), "live_status": j.Status,
 		})
 	case "status":
 		if *policy != "" || *wait != 0 {

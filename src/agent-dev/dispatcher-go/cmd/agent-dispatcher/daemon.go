@@ -102,6 +102,14 @@ func (h *startupHandshake) close() {
 }
 
 func inheritedHandshake() (*startupHandshake, error) {
+	// ExtraFiles descriptors may have been switched to blocking mode by exec.
+	// Mark them nonblocking before NewFile so pipe deadlines are supported.
+	for _, fd := range []int{3, 4} {
+		if err := syscall.SetNonblock(fd, true); err != nil {
+			return nil, errors.New("missing detached startup pipes")
+		}
+		syscall.CloseOnExec(fd)
+	}
 	h := &startupHandshake{ready: os.NewFile(3, "ready"), ack: os.NewFile(4, "ack")}
 	for _, f := range []*os.File{h.ready, h.ack} {
 		info, err := f.Stat()
@@ -109,7 +117,6 @@ func inheritedHandshake() (*startupHandshake, error) {
 			h.close()
 			return nil, errors.New("missing detached startup pipes")
 		}
-		syscall.CloseOnExec(int(f.Fd()))
 	}
 	return h, nil
 }

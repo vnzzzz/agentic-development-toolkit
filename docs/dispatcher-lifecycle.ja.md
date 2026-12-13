@@ -1,0 +1,21 @@
+# 任意のdetached Dispatcher lifecycle
+
+[English](dispatcher-lifecycle.md)
+
+Dispatcherは選択可能な開発手法であり、必須開発環境やhost管理serviceではない。Feature導入だけでは起動しない。foreground、手動CLI、CIは従来通り。consumerはprivate policy・project固有commandを管理する。承認・task/result・stateの仕様は[Dispatcher contract](dispatcher-pilot.ja.md)を参照。
+
+明示承認した有限task数と期限の限定worktree sessionを初期化後、foregroundまたはdetached起動を選択する。
+
+```sh
+AGENT_GITHUB_APP_STORAGE=persistent agent-dispatcher start --state /absolute/private/session --wait 8h --detach
+agent-dispatcher inspect --state /absolute/private/session
+agent-dispatcher stop --state /absolute/private/session
+```
+
+Appの実設定に合うstorage modeを使用（例はpersistent）。stateはworkspace外の信頼済みprivate filesystemに置き、rebuildをまたぐ永続化は明示選択したstorageで行う。detached起動は正のpolling window（最大24h）を必須とし、期限・task上限も適用する。STOP済み、期限切れ、上限到達、不明workありのsessionはdetached起動不可。保留・不明workの照合はforegroundのOwner確認とし、journalをresetしない。clean idle sessionは固定policyが有効な間のみ明示再起動できる。
+
+launcherは既存App wrapperをterminal handleなしの独立Linux sessionで起動。childは既存journal排他lock取得・policy読込・不明work確認・App repository scope検証の後、継承pipeでreadinessを通知する。起動元からのack前にtaskを開始せず、EOF・timeout・認証失敗はtaskを許可しない。launcherは常駐supervisorではない。systemd、cron、PID file、Docker socket、新service、自動restartなし。同一state内の排他であり、異なるstateの独立policy間の排他ではない。consumerごとに一つのactive sessionを選択すること。孤児processを回収するcontainer initを利用する。
+
+`inspect` は最終detached lifecycle metadata（STARTING/ACTIVE/EXITED/HALTED）、既存lock/policy/journal件数を表示する。特にcontainer異常終了後のmetadataは現時点の稼働証明ではない。raw stdout/stderr logは保持せず、detached時のwrapper出力は破棄する。journalは永続実行証跡。preflight失敗時は一般化した起動errorとし、診断はforeground起動を利用する。handshakeはpreflight/ackを確認するもので無期限の稼働保証ではない。不明ackは盲目的再試行せずinspectする。STOPはsessionの永続latchで実行中も検査する。PID指定signal commandは公開しない。
+
+Dev Container lifecycle hookは未有効化。自動起動・再開、異なるpolicy間のrepository排他、実認証consumer検証、resource実測、remote cancel、受入/差し戻しは別残作業。同一UID実行はOS sandboxではなく、別sessionのworker子孫停止は保証しない。

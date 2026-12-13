@@ -432,10 +432,21 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 		err = errStopped
 	}
 	taskErr := taskCtx.Err()
-	if err != nil || taskErr != nil || ctx.Err() != nil || !allowed(dir, p) || !time.Now().Before(t.Expires) {
+	now := time.Now()
+	active := allowed(dir, p)
+	expired := !now.Before(t.Expires) || !now.Before(p.Expires)
+	if err != nil || taskErr != nil || ctx.Err() != nil || !active || expired {
 		r.State = "UNCERTAIN"
 		r.Outcome = "EXECUTION_UNCERTAIN"
-		r.Failure = classifyTaskFailure(stage, err, taskCtx.Err(), time.Since(started))
+		// Observe the durable stop/expiry condition even if the asynchronous
+		// watcher has not cancelled the worker context yet.
+		cause := taskErr
+		if expired {
+			cause = context.DeadlineExceeded
+		} else if !active || ctx.Err() != nil {
+			cause = context.Canceled
+		}
+		r.Failure = classifyTaskFailure(stage, err, cause, time.Since(started))
 		// A denial is useful diagnostic evidence, not proof of no side effects.
 		if errors.Is(err, errPermissionDenied) {
 			r.Outcome = "PERMISSION_DENIED"

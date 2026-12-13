@@ -39,12 +39,12 @@ func TestSeparatePreparationRetainsExecutionDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	api := &fakeRemote{p: p, list: []Comment{comment(p, head)}}
-	worked, err := runCycle(context.Background(), dir, p, j, api, func(ctx context.Context, p Policy, t Task) (Terminal, error) {
+	worked, err := runCycle(context.Background(), dir, p, j, api, func(ctx context.Context, p Policy, task Task) (Terminal, error) {
 		d, ok := ctx.Deadline()
-		if !ok || time.Until(d) > time.Duration(t.Timeout)*time.Second || time.Until(d) < 5*time.Second || d.After(t.Expires) {
-			t.Fatal("execution budget not bounded independently", d, t.Expires)
+		if !ok || time.Until(d) > time.Duration(task.Timeout)*time.Second || time.Until(d) < 5*time.Second || d.After(task.Expires) {
+			t.Fatal("execution budget not bounded independently", d, task.Expires)
 		}
-		return success(ctx, p, t)
+		return success(ctx, p, task)
 	})
 	if err != nil || !worked || j.Records[taskID].State != "PUBLISHED" {
 		t.Fatal(worked, err)
@@ -63,5 +63,30 @@ func TestTaskFailureClassification(t *testing.T) {
 	f.Stage = "arbitrary raw data"
 	if validTaskFailure(r) {
 		t.Fatal("unbounded failure metadata accepted")
+	}
+}
+
+func TestObservedStopBeforeContextCancellation(t *testing.T) {
+	dir, p, j, head := fixture(t)
+	api := &fakeRemote{p: p, list: []Comment{comment(p, head)}}
+	worked, err := runCycle(context.Background(), dir, p, j, api, func(ctx context.Context, worker Policy, task Task) (Terminal, error) {
+		if err := stopState(dir); err != nil {
+			t.Fatal(err)
+		}
+		if ctx.Err() != nil {
+			t.Fatal("fixture must reproduce stop before watcher cancellation")
+		}
+		return success(ctx, worker, task)
+	})
+	if worked || err == nil || api.posts != 0 {
+		t.Fatal("stopped execution published", worked, err)
+	}
+	_, j, err = loadState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := j.Records[taskID]
+	if r.State != "UNCERTAIN" || r.Failure == nil || r.Failure.Stage != "EXECUTE" || r.Failure.Reason != "STOPPED" {
+		t.Fatal("stop attribution missing", r.Failure)
 	}
 }

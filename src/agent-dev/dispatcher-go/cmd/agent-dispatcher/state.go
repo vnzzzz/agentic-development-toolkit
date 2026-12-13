@@ -47,15 +47,15 @@ type Policy struct {
 }
 
 type Record struct {
-	TaskID     string     `json:"task_id"`
-	CommentID  int64      `json:"comment_id"`
-	TaskSHA    string     `json:"task_sha256"`
-	State      string     `json:"state"`
-	Outcome    string     `json:"outcome,omitempty"`
-	Body       string     `json:"body,omitempty"`
-	Result     string     `json:"result,omitempty"`
-	RemoteID   int64      `json:"remote_id,omitempty"`
-	Advance    *PRAdvance `json:"advance,omitempty"`
+	TaskID    string     `json:"task_id"`
+	CommentID int64      `json:"comment_id"`
+	TaskSHA   string     `json:"task_sha256"`
+	State     string     `json:"state"`
+	Outcome   string     `json:"outcome,omitempty"`
+	Body      string     `json:"body,omitempty"`
+	Result    string     `json:"result,omitempty"`
+	RemoteID  int64      `json:"remote_id,omitempty"`
+	Advance   *PRAdvance `json:"advance,omitempty"`
 }
 
 // Rejected comments never reached reservation. Store only identity and a fixed reason.

@@ -233,8 +233,8 @@ func (g github) prHead(ctx context.Context, p Policy) (string, error) {
 func advancePushArgs(url string, a PRAdvance) []string {
 	ref := "refs/heads/" + a.Branch
 	return []string{"push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
-		"--no-verify", "--no-signed", "--force-with-lease="+ref+":"+a.OldSHA,
-		"--", url, a.NewSHA+":"+ref}
+		"--no-verify", "--no-signed", "--force-with-lease=" + ref + ":" + a.OldSHA,
+		"--", url, a.NewSHA + ":" + ref}
 }
 
 func (g github) pushAdvance(ctx context.Context, p Policy, a PRAdvance) error {

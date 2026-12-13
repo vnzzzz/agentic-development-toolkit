@@ -89,7 +89,7 @@ func TestPRContinuationSameBranch(t *testing.T) {
 	dir, p, j, head := publicationFixture(t)
 	api := &fakePRRemote{fakeRemote: fakeRemote{p: p}, head: head, commit: true}
 	for i, profile := range []string{"develop", "check", "develop"} {
-		id := "6b90c027-ea3c-4b82-96d7-12122026003"+decimal(int64(i))
+		id := "6b90c027-ea3c-4b82-96d7-12122026003" + decimal(int64(i))
 		old := api.head
 		api.list = append(api.list, prTaskComment(p, old, id, profile, int64(101+i)))
 		worked, err := runCycle(context.Background(), dir, p, j, api, execute)

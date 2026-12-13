@@ -38,6 +38,7 @@ type Policy struct {
 	ValidationCommands []string  `json:"validation_commands,omitempty"`
 	MaxSeconds         int64     `json:"max_seconds,omitempty"`
 	MaxTurns           int       `json:"max_turns,omitempty"`
+	MaxTasks           int       `json:"max_tasks,omitempty"`
 }
 
 type Record struct {
@@ -172,7 +173,7 @@ func writeJournal(dir string, j *Journal) error {
 }
 
 func validatePolicy(p Policy, dir string) error {
-	if p.Version != 2 || !repoRE.MatchString(p.Repo) || p.Issue < 1 ||
+	if p.Version != 2 || p.MaxTasks < 0 || p.MaxTasks > 1000 || !repoRE.MatchString(p.Repo) || p.Issue < 1 ||
 		p.Author < 1 || p.Publisher < 1 || p.Author == p.Publisher || p.After < 1 ||
 		!filepath.IsAbs(p.Workspace) || !filepath.IsAbs(p.Claude) || p.Expires.IsZero() {
 		return errors.New("invalid local policy")
@@ -199,7 +200,7 @@ func startsOutside(rel string) bool {
 	return len(rel) >= 3 && rel[:3] == "../"
 }
 
-func initState(dir string, p Policy) error {
+func checkPolicy(dir string, p Policy) error {
 	parent := filepath.Dir(dir)
 	real, err := filepath.EvalSymlinks(parent)
 	if err != nil || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || real != parent {
@@ -211,6 +212,17 @@ func initState(dir string, p Policy) error {
 	if !time.Now().Before(p.Expires) {
 		return errStopped
 	}
+	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("state path must not exist")
+	}
+	return nil
+}
+
+func initState(dir string, p Policy) error {
+	if err := checkPolicy(dir, p); err != nil {
+		return err
+	}
+	parent := filepath.Dir(dir)
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return err
 	}
@@ -306,6 +318,9 @@ func loadState(dir string) (Policy, *Journal, error) {
 	}
 	if active > 1 {
 		return p, nil, errors.New("multiple unresolved records")
+	}
+	if p.MaxTasks > 0 && len(j.Records) > p.MaxTasks {
+		return p, nil, errors.New("journal exceeds local task limit")
 	}
 	return p, &j, nil
 }

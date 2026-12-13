@@ -1,4 +1,4 @@
-# Dispatcher（Go v2 pilot、未release）
+# Dispatcher（Go v2、opt-in）
 
 Owner判断により実運用前にGoで再実装した。旧Python実装と56 testは[8492bdf](https://github.com/vnzzzz/agentic-development-toolkit/tree/8492bdf833b456efd7226141bbfc2b9b8fe4f3b0)、実往復は[受入記録](https://github.com/vnzzzz/agentic-development-toolkit/issues/50#issuecomment-7643835406)に保持し、現行runtime・移行要件には含めない。旧Journalのreset・流用は禁止。v2は新しいtask/result markerとOwnerが新規作成するstate directoryを利用し、ローカル指定のcomment IDより後のv2 taskのみ対象とする。
 
@@ -12,8 +12,28 @@ source checkoutではgo.modの固定Go versionで`make dispatcher-build`を実�
 
 ## 検証profile
 
-明示的なlocal policyで`profile: "goal-validation"`、`max_seconds`（1〜14400）、`max_turns`（1〜200）、`validation_commands`（1〜32個のlocal literal command）を指定可能。remote taskはexact profileとlocal上限内timeoutが必須。ClaudeにはRead/Glob/Grep/Bashとliteral `Bash(command)` allow rule、dontAskを指定する。project/user/managed permissionやhookは別途作用し、独立したallowlist/sandboxではない。実効設定を確認した信頼済みworkspaceのみ利用し、広範なshell、credential、本番、保護評価を許可しない。Edit/Write toolなし、tracked/index/untracked path不変を確認するがignored scratchと既存untracked内容は対象外。検証は`/goal` prefixではなく通常の制限付きprint promptを使用する。adapterはローカル許可commandを提示し、要求されたliteral commandをwrapperやredirectなしで個別実行するよう指示する。CLI permissionは緩和しない。CLIがpermission denialを報告した場合は`UNCERTAIN`と診断outcome `PERMISSION_DENIED`を記録し、投稿・自動再試行を行わない。拒否は先行toolの副作用がない証明ではない。他の不明実行は`EXECUTION_UNCERTAIN`のまま。local policyがcommandを許可し、remoteから任意CLI flagを受け取らない。既定readonly profileではcommand・上限拡張不可。実検証に向けた段階でありResearchi導入済みではない。
+明示的なlocal policyで`profile: "goal-validation"`、`max_seconds`（1〜14400）、`max_turns`（1〜200）、`validation_commands`（1〜32個のlocal literal command）を指定可能。remote taskはexact profileとlocal上限内timeoutが必須。ClaudeにはRead/Glob/Grep/Bashとliteral `Bash(command)` allow rule、dontAskを指定する。project/user/managed permissionやhookは別途作用し、独立したallowlist/sandboxではない。実効設定を確認した信頼済みworkspaceのみ利用し、広範なshell、credential、本番、保護評価を許可しない。Edit/Write toolなし、tracked/index/untracked path不変を確認するがignored scratchと既存untracked内容は対象外。検証は`/goal` prefixではなく通常の制限付きprint promptを使用する。adapterはローカル許可commandを提示し、要求されたliteral commandをwrapperやredirectなしで個別実行するよう指示する。CLI permissionは緩和しない。CLIがpermission denialを報告した場合は`UNCERTAIN`と診断outcome `PERMISSION_DENIED`を記録し、投稿・自動再試行を行わない。拒否は先行toolの副作用がない証明ではない。他の不明実行は`EXECUTION_UNCERTAIN`のまま。local policyがcommandを許可し、remoteから任意CLI flagを受け取らない。既定readonly profileではcommand・上限拡張不可。Feature 1.3.0でResearchiの限定readonly・validation往復を実証済み。
 
-残りは検証profileの実機成功、Codex、通常開発profile、credential volume再作成検証、release。限定readonly Go実機往復と初期idle測定は実証済み。旧試作との互換layerは設けない。この実装は実v2 policyやreleaseの承認ではない。
+残りはローカル承認済みsession/task catalogの再利用、Codex、通常開発profile。無人運用・自動releaseの承認ではない。旧試作との互換layerは設けない。
 
 [GitHub App認証](github-agent-identity.ja.md)、[セキュリティ](../SECURITY.ja.md)を参照してください。
+
+## Operator workflow（次回release）
+
+consumer側の実行ファイルだけでpolicy例を確認できる。
+```sh
+agent-dispatcher policy-example goal-validation > policy.json
+# 期限切れのplaceholder、ID、workspace、commandを編集する。
+agent-dispatcher check-policy --state /absolute/new-state --policy policy.json
+agent-dispatcher init --state /absolute/new-state --policy policy.json
+AGENT_GITHUB_APP_STORAGE=persistent agent-dispatcher start --state /absolute/new-state --wait 30m
+agent-dispatcher inspect --state /absolute/new-state
+```
+checkは非変更のローカル検査で、credential・workspace監査の代替ではない。
+startは設定済みworkspaceから既存App wrapperをforeground execする。fetchや
+worktree生成、認証検査の回避はしない。任意の `max_tasks`（1〜1000、0/省略は
+従来動作）は永続reserve数を制限する。全件PUBLISHEDでTASK_LIMIT_REACHEDとして
+終了し、再起動でも上限を超えない。不明実行・投稿の停止/照合は従来どおり。
+例は1 task、結果文面非公開。信頼済みprivate repoの通常報告はOwnerが明示的に
+publish_textを許可できる。inspectはlock/期限/上限・件数のみを示し、本文は表示しない。
+lock unavailableはPID稼働の証明ではない。自動起動・policy変更・state resetなし。

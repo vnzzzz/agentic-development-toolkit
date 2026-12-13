@@ -1,4 +1,4 @@
-# Dispatcher (Go v2 pilot, unreleased)
+# Dispatcher (Go v2, opt-in)
 
 The Owner chose a clean Go implementation before production use. The superseded Python implementation and its 56-test and live round-trip evidence are available at [8492bdf](https://github.com/vnzzzz/agentic-development-toolkit/tree/8492bdf833b456efd7226141bbfc2b9b8fe4f3b0) and [the live acceptance record](https://github.com/vnzzzz/agentic-development-toolkit/issues/50#issuecomment-7643835406). It is not part of the current runtime or a migration requirement. Never reset or reuse those journals; v2 has a new task/result marker and a new owner-created state directory. Only v2 tasks after the locally configured comment ID are eligible.
 
@@ -12,8 +12,31 @@ Run `make dispatcher-build` in a source checkout with the Go version pinned in `
 
 ## Validation profile
 
-An explicitly initialized policy can select `profile: "goal-validation"`, `max_seconds` (1–14400), `max_turns` (1–200) and `validation_commands` (1–32 locally authored literal commands). The remote task must select that exact profile and a timeout within the local bound. Claude receives Read/Glob/Grep/Bash and the literal `Bash(command)` allow rules with `dontAsk`; project/user/managed permissions and hooks can still affect execution. These flags are not an independent allowlist or sandbox. Use only trusted workspaces with audited effective settings; do not authorize broad shell, credential access, production operations or protected evaluation. No Edit/Write tools, and tracked/index/untracked-path invariance is checked; ignored scratch artifacts and pre-existing untracked contents are not covered. Validation uses a normal bounded print prompt, not the `/goal` prefix. The adapter supplies locally authorized command guidance: issue requested literal commands separately without wrappers or redirects. This does not widen CLI permissions. A reported permission denial is recorded as `UNCERTAIN` with diagnostic outcome `PERMISSION_DENIED`, without publication or automatic retry; a denial does not prove earlier tools had no side effects. Other ambiguous execution remains `EXECUTION_UNCERTAIN`. The local policy authorizes commands, not arbitrary remote CLI flags. The default read-only profile cannot specify validation commands or extended bounds. This profile is a step toward real validation, not a verified Researchi deployment.
+An explicitly initialized policy can select `profile: "goal-validation"`, `max_seconds` (1–14400), `max_turns` (1–200) and `validation_commands` (1–32 locally authored literal commands). The remote task must select that exact profile and a timeout within the local bound. Claude receives Read/Glob/Grep/Bash and the literal `Bash(command)` allow rules with `dontAsk`; project/user/managed permissions and hooks can still affect execution. These flags are not an independent allowlist or sandbox. Use only trusted workspaces with audited effective settings; do not authorize broad shell, credential access, production operations or protected evaluation. No Edit/Write tools, and tracked/index/untracked-path invariance is checked; ignored scratch artifacts and pre-existing untracked contents are not covered. Validation uses a normal bounded print prompt, not the `/goal` prefix. The adapter supplies locally authorized command guidance: issue requested literal commands separately without wrappers or redirects. This does not widen CLI permissions. A reported permission denial is recorded as `UNCERTAIN` with diagnostic outcome `PERMISSION_DENIED`, without publication or automatic retry; a denial does not prove earlier tools had no side effects. Other ambiguous execution remains `EXECUTION_UNCERTAIN`. The local policy authorizes commands, not arbitrary remote CLI flags. The default read-only profile cannot specify validation commands or extended bounds. Bounded read-only and validation round trips have been exercised in Researchi with Feature 1.3.0.
 
-Remaining: successful live validation profile, Codex, full development profile, credential volume recreation and release. The bounded read-only Go round trip and initial idle measurement have been demonstrated. No compatibility layer with the retired prototype. No live v2 policy or release is authorized by this implementation.
+Remaining: reusable locally approved session/task catalogs, Codex and full development profile. No unattended operation or automatic release is authorized. No compatibility layer with the retired prototype.
 
 See [GitHub App authentication](github-agent-identity.md) and [Security](../SECURITY.md).
+
+## Operator workflow (next release)
+
+The installed executable exposes version-matched JSON examples without a source checkout:
+```sh
+agent-dispatcher policy-example goal-validation > policy.json
+# Edit the intentionally expired placeholders, IDs, workspace, and commands.
+agent-dispatcher check-policy --state /absolute/new-state --policy policy.json
+agent-dispatcher init --state /absolute/new-state --policy policy.json
+AGENT_GITHUB_APP_STORAGE=persistent agent-dispatcher start --state /absolute/new-state --wait 30m
+agent-dispatcher inspect --state /absolute/new-state
+```
+The check is local and non-mutating, not a credential or full workspace audit.
+Start is an explicit foreground exec of the existing App wrapper from the configured
+workspace; it does not fetch, create a worktree, or bypass credential checks.
+Optional `max_tasks` (1–1000, zero/omitted preserves the old behavior) limits durable
+reservations across restarts. Once the limit is published, polling exits with
+TASK_LIMIT_REACHED; the policy cannot execute more tasks even if started again.
+Unresolved execution/publication still blocks or reconciles under existing rules.
+The example sets one task and disables text publication; opt in to normal technical
+report text only for a trusted private repo. Inspect shows lock/expiry/cap and record
+counts, not task/result content; lock unavailable is not proof of an active PID.
+No auto-start, policy mutation, or state reset.

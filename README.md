@@ -28,6 +28,10 @@ GitHub writes from Claude Code or Codex can use dedicated GitHub Apps instead of
 
 See [GitHub App authentication for agents](docs/github-agent-identity.md) for configuration, permissions, credentials, and Ruleset guidance.
 
+## Optional delegated development
+
+The Dispatcher is an optional workflow for bounded, locally authorized agent tasks. Installing the Feature does not enable delegation or start a daemon. See [Dispatcher](docs/dispatcher-pilot.md) for the contract and operator instructions, and [detached lifecycle](docs/dispatcher-lifecycle.md) for optional background operation.
+
 ## Documentation
 
 - Installed components, versioning policy, updates, and releases: [docs/dev-container-feature.md](docs/dev-container-feature.md)

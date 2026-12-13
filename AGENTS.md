@@ -15,7 +15,8 @@
 
 - Featureの配布境界は`src/<feature-id>/`とする。配布後にrepository外のfileへ依存させない。
 - `test/<feature-id>/`は対応するFeatureを実containerで検証する。
-- project固有runtime、service、port、dependencyはconsumer repositoryへ置く。
+- project固有runtime、service、port、dependency、task profile、検証条件、data権限はconsumer repositoryまたはprivate local policyへ置く。
+- Toolkitは個人開発の共通基盤とし、特定consumerへのhardcode・必須依存を追加しない。Dispatcherは任意の開発手法であり、Feature導入のみでは有効化しない。既存の手動/CLI/CI開発を維持する。
 - consumer repositoryをこのrepository配下へcloneするworkspace機構、Skill探索link、submodule管理を追加しない。
 - Claude Code / Codexの既定versionはFeature metadataだけで管理し、別のdependency manifestへ複製しない。
 - repository自身の`.devcontainer`は公開済み`agent-dev`だけを参照し、編集中の`src/agent-dev`をlocal Featureとして参照しない。

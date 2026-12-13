@@ -85,6 +85,10 @@ idle pollも全comment snapshotと公開済みimmutable task/result証跡を照�
 
 status writerはcancel可能なgateで直列化し、metadata accessはnetwork I/Oを待たない。task期限はstatus writer待機とstatus requestの双方に適用する。
 
+### 実行証跡と受入
+
+新規resultは `base_sha`（受理した入力commit）、`policy_sha256`（固定local policy digest）、branch scope時は `branch` を含む。v2 result metadataの追加であり、task schemaや保存済みresultは変更しない。旧resultは元task commentとdigestで検証できるが、欠けたmetadataを捏造しない。resultは実行証跡であり品質受入判定ではない。調整側のcontractは[受入・差し戻し](dispatcher-acceptance.ja.md)を参照。
+
 ### 任意のCodex read-only profile
 
 限定named catalogの `mode: "codex-readonly"` は `max_seconds` (1〜14400)、信頼済み絶対 `codex_executable`、anchor workspace外のcanonical private (0700) `codex_home` を必須とする。argv、source_path、validation_commands、max_turnsなし。opt-in前にoperatorが専用homeの認証と実効user/project/managed設定・rules・plugin・hook・MCPを監査し、未監査の通常interactive homeを流用しない。Dispatcherはcredentialを複製/発行しない。`codex exec --json --sandbox read-only --ephemeral -c 'approval_policy="never"' -` に限定promptをstdinで渡し、明示CODEX_HOMEと既存最小agent環境（CLAUDE_CONFIG_DIR、ambient GitHub/API tokenなし）を使用。CLI設定は実効動作に影響し得る。独立sandboxではなくread-only command sandboxも外部tool副作用なしの証明ではない。bypass flag・auto approval・write modeなし。[公式CLI reference](https://developers.openai.com/codex/cli/reference)・[upstream JSONL event types](https://github.com/openai/codex/blob/main/codex-rs/exec/src/exec_events.rs)参照。

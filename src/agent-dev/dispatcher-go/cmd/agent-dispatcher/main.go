@@ -412,7 +412,12 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 	}
 	fields := map[string]any{"version": 2, "repo": p.Repo, "task_id": t.ID, "comment_id": t.CommentID,
 		"task_sha256": t.SHA, "profile": t.Profile, "state": "COMPLETED", "outcome": outcome, "num_turns": terminal.Turns,
-		"result_sha256": digest([]byte(terminal.Result))}
+		"result_sha256": digest([]byte(terminal.Result)), "base_sha": t.BaseSHA, "policy_sha256": j.PolicySHA}
+	if t.Branch != "" {
+		fields["branch"] = t.Branch
+	}
+	// A completed invocation is execution evidence, not acceptance.
+	// base_sha identifies the admitted input, never a claimed output commit.
 	if terminal.CommandExit != nil {
 		fields["exit_code"] = *terminal.CommandExit
 	}

@@ -1,0 +1,43 @@
+# Dispatcher acceptance and rework
+
+[日本語](dispatcher-acceptance.ja.md)
+
+This is a coordinator contract for any consumer repository using the optional Dispatcher workflow. It does not add a second queue, remote execution capability, mandatory review service, or automatic approval. GitHub issue/PR/CI and immutable task/result comments are the evidence channel; the local policy and journal remain the execution authority. ChatGPT may perform these checks during active turns. Installing the Feature does not activate this workflow.
+
+## Separate execution from acceptance
+
+`PUBLISHED` / `COMPLETED` means an invocation produced a confirmed result, not that a development goal passed. `COMMAND_EXITED` includes nonzero exit codes. `GOAL_CLI_OK` is CLI completion, not independently verified test success. A stale heartbeat is unknown liveness; never infer success from an absent report.
+
+Before dispatch, record the goal, scope and non-goals, exact input commit, profile, required checks, acceptance criteria and approval constraints on the consumer issue/PR. Keep raw or sensitive data local; do not put secrets in task prompts or comments. A fixed command profile still uses only the prompt `run`; the criteria belong in the surrounding issue/PR, not in remote command arguments.
+
+## Verify before deciding
+
+1. Re-read the exact task comment and result comment from the configured repository/issue. Check unedited authorship, expected author/publisher IDs, UUID, original comment ID, task body SHA-256, repository/profile, input commit, branch if applicable, and policy digest when available. Compare full result text to its digest when publication is explicitly enabled. If digest-only, do not claim the unseen text was independently verified.
+2. Check live status and journal-derived counts; distinguish known execution failure from uncertainty. An unresolved reservation or publication, conflicting identity, missing/edited evidence or stale status with unknown outcome is BLOCKED, not automatic rework. Do not reset journals or retry ambiguous effects.
+3. Check the actual exit code, exact commit and PR diff (where applicable), actual CI run/head and required check results, test scope and data coverage. A zero exit alone cannot prove all acceptance criteria. For development output, independently identify its output commit; `base_sha` is only the admitted input. No moving branch name is proof of the tested commit.
+4. Record a coordinator decision in the same issue/PR with links to the original task, result and independent evidence. State gaps and next action. Owner approvals for merge, production, protected data, credentials/admin and destructive actions are unchanged.
+
+## Decision record
+
+Use the existing issue/PR, not a new tracking service. A concise ordinary comment (not a dispatcher task envelope) is sufficient. Recommended fields:
+
+| Field | Meaning |
+| --- | --- |
+| Decision | ACCEPT / REWORK / BLOCKED |
+| Task | UUID and immutable task comment link |
+| Result | immutable result comment link and result SHA-256, or explicit missing/uncertain |
+| Input | exact base SHA and branch if applicable |
+| Output | exact reviewed/tested output SHA if applicable |
+| Evidence | exact CI/job, PR diff, validation report, actual exit |
+| Discrepancy | unmet criterion or unresolved uncertainty |
+| Next action | follow-up task, human approval or investigation |
+
+- ACCEPT: evidence meets the recorded criteria. It is not a merge authorization.
+- REWORK: a known outcome or independently verified discrepancy needs correction. Record the reason and predecessor, then submit a fresh task UUID at the newly verified exact commit with the existing policy/profile/expiry constraints. Never edit the old task or result, reuse a UUID, reset a journal, or force push to simulate rollback. Link the new task in the decision comment thread or issue. The worker receives only the existing authorized task schema.
+- BLOCKED: evidence missing/conflicting, execution/publication uncertain, or Owner approval required. No automated retry or privilege expansion. Preserve the existing evidence and investigate.
+
+A completed result does not automatically schedule another task. Queue admission still follows the existing bounded local policy, not these advisory comments. In ordinary use the coordinator dispatches subsequent tasks only after its acceptance/rework decision; the Dispatcher does not enforce that ordering for an already authorized queue. No new remote marker is interpreted as authority.
+
+## Integration acceptance
+
+Before general adoption, verify two independently identified exact input commits using the same locally approved validation command: a known failing outcome, then a fresh UUID for the corrected commit and a successful outcome. Check immutable task/result binding, exit and result digests, decision evidence, restart/replay prevention, finite cap and stop behavior. Generic fixtures must not depend on Researchi or any particular runtime; the first actual consumer separately proves authenticated App transport, real data, and measured resource behavior.

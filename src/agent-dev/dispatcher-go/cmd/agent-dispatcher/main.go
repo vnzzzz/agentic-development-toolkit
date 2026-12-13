@@ -292,6 +292,12 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 		switch r.State {
 		case "RESERVED", "UNCERTAIN":
 			return false, errors.New("unresolved execution; owner review required")
+		case "ADVANCING":
+			if err := reconcileAdvance(ctx, dir, p, j, r, api); err != nil {
+				return false, err
+			}
+			r = j.Records[r.TaskID]
+			fallthrough
 		case "READY", "PUBLISHING":
 			if err := obs.phase(ctx, j, "PUBLISHING", &Task{ID: r.TaskID}, ""); err != nil {
 				return false, err
@@ -355,6 +361,7 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 		return false, err
 	}
 	taskCtx, cancel := context.WithDeadline(ctx, t.Expires)
+	defer cancel()
 	workerPolicy := p
 	var terminal Terminal
 	if sessionMode(p) {
@@ -363,6 +370,9 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 		defer cancelBudget()
 	}
 	err = obs.phase(taskCtx, j, "PREPARING", t, "")
+	if err == nil && publicationTask(p, *t) {
+		err = requirePRHead(taskCtx, p, t.BaseSHA, api)
+	}
 	if err == nil && sessionMode(p) {
 		// Preparation and status transitions share the reserved task budget.
 		if len(p.ApprovedBranches) != 0 {
@@ -388,7 +398,6 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 		err = errStopped
 	}
 	taskErr := taskCtx.Err()
-	cancel()
 	if err != nil || taskErr != nil || ctx.Err() != nil || !allowed(dir, p) || !time.Now().Before(t.Expires) {
 		r.State = "UNCERTAIN"
 		r.Outcome = "EXECUTION_UNCERTAIN"
@@ -429,6 +438,11 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 	if terminal.Candidate != nil {
 		fields["candidate"] = terminal.Candidate
 	}
+	if publicationTask(p, *t) && terminal.Candidate != nil && terminal.Candidate.SHA != "" {
+		r.Advance = &PRAdvance{PR: p.PRPublication.PR, Branch: p.PRPublication.Branch,
+			OldSHA: t.BaseSHA, NewSHA: terminal.Candidate.SHA}
+		fields["pr_advance"] = r.Advance
+	}
 	if p.PublishText {
 		fields["result"] = terminal.Result
 	}
@@ -440,9 +454,15 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 	r.Outcome = outcome
 	r.Result = terminal.Result
 	r.Body = resultMarker + string(body)
-	if err = transition(dir, j, r); err != nil {
+	if r.Advance != nil {
+		if err := beginAdvance(taskCtx, dir, p, j, r, *t, *terminal.Candidate, api); err != nil {
+			return false, err
+		}
+		r = j.Records[r.TaskID]
+	} else if err = transition(dir, j, r); err != nil {
 		return false, err
 	}
+	cancel()
 	if err := obs.phase(ctx, j, "PUBLISHING", t, ""); err != nil {
 		return false, err
 	}
@@ -763,6 +783,7 @@ func cli(args []string) error {
 			"profile": displayedProfile(p), "expires_at": p.Expires, "publish_text": p.PublishText,
 			"policy_sha256": j.PolicySHA, "max_tasks": p.MaxTasks, "records": counts,
 			"lock": lockStatus, "policy_active": allowed(*dir, p), "last_detached_lifecycle": lifecycle,
+			"pr_publication": p.PRPublication,
 			"task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p), "live_status": j.Status,
 		})
 	case "status":

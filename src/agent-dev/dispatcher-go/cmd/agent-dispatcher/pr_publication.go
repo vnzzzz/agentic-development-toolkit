@@ -1,0 +1,274 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"time"
+)
+
+// A work item has one explicitly authorized, existing PR and branch. The
+// coordinator creates or reuses it once; this adapter never creates refs/PRs.
+type PRPublication struct {
+	PR      int64  `json:"pr"`
+	Branch  string `json:"branch"`
+	Base    string `json:"base"`
+	Profile   string     `json:"profile"`
+}
+
+type PRAdvance struct {
+	PR     int64  `json:"pr"`
+	Branch    string     `json:"branch"`
+	OldSHA string `json:"old_sha"`
+	NewSHA string `json:"new_sha"`
+}
+
+func validatePRPublication(p Policy) error {
+	q := p.PRPublication
+	if q == nil {
+		return nil
+	}
+	if q.PR < 1 || !validBranch(q.Branch) || !validBranch(q.Base) || q.Branch == q.Base ||
+		len(p.ApprovedBranches) == 0 || !approvedBranch(p, q.Branch) ||
+		p.Profiles[q.Profile].Mode != "goal-development" {
+		return errors.New("invalid existing PR publication binding")
+	}
+	return nil
+}
+
+func publicationTask(p Policy, t Task) bool {
+	q := p.PRPublication
+	return q != nil && t.Profile == q.Profile && t.Branch == q.Branch
+}
+
+func validateAdvanceRecord(p Policy, r Record) error {
+	if r.Advance == nil {
+		if r.State == "ADVANCING" {
+			return errors.New("missing durable PR advance")
+		}
+		return nil
+	}
+	a, q := r.Advance, p.PRPublication
+	if q == nil || a.PR != q.PR || a.Branch != q.Branch ||
+		!shaRE.MatchString(a.OldSHA) || !shaRE.MatchString(a.NewSHA) || a.OldSHA == a.NewSHA ||
+		r.Outcome != "DEVELOPMENT_READY" ||
+		(r.State != "ADVANCING" && r.State != "READY" && r.State != "PUBLISHING" && r.State != "PUBLISHED") {
+		return errors.New("invalid durable PR advance")
+	}
+	var body struct {
+		TaskID    string     `json:"task_id"`
+		Repo      string     `json:"repo"`
+		Profile   string     `json:"profile"`
+		BaseSHA   string     `json:"base_sha"`
+		Branch    string     `json:"branch"`
+		Candidate Candidate  `json:"candidate"`
+		Advance   *PRAdvance `json:"pr_advance"`
+	}
+	if !strings.HasPrefix(r.Body, resultMarker) ||
+		json.Unmarshal([]byte(strings.TrimPrefix(r.Body, resultMarker)), &body) != nil ||
+		body.TaskID != r.TaskID || body.Repo != p.Repo || body.Profile != q.Profile ||
+		body.Branch != a.Branch || body.BaseSHA != a.OldSHA || body.Candidate.SHA != a.NewSHA ||
+		body.Candidate.Ref != "refs/agent-dispatcher/candidates/"+r.TaskID ||
+		body.Advance == nil || *body.Advance != *a {
+		return errors.New("PR advance result binding mismatch")
+	}
+	return nil
+}
+
+type prRemote interface {
+	prHead(context.Context, Policy) (string, error)
+	pushAdvance(context.Context, Policy, PRAdvance) error
+}
+
+func requirePRHead(ctx context.Context, p Policy, expected string, api remote) error {
+	pub, ok := api.(prRemote)
+	if !ok {
+		return errors.New("PR publication transport unavailable")
+	}
+	head, err := pub.prHead(ctx, p)
+	if err != nil || head != expected {
+		return errors.New("bound PR head changed or unavailable")
+	}
+	return nil
+}
+
+// Verify the actual immutable Git object, not a model assertion. The source
+// of the push is the exact SHA, not a mutable local ref. Requiring the sole
+// parent to equal the expected old remote SHA makes the lease update a
+// fast-forward, even though Git's explicit lease can otherwise allow rewrites.
+func verifyAdvanceCandidate(ctx context.Context, p Policy, t Task, c Candidate) error {
+	if !idRE.MatchString(t.ID) || !shaRE.MatchString(c.SHA) ||
+		!shaRE.MatchString(c.Tree) || c.Ref != "refs/agent-dispatcher/candidates/"+t.ID ||
+		c.Files < 1 || c.Files > 128 || len(c.DiffSHA) != 64 {
+		return errors.New("invalid candidate publication evidence")
+	}
+	got, err := sessionGit(ctx, p.Workspace, "rev-list", "--parents", "-n", "1", c.SHA)
+	if err != nil || strings.Join(strings.Fields(string(got)), " ") != c.SHA+" "+t.BaseSHA {
+		return errors.New("candidate is not a direct fast-forward")
+	}
+	got, err = sessionGit(ctx, p.Workspace, "rev-parse", "--verify", c.SHA+"^{tree}")
+	if err != nil || strings.TrimSpace(string(got)) != c.Tree {
+		return errors.New("candidate tree mismatch")
+	}
+	got, err = sessionGit(ctx, p.Workspace, "rev-parse", "--verify", c.Ref)
+	if err != nil || strings.TrimSpace(string(got)) != c.SHA {
+		return errors.New("candidate retention mismatch")
+	}
+	// A shallow/grafted history or local replacement must never establish
+	// the parent proof. Inspect the raw commit header as well.
+	got, err = sessionGit(ctx, p.Workspace, "cat-file", "commit", c.SHA)
+	if err != nil {
+		return err
+	}
+	header, _, ok := strings.Cut(string(got), "\n\n")
+	if !ok {
+		return errors.New("invalid candidate commit header")
+	}
+	var parents []string
+	for _, line := range strings.Split(header, "\n") {
+		if strings.HasPrefix(line, "parent ") {
+			parents = append(parents, strings.TrimPrefix(line, "parent "))
+		}
+	}
+	if len(parents) != 1 || parents[0] != t.BaseSHA {
+		return errors.New("candidate raw parent mismatch")
+	}
+	return nil
+}
+
+func beginAdvance(ctx context.Context, dir string, p Policy, j *Journal, r Record, t Task, c Candidate, api remote) error {
+	if !publicationTask(p, t) || r.Advance == nil || ctx.Err() != nil || !allowed(dir, p) {
+		return errors.New("PR advance outside active policy")
+	}
+	if err := validateAdvanceRecord(p, r); err != nil {
+		return err
+	}
+	if err := verifyAdvanceCandidate(ctx, p, t, c); err != nil {
+		return err
+	}
+	if err := requirePRHead(ctx, p, r.Advance.OldSHA, api); err != nil {
+		return err
+	}
+	// The reservation already exists. Persist exact mutation intent before
+	// making the single authenticated push. No restart path sends another.
+	r.State = "ADVANCING"
+	if err := transition(dir, j, r); err != nil {
+		return err
+	}
+	if ctx.Err() != nil || !allowed(dir, p) {
+		return errStopped
+	}
+	pub := api.(prRemote)
+	_ = pub.pushAdvance(ctx, p, *r.Advance)
+	return reconcileAdvance(ctx, dir, p, j, r, api)
+}
+
+func reconcileAdvance(ctx context.Context, dir string, p Policy, j *Journal, r Record, api remote) error {
+	if r.State != "ADVANCING" || validateAdvanceRecord(p, r) != nil {
+		return errors.New("invalid PR advance intent")
+	}
+	if ctx.Err() != nil || !allowed(dir, p) {
+		return errStopped
+	}
+	if err := requirePRHead(ctx, p, r.Advance.NewSHA, api); err != nil {
+		return errors.New("PR advance uncertain or conflicting; no retry")
+	}
+	r.State = "READY"
+	return transition(dir, j, r)
+}
+
+type prSide struct {
+	Ref  string `json:"ref"`
+	SHA  string `json:"sha"`
+	Repo struct {
+		Name string `json:"full_name"`
+	} `json:"repo"`
+}
+
+type prInfo struct {
+	Number int64  `json:"number"`
+	State  string `json:"state"`
+	Merged bool   `json:"merged"`
+	Head   prSide `json:"head"`
+	Base   prSide `json:"base"`
+}
+
+func validatePRHead(p Policy, pr prInfo, ref branchReference, defaultBranch string) (string, error) {
+	q := p.PRPublication
+	if q == nil || defaultBranch == "" || q.Branch == defaultBranch ||
+		pr.Number != q.PR || pr.State != "open" || pr.Merged ||
+		pr.Head.Repo.Name != p.Repo || pr.Base.Repo.Name != p.Repo ||
+		pr.Head.Ref != q.Branch || pr.Base.Ref != q.Base ||
+		ref.Ref != "refs/heads/"+q.Branch || ref.Object.Type != "commit" ||
+		!shaRE.MatchString(pr.Head.SHA) || ref.Object.SHA != pr.Head.SHA {
+		return "", errors.New("bound PR identity or branch mismatch")
+	}
+	return pr.Head.SHA, nil
+}
+
+func (g github) prHead(ctx context.Context, p Policy) (string, error) {
+	if p.Repo != g.p.Repo || p.PRPublication == nil || validatePRPublication(p) != nil {
+		return "", errors.New("PR read outside local scope")
+	}
+	q := p.PRPublication
+	var repo struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	if err := g.call(ctx, nil, &repo, "--method", "GET", "repos/"+p.Repo); err != nil {
+		return "", err
+	}
+	var pr prInfo
+	if err := g.call(ctx, nil, &pr, "--method", "GET", "repos/"+p.Repo+"/pulls/"+decimal(q.PR)); err != nil {
+		return "", err
+	}
+	var ref branchReference
+	if err := g.call(ctx, nil, &ref, "--method", "GET", "repos/"+p.Repo+"/git/ref/heads/"+q.Branch); err != nil {
+		return "", err
+	}
+	return validatePRHead(p, pr, ref, repo.DefaultBranch)
+}
+
+func advancePushArgs(url string, a PRAdvance) []string {
+	ref := "refs/heads/" + a.Branch
+	return []string{"push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
+		"--no-verify", "--no-signed", "--force-with-lease="+ref+":"+a.OldSHA,
+		"--", url, a.NewSHA+":"+ref}
+}
+
+func (g github) pushAdvance(ctx context.Context, p Policy, a PRAdvance) error {
+	q := p.PRPublication
+	if p.Repo != g.p.Repo || q == nil || validatePRPublication(p) != nil || a.PR != q.PR ||
+		a.Branch != q.Branch || !shaRE.MatchString(a.OldSHA) || !shaRE.MatchString(a.NewSHA) ||
+		a.OldSHA == a.NewSHA || ctx.Err() != nil {
+		return errors.New("PR advance outside local scope")
+	}
+	// This check is repeated immediately before the mutation. PR lifecycle
+	// and Git ref CAS are not a single atomic GitHub transaction.
+	if err := g.verify(ctx); err != nil {
+		return err
+	}
+	head, err := g.prHead(ctx, p)
+	if err != nil || head != a.OldSHA {
+		return errors.New("bound PR moved before push")
+	}
+	// Refuse all configured URL rewrites and push options, rather than try
+	// to emulate Git's pushInsteadOf resolution. No worker credentials.
+	env := append(os.Environ(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=https",
+		"GIT_NO_REPLACE_OBJECTS=1", "GIT_TERMINAL_PROMPT=0")
+	prefix := []string{"--no-optional-locks", "-C", p.Workspace,
+		"-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false",
+		"-c", "http.followRedirects=false", "-c", "http.sslVerify=true",
+		"-c", "push.default=nothing"}
+	args := append(append([]string{}, prefix...), "config", "--get-regexp", "(^url\\..*\\.(insteadof|pushinsteadof)$)|(^push\\.pushoption$)")
+	_, code, err := runCommandExit(ctx, 20*time.Second, 16<<20, p.Workspace, env, nil, realGit, args...)
+	if err != nil || code != 1 {
+		return errors.New("Git push rewrite/options refused or unavailable")
+	}
+	// Explicit old SHA lease is CAS, not permission to rewrite ancestry.
+	// The candidate raw-parent check happened before durable intent.
+	args = append(prefix, advancePushArgs("https://github.com/"+p.Repo+".git", a)...)
+	_, err = runCommand(ctx, 120*time.Second, 16<<20, p.Workspace, env, nil, appGit, args...)
+	return err
+}

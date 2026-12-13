@@ -52,7 +52,7 @@ func TestCodexReadOnlyCatalogExecution(t *testing.T) {
 		"test \"$5\" = --ephemeral; test \"$6\" = -c; test \"$7\" = 'approval_policy=\"never\"'\n" +
 		"test \"$8\" = -\n"
 	script += "test \"$CODEX_HOME\" = '" + home + "'\n" +
-		"test -z \"\${GH_TOKEN+x}\"; test -z \"\${OPENAI_API_KEY+x}\"; test -z \"\${CLAUDE_CONFIG_DIR+x}\"\n" +
+		"test -z \"${GH_TOKEN+x}\"; test -z \"${OPENAI_API_KEY+x}\"; test -z \"${CLAUDE_CONFIG_DIR+x}\"\n" +
 		"cat | grep -Fq 'Read README'\n" +
 		"cat <<'EOF'\n" + codexGood + "\nEOF\n"
 	// Consume the full stdin before exiting; grep runs against a small prompt.

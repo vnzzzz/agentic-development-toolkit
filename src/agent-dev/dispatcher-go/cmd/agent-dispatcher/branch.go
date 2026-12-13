@@ -85,17 +85,17 @@ type branchGitRunner func(context.Context, string, ...string) ([]byte, error)
 func fetchBranch(ctx context.Context, p Policy, t Task, proof branchReference, git branchGitRunner) error {
 	if len(p.ApprovedBranches) == 0 || !sessionTaskAllowed(p, t) || !idRE.MatchString(t.ID) ||
 		proof.Ref != "refs/heads/"+t.Branch || proof.Object.Type != "commit" || proof.Object.SHA != t.BaseSHA {
-		return errors.New("branch reference does not match approved task")
+		return branchFailure("BRANCH_REF_PROOF")
 	}
 	url := "https://github.com/" + p.Repo + ".git"
 	target := "refs/agent-dispatcher/" + t.ID
 	resolved, err := git(ctx, "inspect", "ls-remote", "--get-url", url)
 	if err != nil || strings.TrimSpace(string(resolved)) != url {
-		return errors.New("Git URL rewrite refused")
+		return branchFailure("BRANCH_URL")
 	}
 	existing, err := git(ctx, "inspect", "for-each-ref", "--format=%(refname)", target)
 	if err != nil || len(strings.TrimSpace(string(existing))) != 0 {
-		return errors.New("task ref already exists or cannot be inspected")
+		return branchFailure("BRANCH_LOCAL_REF")
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -105,11 +105,11 @@ func fetchBranch(ctx context.Context, p Policy, t Task, proof branchReference, g
 	if _, err := git(ctx, "fetch", "fetch", "--no-tags", "--no-prune", "--no-prune-tags",
 		"--no-recurse-submodules", "--no-write-fetch-head", "--no-auto-maintenance",
 		"--refmap=", "--", url, proof.Ref+":"+target); err != nil {
-		return errors.New("approved branch fetch failed")
+		return branchFailure("BRANCH_FETCH")
 	}
 	got, err := git(ctx, "inspect", "rev-parse", "--verify", target)
 	if err != nil || strings.TrimSpace(string(got)) != t.BaseSHA {
-		return errors.New("branch moved or fetched commit differs; retain evidence")
+		return branchFailure("BRANCH_READBACK")
 	}
 	return nil
 }
@@ -119,11 +119,11 @@ func (g github) acquireBranch(ctx context.Context, p Policy, t Task) error {
 		return errors.New("branch acquisition outside local scope")
 	}
 	if err := g.verify(ctx); err != nil {
-		return err
+		return branchFailure("BRANCH_VERIFY")
 	}
 	var ref branchReference
 	if err := g.call(ctx, nil, &ref, "--method", "GET", "repos/"+p.Repo+"/git/ref/heads/"+t.Branch); err != nil {
-		return err
+		return branchFailure("BRANCH_READ_REF")
 	}
 	// Reuse the existing App Git wrapper for the single explicit network
 	// operation. The worker never receives this authenticated environment.

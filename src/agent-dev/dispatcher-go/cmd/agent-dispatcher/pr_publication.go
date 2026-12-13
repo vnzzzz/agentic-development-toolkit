@@ -15,12 +15,12 @@ type PRPublication struct {
 	PR      int64  `json:"pr"`
 	Branch  string `json:"branch"`
 	Base    string `json:"base"`
-	Profile   string     `json:"profile"`
+	Profile string `json:"profile"`
 }
 
 type PRAdvance struct {
 	PR     int64  `json:"pr"`
-	Branch    string     `json:"branch"`
+	Branch string `json:"branch"`
 	OldSHA string `json:"old_sha"`
 	NewSHA string `json:"new_sha"`
 }

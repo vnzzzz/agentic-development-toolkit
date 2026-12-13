@@ -783,8 +783,7 @@ func cli(args []string) error {
 			"profile": displayedProfile(p), "expires_at": p.Expires, "publish_text": p.PublishText,
 			"policy_sha256": j.PolicySHA, "max_tasks": p.MaxTasks, "records": counts,
 			"lock": lockStatus, "policy_active": allowed(*dir, p), "last_detached_lifecycle": lifecycle,
-			"pr_publication": p.PRPublication,
-			"task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p), "live_status": j.Status,
+			"pr_publication": p.PRPublication, "task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p), "live_status": j.Status,
 		})
 	case "status":
 		if *policy != "" || *wait != 0 {

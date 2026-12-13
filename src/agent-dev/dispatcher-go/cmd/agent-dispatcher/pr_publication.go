@@ -278,22 +278,56 @@ func (g github) pushAdvance(ctx context.Context, p Policy, a PRAdvance) error {
 			return err
 		}
 	}
-	// Refuse all configured URL rewrites and push options, rather than try
-	// to emulate Git's pushInsteadOf resolution. No worker credentials.
+	// Refuse URL rewrites except the two harmless SSH-only mappings installed
+	// by the App wrapper, and refuse all configured push options.
 	env := append(os.Environ(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=https",
 		"GIT_NO_REPLACE_OBJECTS=1", "GIT_TERMINAL_PROMPT=0")
 	prefix := []string{"--no-optional-locks", "-C", p.Workspace,
 		"-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false",
 		"-c", "http.followRedirects=false", "-c", "http.sslVerify=true",
 		"-c", "push.default=nothing"}
-	args := append(append([]string{}, prefix...), "config", "--get-regexp", "(^url\\..*\\.(insteadof|pushinsteadof)$)|(^push\\.pushoption$)")
-	_, code, err := runCommandExit(ctx, 20*time.Second, 16<<20, p.Workspace, env, nil, realGit, args...)
-	if err != nil || code != 1 {
-		return errors.New("Git push rewrite/options refused or unavailable")
+	if err := validateAdvanceGitConfig(ctx, p.Workspace, realGit, env, prefix); err != nil {
+		return err
 	}
 	// Explicit old SHA lease is CAS, not permission to rewrite ancestry.
 	// The candidate raw-parent check happened before durable intent.
-	args = append(prefix, advancePushArgs("https://github.com/"+p.Repo+".git", a)...)
+	args := append(prefix, advancePushArgs("https://github.com/"+p.Repo+".git", a)...)
 	_, err = runCommand(ctx, 120*time.Second, 16<<20, p.Workspace, env, nil, appGit, args...)
 	return err
+}
+
+/*
+The authentication wrapper injects exactly these two SSH-to-HTTPS mappings:
+url.https://github.com/.insteadOf git@github.com:
+url.https://github.com/.insteadOf ssh://git@github.com/
+Neither can match the fixed HTTPS publication URL. Reject every other
+rewrite (including pushInsteadOf) and every configured push option.
+Use NUL-delimited Git output so whitespace/newline values cannot spoof
+an approved entry. Do not log raw configuration.
+*/
+func validateAdvanceGitConfig(ctx context.Context, workspace, gitPath string, env, prefix []string) error {
+	args := append(append([]string{}, prefix...), "config", "--null", "--get-regexp",
+		`(^url\..*\.(insteadof|pushinsteadof)$)|(^push\.pushoption$)`)
+	data, code, err := runCommandExit(ctx, 20*time.Second, 16<<20, workspace, env, nil, gitPath, args...)
+	if err != nil || (code != 0 && code != 1) {
+		return errors.New("Git push configuration unavailable")
+	}
+	if code == 1 {
+		if len(data) != 0 {
+			return errors.New("unexpected Git config output")
+		}
+		return nil
+	}
+	entries, err := nulPaths(data)
+	if err != nil || len(entries) == 0 {
+		return errors.New("invalid Git push configuration")
+	}
+	for _, entry := range entries {
+		key, value, ok := strings.Cut(entry, "\n")
+		if !ok || key != "url.https://github.com/.insteadof" ||
+			(value != "git@github.com:" && value != "ssh://git@github.com/") {
+			return errors.New("Git push rewrite or option refused")
+		}
+	}
+	return nil
 }

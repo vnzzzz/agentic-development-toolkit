@@ -28,6 +28,10 @@ Claude CodeやCodexのGitHub書き込みには、個人アカウントとは別�
 
 設定方法、権限、認証情報、Rulesetは[GitHub Appによるエージェント認証](docs/github-agent-identity.ja.md)を参照してください。
 
+## 任意の開発委譲
+
+Dispatcherは明示的に許可した範囲のagent taskをlocalで実行する、任意の開発手法です。Feature導入のみで委譲やdaemon起動は有効になりません。[Dispatcher](docs/dispatcher-pilot.ja.md)のcontract・operator手順を参照してください。
+
 ## ドキュメント
 
 - 導入内容、バージョン方針、更新、リリース: [docs/dev-container-feature.ja.md](docs/dev-container-feature.ja.md)

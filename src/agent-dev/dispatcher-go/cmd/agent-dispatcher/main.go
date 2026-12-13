@@ -403,6 +403,10 @@ func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote,
 }
 
 func run(dir string, wait time.Duration) error {
+	return runWithHandshake(dir, wait, nil)
+}
+
+func runWithHandshake(dir string, wait time.Duration, handshake *startupHandshake) (runErr error) {
 	lock, err := lockState(dir)
 	if err != nil {
 		return err
@@ -414,6 +418,27 @@ func run(dir string, wait time.Duration) error {
 	}
 	if !allowed(dir, p) {
 		return errStopped
+	}
+	if handshake != nil {
+		if err := checkDetachedSession(dir, p, j, wait); err != nil {
+			return err
+		}
+		handshake.startedAt = time.Now().UTC()
+		lifecycle := daemonLifecycle{PolicySHA: j.PolicySHA, Phase: "STARTING", StartedAt: handshake.startedAt}
+		if err := saveLifecycle(dir, lifecycle); err != nil {
+			return err
+		}
+		defer func() {
+			lifecycle.Phase = "EXITED"
+			if runErr != nil {
+				lifecycle.Phase = "HALTED"
+			}
+			lifecycle.EndedAt = time.Now().UTC()
+			if err := saveLifecycle(dir, lifecycle); err != nil && runErr == nil {
+				runErr = err
+			}
+		}()
+		defer handshake.close()
 	}
 	if taskLimitReached(p, j) {
 		fmt.Println("TASK_LIMIT_REACHED")
@@ -441,6 +466,17 @@ func run(dir string, wait time.Duration) error {
 	api := github{p}
 	if err = api.verify(ctx); err != nil {
 		return err
+	}
+	if handshake != nil {
+		if err := handshake.confirm(ctx); err != nil {
+			return err
+		}
+		if !allowed(dir, p) || ctx.Err() != nil {
+			return errStopped
+		}
+		if err := saveLifecycle(dir, daemonLifecycle{PolicySHA: j.PolicySHA, Phase: "ACTIVE", StartedAt: handshake.startedAt}); err != nil {
+			return err
+		}
 	}
 	deadline := time.Now().Add(wait)
 	for {
@@ -556,11 +592,16 @@ func cli(args []string) error {
 	dir := fs.String("state", "", "absolute private state directory")
 	policy := fs.String("policy", "", "local policy JSON (check-policy or init)")
 	wait := fs.Duration("wait", 0, "bounded queue polling window, max 24h (start or run)")
+	detach := fs.Bool("detach", false, "explicit detached start of bounded worktree session")
+	child := fs.Bool("detached-child", false, "internal startup handshake")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
 	if *dir == "" || fs.NArg() != 0 || *wait < 0 || *wait > 24*time.Hour {
 		return errors.New("invalid arguments")
+	}
+	if (*detach && args[0] != "start") || (*child && args[0] != "run") {
+		return errors.New("unexpected lifecycle arguments")
 	}
 	switch args[0] {
 	case "init", "check-policy":
@@ -583,10 +624,21 @@ func cli(args []string) error {
 		if *policy != "" {
 			return errors.New("policy fixed at initialization")
 		}
+		if *detach {
+			return startDetached(*dir, *wait)
+		}
 		return start(*dir, *wait)
 	case "run":
 		if *policy != "" {
 			return errors.New("policy fixed at initialization")
+		}
+		if *child {
+			handshake, err := inheritedHandshake()
+			if err != nil {
+				return err
+			}
+			defer handshake.close()
+			return runWithHandshake(*dir, *wait, handshake)
 		}
 		return run(*dir, *wait)
 	case "stop":
@@ -607,6 +659,10 @@ func cli(args []string) error {
 			lockStatus = "idle"
 			lock.Close()
 		}
+		lifecycle, err := readLifecycle(*dir, j.PolicySHA)
+		if err != nil {
+			return err
+		}
 		counts := map[string]int{}
 		for _, record := range j.Records {
 			counts[record.State]++
@@ -615,7 +671,7 @@ func cli(args []string) error {
 			"repo": p.Repo, "issue": p.Issue, "workspace": p.Workspace,
 			"profile": displayedProfile(p), "expires_at": p.Expires, "publish_text": p.PublishText,
 			"policy_sha256": j.PolicySHA, "max_tasks": p.MaxTasks, "records": counts,
-			"lock": lockStatus, "policy_active": allowed(*dir, p),
+			"lock": lockStatus, "policy_active": allowed(*dir, p), "last_detached_lifecycle": lifecycle,
 			"task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p),
 		})
 	case "status":

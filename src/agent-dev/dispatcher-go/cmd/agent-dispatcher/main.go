@@ -293,7 +293,7 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 		case "RESERVED", "UNCERTAIN":
 			return false, errors.New("unresolved execution; owner review required")
 		case "ADVANCING":
-			if err := reconcileAdvance(ctx, dir, p, j, r, api); err != nil {
+			if err := reconcileAdvance(ctx, dir, publicationForRecord(p, j, r), j, r, api); err != nil {
 				return false, err
 			}
 			r = j.Records[r.TaskID]
@@ -352,6 +352,21 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 	fresh, err := parseTask(c, p, head, time.Now())
 	if err != nil || fresh != *t {
 		return false, errors.New("task changed before launch")
+	}
+	if ctx.Err() != nil || !allowed(dir, p) {
+		return false, errStopped
+	}
+	// Bootstrap PR discovery is read-only and occurs before reservation.
+	// A not-yet-created PR is a normal wait, not an uncertain execution.
+	if publicationTask(p, *t) {
+		var ready bool
+		p, ready, err = admitPublication(ctx, dir, p, j, *t, api)
+		if err != nil {
+			return false, err
+		}
+		if !ready {
+			return false, obs.phase(ctx, j, "IDLE", nil, "")
+		}
 	}
 	if ctx.Err() != nil || !allowed(dir, p) {
 		return false, errStopped
@@ -788,7 +803,7 @@ func cli(args []string) error {
 			"profile": displayedProfile(p), "expires_at": p.Expires, "publish_text": p.PublishText,
 			"policy_sha256": j.PolicySHA, "max_tasks": p.MaxTasks, "records": counts,
 			"lock": lockStatus, "policy_active": allowed(*dir, p), "last_detached_lifecycle": lifecycle,
-			"pr_publication": p.PRPublication, "task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p), "live_status": j.Status,
+			"pr_publication": p.PRPublication, "bound_pr": j.BoundPR, "task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p), "live_status": j.Status,
 		})
 	case "status":
 		if *policy != "" || *wait != 0 {

@@ -14,10 +14,11 @@ import (
 
 type fakePRRemote struct {
 	fakeRemote
-	head   string
-	pushes int
-	lost   bool
-	commit bool
+	head        string
+	pushes      int
+	lost        bool
+	commit      bool
+	bootstrapPR int64
 }
 
 func (f *fakePRRemote) prHead(context.Context, Policy) (string, error) {
@@ -200,5 +201,88 @@ func TestPRPublicationBinding(t *testing.T) {
 	pr.State = "closed"
 	if _, err := validatePRHead(p, pr, ref, "main"); err == nil {
 		t.Fatal("closed PR accepted")
+	}
+}
+
+func (f *fakePRRemote) discoverPR(_ context.Context, p Policy, expected string) (int64, error) {
+	if !bootstrapMode(p) || f.head != expected {
+		return 0, errors.New("unexpected bootstrap lookup")
+	}
+	return f.bootstrapPR, nil
+}
+
+func bootstrapFixture(t *testing.T) (string, Policy, *Journal, string) {
+	t.Helper()
+	dir, p, _, head := publicationFixture(t)
+	p.PRPublication.PR = 0
+	p.PRPublication.BootstrapHead = head
+	dir += "-bootstrap"
+	if err := initState(dir, p); err != nil {
+		t.Fatal(err)
+	}
+	_, j, err := loadState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir, p, j, head
+}
+
+func TestBootstrapOneAdvanceThenBindExistingPR(t *testing.T) {
+	dir, p, j, head := bootstrapFixture(t)
+	api := &fakePRRemote{fakeRemote: fakeRemote{p: p}, head: head, commit: true}
+	api.list = append(api.list, prTaskComment(p, head, taskID, "develop", 101))
+	worked, err := runCycle(context.Background(), dir, p, j, api, execute)
+	if err != nil || !worked || api.pushes != 1 || api.head == head {
+		t.Fatal("initial advance failed", worked, err)
+	}
+	_, j, err = loadState(dir)
+	if err != nil || j.BoundPR != 0 || j.Records[taskID].Advance.PR != 0 {
+		t.Fatal("invalid initial evidence", err)
+	}
+	secondID := "6b90c027-ea3c-4b82-96d7-121220260041"
+	api.list = append(api.list, prTaskComment(p, api.head, secondID, "develop", 102))
+	worked, err = runCycle(context.Background(), dir, p, j, api, execute)
+	if err != nil || worked || api.pushes != 1 || len(j.Records) != 1 {
+		t.Fatal("task ran before PR creation", worked, err)
+	}
+	// Simulate the coordinator creating the one real PR at the first SHA.
+	api.bootstrapPR = 101
+	worked, err = runCycle(context.Background(), dir, p, j, api, execute)
+	if err != nil || !worked || api.pushes != 2 {
+		t.Fatal("bound advance failed", worked, err)
+	}
+	_, j, err = loadState(dir)
+	if err != nil || j.BoundPR != 101 || j.Records[secondID].Advance.PR != 101 {
+		t.Fatal("binding not durable", err)
+	}
+	// A later discovery result cannot silently change the bound PR identity.
+	api.bootstrapPR = 999
+	thirdID := "6b90c027-ea3c-4b82-96d7-121220260042"
+	api.list = append(api.list, prTaskComment(p, api.head, thirdID, "develop", 103))
+	worked, err = runCycle(context.Background(), dir, p, j, api, execute)
+	if err != nil || !worked || api.pushes != 3 {
+		t.Fatal("continuation failed", worked, err)
+	}
+	_, j, err = loadState(dir)
+	if err != nil || j.BoundPR != 101 || j.Records[thirdID].Advance.PR != 101 {
+		t.Fatal("bound PR changed", err)
+	}
+}
+
+func TestBootstrapRejectsExistingPRBeforeInitialAdvance(t *testing.T) {
+	dir, p, j, head := bootstrapFixture(t)
+	api := &fakePRRemote{fakeRemote: fakeRemote{p: p}, head: head, commit: true, bootstrapPR: 101}
+	api.list = append(api.list, prTaskComment(p, head, taskID, "develop", 101))
+	worked, err := runCycle(context.Background(), dir, p, j, api, execute)
+	if err == nil || worked || api.pushes != 0 || len(j.Records) != 0 {
+		t.Fatal("unexpected initial write", worked, err)
+	}
+}
+
+func TestBootstrapBindingCannotPrecedeInitialEvidence(t *testing.T) {
+	_, p, j, _ := bootstrapFixture(t)
+	j.BoundPR = 101
+	if validateBootstrapJournal(p, j) == nil {
+		t.Fatal("binding without initial evidence accepted")
 	}
 }

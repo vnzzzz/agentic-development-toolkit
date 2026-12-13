@@ -12,10 +12,11 @@ import (
 // A work item has one explicitly authorized, existing PR and branch. The
 // coordinator creates or reuses it once; this adapter never creates refs/PRs.
 type PRPublication struct {
-	PR      int64  `json:"pr"`
-	Branch  string `json:"branch"`
-	Base    string `json:"base"`
-	Profile string `json:"profile"`
+	PR            int64  `json:"pr"`
+	Branch        string `json:"branch"`
+	Base          string `json:"base"`
+	Profile       string `json:"profile"`
+	BootstrapHead string `json:"bootstrap_head,omitempty"`
 }
 
 type PRAdvance struct {
@@ -30,10 +31,11 @@ func validatePRPublication(p Policy) error {
 	if q == nil {
 		return nil
 	}
-	if q.PR < 1 || !validBranch(q.Branch) || !validBranch(q.Base) || q.Branch == q.Base ||
+	if q.PR < 0 || (q.PR == 0 && !shaRE.MatchString(q.BootstrapHead)) ||
+		(q.PR > 0 && q.BootstrapHead != "") || !validBranch(q.Branch) || !validBranch(q.Base) || q.Branch == q.Base ||
 		len(p.ApprovedBranches) == 0 || !approvedBranch(p, q.Branch) ||
 		p.Profiles[q.Profile].Mode != "goal-development" {
-		return errors.New("invalid existing PR publication binding")
+		return errors.New("invalid PR publication binding")
 	}
 	return nil
 }
@@ -151,6 +153,14 @@ func beginAdvance(ctx context.Context, dir string, p Policy, j *Journal, r Recor
 	if err := requirePRHead(ctx, p, r.Advance.OldSHA, api); err != nil {
 		return err
 	}
+	if p.PRPublication.PR == 0 {
+		if r.Advance.OldSHA != p.PRPublication.BootstrapHead {
+			return errors.New("bootstrap input changed")
+		}
+		if err := requireNoBootstrapPR(ctx, p, r.Advance.OldSHA, api); err != nil {
+			return err
+		}
+	}
 	// The reservation already exists. Persist exact mutation intent before
 	// making the single authenticated push. No restart path sends another.
 	r.State = "ADVANCING"
@@ -219,12 +229,19 @@ func (g github) prHead(ctx context.Context, p Policy) (string, error) {
 	if err := g.call(ctx, nil, &repo, "--method", "GET", "repos/"+p.Repo); err != nil {
 		return "", err
 	}
-	var pr prInfo
-	if err := g.call(ctx, nil, &pr, "--method", "GET", "repos/"+p.Repo+"/pulls/"+decimal(q.PR)); err != nil {
-		return "", err
-	}
 	var ref branchReference
 	if err := g.call(ctx, nil, &ref, "--method", "GET", "repos/"+p.Repo+"/git/ref/heads/"+q.Branch); err != nil {
+		return "", err
+	}
+	if q.PR == 0 {
+		if repo.DefaultBranch == "" || q.Branch == repo.DefaultBranch ||
+			ref.Ref != "refs/heads/"+q.Branch || ref.Object.Type != "commit" || !shaRE.MatchString(ref.Object.SHA) {
+			return "", errors.New("bootstrap branch identity mismatch")
+		}
+		return ref.Object.SHA, nil
+	}
+	var pr prInfo
+	if err := g.call(ctx, nil, &pr, "--method", "GET", "repos/"+p.Repo+"/pulls/"+decimal(q.PR)); err != nil {
 		return "", err
 	}
 	return validatePRHead(p, pr, ref, repo.DefaultBranch)
@@ -252,6 +269,14 @@ func (g github) pushAdvance(ctx context.Context, p Policy, a PRAdvance) error {
 	head, err := g.prHead(ctx, p)
 	if err != nil || head != a.OldSHA {
 		return errors.New("bound PR moved before push")
+	}
+	if q.PR == 0 {
+		if a.OldSHA != q.BootstrapHead {
+			return errors.New("bootstrap input mismatch")
+		}
+		if err := requireNoBootstrapPR(ctx, p, a.OldSHA, g); err != nil {
+			return err
+		}
 	}
 	// Refuse all configured URL rewrites and push options, rather than try
 	// to emulate Git's pushInsteadOf resolution. No worker credentials.

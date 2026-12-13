@@ -1,6 +1,8 @@
 # Repository作業ルール
 
-このrepositoryはDev Container Featureのsource、test、CI、release設定だけを管理します。consumer projectのsourceやSkill collectionを管理しません。
+**すべての設計・実装・レビューは[開発の最上位目的と設計原則](docs/development-purpose.md)に従います。** 機能の成立だけでなく開発体験全体の改善を判断基準とします。
+
+このrepositoryは共通開発基盤のsource、test、CI、release、設計文書を管理します。consumer projectのsourceやSkill collectionを管理しません。
 
 ## Security constraints
 
@@ -33,13 +35,12 @@
 
 ## Delegation and Owner control
 
-- Ownerが開発全体を統括し、Goal、優先順位、scope、レビュー時点、方針変更、pause/cancel、最終受入を決定する。ChatGPTはOwnerの方針に基づく委譲先であり、Claude/Codexは実行を委譲されるworkerとする。
-- Dispatcherは指示と結果の伝送を自動化する。Ownerのレビュー・優先順位決定・介入を置換しない。通常タスクの委譲範囲はOwnerが明示的に許可する。
+- Ownerの直接参加・pause/cancel・最終受入を尊重し、通常タスクの委譲範囲はOwnerが明示的に許可する。役割と協働原則は上記の開発目的を正本とする。
 - merge、破壊的操作、本番操作、credential/admin、保護された評価資産のgateは明示的なOwner承認を維持する。GitHub actorだけを承認の証拠にしない。既存DevContainer内の信頼されたAgentをMVPの前提とし、同一UIDの強制隔離は保証しない。追加container・DinD・Docker socketを導入しない。Ownerが明示したpolicyと実タスク検証なしに自動実行を有効化しない。
 
 ## Documentation
 
-- READMEはrepositoryの目的、基本workflow、入口だけを記載する。
+- 開発目的と設計原則は`docs/development-purpose.md`を正本とする。READMEは目的への入口と基本workflowだけを記載する。
 - Featureのconsumer contract、version、releaseは`docs/dev-container-feature.md`を正本とする。
 - trust boundaryとcredentialの扱いは`SECURITY.md`を正本とする。
 - repository利用者向けdocumentationは英語をcanonicalとし、対応する`*.ja.md`を日本語translation mirrorとする。

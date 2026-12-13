@@ -2,7 +2,7 @@
 
 [日本語](README.ja.md)
 
-This repository maintains the `agent-dev` Dev Container Feature, which standardizes development environments that use Claude Code and Codex.
+The Toolkit enables Owner-led, conversation-first development with ChatGPT, GitHub and local agents. See the [governing development purpose and principles](docs/development-purpose.md). The `agent-dev` Dev Container Feature provides the shared development environment.
 
 `agent-dev` installs and configures Claude Code / Codex CLI, GitHub CLI, [vnzzzz/agent-skills](https://github.com/vnzzzz/agent-skills), GitHub App authentication commands, and related tooling in a shared Dev Container setup. Project-specific runtimes, dependencies, and service configuration remain in each consumer project.
 

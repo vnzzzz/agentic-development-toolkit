@@ -2,27 +2,9 @@
 
 [English](dispatcher-pilot.md)
 
-## 目標アーキテクチャ
+## 目的と範囲
 
-**Dispatcherは対応する任意のconsumer repositoryで選択できる開発手法の一つとする。** 選択時はChatGPTを通常の開発インターフェースにできる。手動開発・CLI直接利用・CIも引き続き利用でき、Feature導入だけでは委譲を有効化しない。 Ownerが範囲を限定したsessionを明示承認した後は、ChatGPTが実装・検証・review・後続taskを調整し、Ownerによるprompt転送、taskごとのworker起動、通常の技術報告の転記を不要にする。
-
-```mermaid
-flowchart TD
-    O["Owner：Goal・優先順位・承認・介入"] <--> C["ChatGPT：計画・実装・委譲・review"]
-    C <--> G["GitHub：Issue・PR・CI・review・指示/結果伝送"]
-    subgraph D["信頼済みconsumer Dev Container"]
-        S["Dispatcher：session・task・workspace lifecycle"]
-        A["Claude Code：実装・検証"]
-        B["Codex CLI：実装・独立検証"]
-        S <--> A
-        S <--> B
-    end
-    G <--> S
-```
-
-図は現行実装ではなく目標構成を示す。GitHubは永続的な調整・証跡の伝送路。Dispatcherはlocalで動作し、ChatGPTやGoal決定を置換しない。workerはOwner承認範囲で実行する。consumer固有のcommand・依存関係・branch/Issue・受入条件・data権限はconsumer repositoryまたはprivate local policyが管理する。Toolkitは特定のconsumer・言語・application・本番環境へ依存しない。最初のconsumerは統合検証先であり、製品固有contractではない。汎用testはそのconsumerから独立してcontractを検証する。
-
-再利用可能なsessionで複数の承認済みtaskを受け付け、承認済みexact commitの隔離worktreeを準備し、localで許可されたworker能力を選択して通常の技術報告を返し、task遷移時の状態を保全する。完了条件は、実装・実データ検証・review・後続対応の一連の流れで、手動prompt/結果転送、taskごとのworker準備、手動workspace切替が不要になること。pause/cancel、scope変更、merge、破壊的操作、本番、credential/admin、保護dataの承認はOwnerが保持する。session期限・task上限・明示停止・不明実行により無許可の継続を防ぐ。初回sessionの起動と承認は明示的に行う。新規server・DB service・Docker socket・自動起動は不要。
+[最上位の開発目的](development-purpose.ja.md)に従う。Dispatcherは任意の低resource・container-localのtask伝送/実行機構であり、開発の調整主体やOwnerの唯一の窓口ではない。consumer固有のcommand・依存関係・受入条件・data権限はconsumer repositoryまたはprivate local policyに置く。特定consumer依存、新規server・DB service・Docker socketは不要。[受入](dispatcher-acceptance.ja.md)に統合検証、[lifecycle](dispatcher-lifecycle.ja.md)にsession運用を記載する。
 
 ## 現行contract
 

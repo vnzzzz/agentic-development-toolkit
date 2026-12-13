@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -33,6 +34,18 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 }
 
 func runCommand(parent context.Context, timeout time.Duration, limit int, dir string, env []string, input []byte, path string, args ...string) ([]byte, error) {
+	data, code, err := runCommandExit(parent, timeout, limit, dir, env, input, path, args...)
+	if err != nil {
+		return nil, err
+	}
+	if code != 0 {
+		return nil, errors.New("command failed, timed out or stopped")
+	}
+	return data, nil
+}
+
+// A normal nonzero exit is evidence, not an ambiguous timeout or signal.
+func runCommandExit(parent context.Context, timeout time.Duration, limit int, dir string, env []string, input []byte, path string, args ...string) ([]byte, int, error) {
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...)
@@ -49,19 +62,65 @@ func runCommand(parent context.Context, timeout time.Duration, limit int, dir st
 	}
 	cmd.WaitDelay = 2 * time.Second
 	out := &boundedBuffer{max: limit, cancel: cancel}
-	cmd.Stdout = out
+	// Own the pipe and observe EOF independently of Cmd.Wait. In particular,
+	// a nonzero process exit must not mask an incomplete stdout copy.
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return nil, -1, errors.New("stdout pipe unavailable")
+	}
+	defer reader.Close()
+	defer writer.Close()
+	cmd.Stdout = writer
 	// Never capture or print stderr containing potentially sensitive CLI data.
-	err := cmd.Run()
-	if cmd.Process != nil {
-		if e := syscall.Kill(-cmd.Process.Pid, 0); !errors.Is(e, syscall.ESRCH) {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			return nil, errors.New("residual or unknown process group")
+	if err := cmd.Start(); err != nil {
+		return nil, -1, errors.New("command start failed")
+	}
+	_ = writer.Close()
+	copied := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(out, reader)
+		if err != nil {
+			cancel()
 		}
+		copied <- err
+	}()
+	err = cmd.Wait()
+	abortCopy := func() {
+		_ = reader.Close()
+		<-copied
 	}
-	if err != nil || ctx.Err() != nil {
-		return nil, errors.New("command failed, timed out or stopped")
+	if e := syscall.Kill(-cmd.Process.Pid, 0); !errors.Is(e, syscall.ESRCH) {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		abortCopy()
+		return nil, -1, errors.New("residual or unknown process group")
 	}
-	return out.b.Bytes(), nil
+	// Detached descendants can keep the pipe open even after the group has
+	// gone. Do not claim complete output or wait indefinitely for them.
+	timer := time.NewTimer(cmd.WaitDelay)
+	defer timer.Stop()
+	select {
+	case copyErr := <-copied:
+		if copyErr != nil {
+			return nil, -1, errors.New("stdout collection incomplete")
+		}
+	case <-timer.C:
+		abortCopy()
+		return nil, -1, errors.New("stdout collection incomplete")
+	case <-ctx.Done():
+		abortCopy()
+		return nil, -1, errors.New("command timed out or stopped")
+	}
+	if ctx.Err() != nil {
+		return nil, -1, errors.New("command timed out or stopped")
+	}
+	if err != nil {
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() < 0 {
+			return nil, -1, errors.New("command execution uncertain")
+		}
+		return out.b.Bytes(), exit.ExitCode(), nil
+	}
+	return out.b.Bytes(), 0, nil
 }
 
 func agentEnv() []string {
@@ -121,12 +180,13 @@ func workspaceState(ctx context.Context, p Policy) (string, string, error) {
 var errPermissionDenied = errors.New("CLI reported permission denial")
 
 type Terminal struct {
-	Type    string `json:"type"`
-	Subtype string `json:"subtype"`
-	Error   *bool  `json:"is_error"`
-	Turns   int    `json:"num_turns"`
-	Result  string `json:"result"`
-	Denied  []any  `json:"permission_denials"`
+	Type        string `json:"type"`
+	Subtype     string `json:"subtype"`
+	Error       *bool  `json:"is_error"`
+	Turns       int    `json:"num_turns"`
+	Result      string `json:"result"`
+	Denied      []any  `json:"permission_denials"`
+	CommandExit *int   `json:"-"`
 }
 
 func execute(ctx context.Context, p Policy, t Task) (Terminal, error) {
@@ -134,15 +194,30 @@ func execute(ctx context.Context, p Policy, t Task) (Terminal, error) {
 	if err != nil || before != t.BaseSHA {
 		return Terminal{}, errors.New("workspace changed before launch")
 	}
-	args, err := claudeArgs(p, t)
+	spec, err := resolveProfile(p, t.Profile)
+	if err != nil || t.Timeout < 1 || t.Timeout > spec.seconds() {
+		return Terminal{}, errors.New("task outside local profile")
+	}
+	env, err := profileEnv(p.Workspace, spec.SourcePath)
 	if err != nil {
 		return Terminal{}, err
 	}
-	data, err := runCommand(ctx, time.Duration(t.Timeout)*time.Second, 16<<20, p.Workspace, agentEnv(), nil, p.Claude, args...)
-	if err != nil {
-		return Terminal{}, err
+	var result Terminal
+	if spec.Mode == "command" {
+		result, err = executeCommand(ctx, p, t, spec, env)
+	} else {
+		worker := spec.legacy(p)
+		t.Profile = spec.Mode
+		var args []string
+		args, err = claudeArgs(worker, t)
+		if err == nil {
+			var data []byte
+			data, err = runCommand(ctx, time.Duration(t.Timeout)*time.Second, 16<<20, p.Workspace, env, nil, p.Claude, args...)
+			if err == nil {
+				result, err = parseTerminalBound(data, profileTurns(worker))
+			}
+		}
 	}
-	result, err := parseTerminalBound(data, profileTurns(p))
 	if err != nil {
 		return Terminal{}, err
 	}

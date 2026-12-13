@@ -24,23 +24,24 @@ var (
 // Local policy is an explicit, expiring delegation, never inferred from a
 // GitHub actor. Validation commands are locally authorized, not remote flags.
 type Policy struct {
-	Version            int       `json:"version"`
-	Repo               string    `json:"repo"`
-	Issue              int64     `json:"issue"`
-	Author             int64     `json:"author_id"`
-	Publisher          int64     `json:"publisher_id"`
-	After              int64     `json:"after_comment_id"`
-	Workspace          string    `json:"workspace"`
-	Claude             string    `json:"claude"`
-	Expires            time.Time `json:"expires_at"`
-	PublishText        bool      `json:"publish_text"`
-	Profile            string    `json:"profile,omitempty"`
-	ValidationCommands []string  `json:"validation_commands,omitempty"`
-	MaxSeconds         int64     `json:"max_seconds,omitempty"`
-	MaxTurns           int       `json:"max_turns,omitempty"`
-	MaxTasks           int       `json:"max_tasks,omitempty"`
-	ApprovedHeads      []string  `json:"approved_heads,omitempty"`
-	ApprovedBranches   []string  `json:"approved_branches,omitempty"`
+	Version            int                         `json:"version"`
+	Repo               string                      `json:"repo"`
+	Issue              int64                       `json:"issue"`
+	Author             int64                       `json:"author_id"`
+	Publisher          int64                       `json:"publisher_id"`
+	After              int64                       `json:"after_comment_id"`
+	Workspace          string                      `json:"workspace"`
+	Claude             string                      `json:"claude"`
+	Expires            time.Time                   `json:"expires_at"`
+	PublishText        bool                        `json:"publish_text"`
+	Profile            string                      `json:"profile,omitempty"`
+	ValidationCommands []string                    `json:"validation_commands,omitempty"`
+	MaxSeconds         int64                       `json:"max_seconds,omitempty"`
+	MaxTurns           int                         `json:"max_turns,omitempty"`
+	MaxTasks           int                         `json:"max_tasks,omitempty"`
+	ApprovedHeads      []string                    `json:"approved_heads,omitempty"`
+	ApprovedBranches   []string                    `json:"approved_branches,omitempty"`
+	Profiles           map[string]ExecutionProfile `json:"profiles,omitempty"`
 }
 
 type Record struct {
@@ -183,7 +184,7 @@ func validatePolicy(p Policy, dir string) error {
 	if err := validateSession(p); err != nil {
 		return err
 	}
-	if err := validateProfile(p); err != nil {
+	if err := validateCatalog(p); err != nil {
 		return err
 	}
 	root, err := filepath.EvalSymlinks(p.Workspace)
@@ -294,11 +295,11 @@ func loadState(dir string) (Policy, *Journal, error) {
 			active++
 		case "READY", "PUBLISHING":
 			active++
-			if r.Body == "" || r.Outcome != "GOAL_CLI_OK" {
+			if r.Body == "" || !completedOutcome(r.Outcome) {
 				return p, nil, errors.New("invalid pending result")
 			}
 		case "PUBLISHED":
-			if r.RemoteID < 1 || r.Body == "" || r.Outcome != "GOAL_CLI_OK" {
+			if r.RemoteID < 1 || r.Body == "" || !completedOutcome(r.Outcome) {
 				return p, nil, errors.New("invalid published record")
 			}
 		default:

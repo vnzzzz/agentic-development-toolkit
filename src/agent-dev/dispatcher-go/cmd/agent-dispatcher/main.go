@@ -375,9 +375,16 @@ func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote,
 		}
 		return false, errors.New("execution uncertain; owner review required")
 	}
+	outcome := "GOAL_CLI_OK"
+	if terminal.CommandExit != nil {
+		outcome = "COMMAND_EXITED"
+	}
 	fields := map[string]any{"version": 2, "repo": p.Repo, "task_id": t.ID, "comment_id": t.CommentID,
-		"task_sha256": t.SHA, "profile": t.Profile, "state": "COMPLETED", "outcome": "GOAL_CLI_OK", "num_turns": terminal.Turns,
+		"task_sha256": t.SHA, "profile": t.Profile, "state": "COMPLETED", "outcome": outcome, "num_turns": terminal.Turns,
 		"result_sha256": digest([]byte(terminal.Result))}
+	if terminal.CommandExit != nil {
+		fields["exit_code"] = *terminal.CommandExit
+	}
 	if p.PublishText {
 		fields["result"] = terminal.Result
 	}
@@ -386,7 +393,7 @@ func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote,
 		return false, err
 	}
 	r.State = "READY"
-	r.Outcome = "GOAL_CLI_OK"
+	r.Outcome = outcome
 	r.Result = terminal.Result
 	r.Body = resultMarker + string(body)
 	if err = transition(dir, j, r); err != nil {
@@ -506,6 +513,14 @@ func policyExample(profile string) (Policy, error) {
 		Expires: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), Profile: profile, MaxTasks: 1}
 	switch profile {
 	case "goal-readonly":
+	case "catalog":
+		p.Profile = ""
+		p.ApprovedBranches = []string{"main"}
+		p.MaxTasks = 4
+		p.Profiles = map[string]ExecutionProfile{
+			"inspect": {Mode: "goal-readonly"},
+			"check":   {Mode: "command", MaxSeconds: 900, Argv: []string{"/absolute/validation-command"}},
+		}
 	case "goal-validation":
 		p.MaxSeconds = 900
 		p.MaxTurns = 16
@@ -527,7 +542,7 @@ func cli(args []string) error {
 	}
 	if args[0] == "policy-example" {
 		if len(args) != 2 {
-			return errors.New("usage: agent-dispatcher policy-example goal-readonly|goal-validation")
+			return errors.New("usage: agent-dispatcher policy-example goal-readonly|goal-validation|catalog")
 		}
 		p, err := policyExample(args[1])
 		if err != nil {
@@ -598,10 +613,10 @@ func cli(args []string) error {
 		}
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{
 			"repo": p.Repo, "issue": p.Issue, "workspace": p.Workspace,
-			"profile": policyProfile(p), "expires_at": p.Expires, "publish_text": p.PublishText,
+			"profile": displayedProfile(p), "expires_at": p.Expires, "publish_text": p.PublishText,
 			"policy_sha256": j.PolicySHA, "max_tasks": p.MaxTasks, "records": counts,
 			"lock": lockStatus, "policy_active": allowed(*dir, p),
-			"task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches,
+			"task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p),
 		})
 	case "status":
 		if *policy != "" || *wait != 0 {

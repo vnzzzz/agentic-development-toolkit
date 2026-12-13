@@ -39,6 +39,7 @@ type Policy struct {
 	MaxSeconds         int64     `json:"max_seconds,omitempty"`
 	MaxTurns           int       `json:"max_turns,omitempty"`
 	MaxTasks           int       `json:"max_tasks,omitempty"`
+	ApprovedHeads      []string  `json:"approved_heads,omitempty"`
 }
 
 type Record struct {
@@ -177,6 +178,9 @@ func validatePolicy(p Policy, dir string) error {
 		p.Author < 1 || p.Publisher < 1 || p.Author == p.Publisher || p.After < 1 ||
 		!filepath.IsAbs(p.Workspace) || !filepath.IsAbs(p.Claude) || p.Expires.IsZero() {
 		return errors.New("invalid local policy")
+	}
+	if err := validateSession(p); err != nil {
+		return err
 	}
 	if err := validateProfile(p); err != nil {
 		return err

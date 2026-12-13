@@ -75,7 +75,7 @@ func (f *fakeRemote) fetch(_ context.Context, id int64) (Comment, error) {
 }
 func (f *fakeRemote) post(_ context.Context, b string) (Comment, error) {
 	f.posts++
-	c := Comment{ID: 200, Body: b, IssueURL: issueURL(f.p), Created: "x", Updated: "x"}
+	c := Comment{ID: 199 + int64(f.posts), Body: b, IssueURL: issueURL(f.p), Created: "x", Updated: "x"}
 	c.User.ID = f.p.Publisher
 	if !f.lost || f.committed {
 		f.list = append(f.list, c)
@@ -495,5 +495,149 @@ func TestPolicyExamplesRequireExplicitConfiguration(t *testing.T) {
 		if err := validateProfile(p); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestApprovedHeadSessionCreatesSeparateWorktrees(t *testing.T) {
+	old, p, _, firstHead := fixture(t)
+	cmd := exec.Command("git", "-C", p.Workspace, "-c", "user.name=Test",
+		"-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "second")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("second commit: %v %s", err, b)
+	}
+	b, err := exec.Command("git", "-C", p.Workspace, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondHead := strings.TrimSpace(string(b))
+	p.ApprovedHeads = []string{firstHead, secondHead}
+	p.MaxTasks = 2
+	dir := filepath.Join(filepath.Dir(old), "session")
+	if err := initState(dir, p); err != nil {
+		t.Fatal(err)
+	}
+	_, j, err := loadState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := comment(p, firstHead)
+	second := comment(p, secondHead)
+	second.ID = 102
+	secondID := "6b90c027-ea3c-4b82-96d7-121220260099"
+	second.Body = strings.Replace(second.Body, taskID, secondID, 1)
+	api := &fakeRemote{p: p, list: []Comment{first, second}}
+	launches := 0
+	launch := func(ctx context.Context, worker Policy, task Task) (Terminal, error) {
+		launches++
+		if worker.Workspace != filepath.Join(dir, "worktree-"+task.ID) {
+			t.Fatal("unexpected worktree")
+		}
+		head, _, err := workspaceState(ctx, worker)
+		if err != nil || head != task.BaseSHA {
+			t.Fatal("incorrect worker head", err)
+		}
+		return success(ctx, worker, task)
+	}
+	for range 2 {
+		worked, err := runCycle(context.Background(), dir, p, j, api, launch)
+		if err != nil || !worked {
+			t.Fatal(worked, err)
+		}
+		_, j, err = loadState(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if launches != 2 || !taskLimitReached(p, j) {
+		t.Fatal("session cap or launches incorrect")
+	}
+	for _, id := range []string{taskID, secondID} {
+		if _, err := os.Stat(filepath.Join(dir, "worktree-"+id, ".git")); err != nil {
+			t.Fatal("worktree not preserved", err)
+		}
+	}
+	head, _, err := workspaceState(context.Background(), p)
+	if err != nil || head != secondHead {
+		t.Fatal("anchor changed", err)
+	}
+}
+
+func TestSessionRejectsUnapprovedAndMissingCommit(t *testing.T) {
+	old, p, _, head := fixture(t)
+	missing := strings.Repeat("a", 40)
+	p.ApprovedHeads = []string{missing}
+	p.MaxTasks = 1
+	dir := filepath.Join(filepath.Dir(old), "session")
+	if err := initState(dir, p); err != nil {
+		t.Fatal(err)
+	}
+	_, j, err := loadState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unapproved := comment(p, head)
+	approved := comment(p, missing)
+	approved.ID = 102
+	approvedID := "6b90c027-ea3c-4b82-96d7-121220260099"
+	approved.Body = strings.Replace(approved.Body, taskID, approvedID, 1)
+	api := &fakeRemote{p: p, list: []Comment{unapproved, approved}}
+	worked, err := runCycle(context.Background(), dir, p, j, api, func(context.Context, Policy, Task) (Terminal, error) {
+		t.Fatal("missing or unapproved commit launched")
+		return Terminal{}, nil
+	})
+	if err == nil || worked || api.posts != 0 {
+		t.Fatal("workspace failure accepted", worked, err)
+	}
+	_, j, err = loadState(dir)
+	if err != nil || j.Rejections[101].Reason != "STALE_HEAD" || j.Records[approvedID].State != "UNCERTAIN" {
+		t.Fatal("reservation or rejection not preserved", err)
+	}
+	if _, err := runCycle(context.Background(), dir, p, j, api, success); err == nil {
+		t.Fatal("ambiguous workspace preparation did not block")
+	}
+}
+
+func TestSessionCatalogRequiresExplicitBound(t *testing.T) {
+	_, p, _, head := fixture(t)
+	p.ApprovedHeads = []string{head}
+	if err := validateSession(p); err == nil {
+		t.Fatal("unbounded session accepted")
+	}
+	p.MaxTasks = 1
+	if err := validateSession(p); err != nil {
+		t.Fatal(err)
+	}
+	p.ApprovedHeads = []string{head, head}
+	if err := validateSession(p); err == nil {
+		t.Fatal("duplicate heads accepted")
+	}
+}
+
+func TestSessionInspectionsNeverLazyFetch(t *testing.T) {
+	_, p, _, head := fixture(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	// Intercept every Git call, including diff/status in the anchor and worker,
+	// and refuse any inspection not carrying the session's transport guards.
+	shim := "#!/bin/sh\n" +
+		"test \"$GIT_NO_LAZY_FETCH\" = 1 || exit 90\n" +
+		"test \"${GIT_ALLOW_PROTOCOL+x}\" = x && test -z \"$GIT_ALLOW_PROTOCOL\" || exit 91\n" +
+		"test \"$GIT_NO_REPLACE_OBJECTS\" = 1 || exit 92\n" +
+		"exec " + realGit + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(shim), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	p.ApprovedHeads = []string{head}
+	p.MaxTasks = 1
+	if actual, _, err := workspaceState(context.Background(), p); err != nil || actual != head {
+		t.Fatal("catalog inspection lost transport guards", err)
+	}
+	p.ApprovedHeads = nil
+	if _, _, err := workspaceState(context.Background(), p); err == nil {
+		t.Fatal("fixed workspace unexpectedly inherited catalog Git restrictions")
 	}
 }

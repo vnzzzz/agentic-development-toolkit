@@ -107,7 +107,7 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	if !now.Before(t.Expires) {
 		return t, errTaskExpired
 	}
-	if t.BaseSHA != head {
+	if !approvedHead(p, head, t.BaseSHA) {
 		return t, errStaleHead
 	}
 	return t, nil

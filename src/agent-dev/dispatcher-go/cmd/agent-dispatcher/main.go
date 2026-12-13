@@ -332,7 +332,20 @@ func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote,
 		return false, err
 	}
 	taskCtx, cancel := context.WithDeadline(ctx, t.Expires)
-	terminal, err := launch(taskCtx, p, *t)
+	workerPolicy := p
+	var terminal Terminal
+	if len(p.ApprovedHeads) != 0 {
+		// Preparation is part of the reserved task and its total time budget.
+		var cancelBudget context.CancelFunc
+		taskCtx, cancelBudget = context.WithTimeout(taskCtx, time.Duration(t.Timeout)*time.Second)
+		defer cancelBudget()
+		workerPolicy, err = prepareTaskWorkspace(taskCtx, dir, p, *t)
+	}
+	if err == nil && taskCtx.Err() == nil && allowed(dir, p) {
+		terminal, err = launch(taskCtx, workerPolicy, *t)
+	} else if err == nil {
+		err = errStopped
+	}
 	cancel()
 	if err != nil || ctx.Err() != nil || !allowed(dir, p) || !time.Now().Before(t.Expires) {
 		r.State = "UNCERTAIN"
@@ -575,7 +588,7 @@ func cli(args []string) error {
 			"profile": policyProfile(p), "expires_at": p.Expires, "publish_text": p.PublishText,
 			"policy_sha256": j.PolicySHA, "max_tasks": p.MaxTasks, "records": counts,
 			"lock": lockStatus, "policy_active": allowed(*dir, p),
-			"task_limit_reached": taskLimitReached(p, j),
+			"task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads,
 		})
 	case "status":
 		if *policy != "" || *wait != 0 {

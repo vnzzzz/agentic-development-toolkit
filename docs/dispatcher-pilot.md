@@ -26,7 +26,7 @@ A reusable session should admit multiple authorized tasks, prepare isolated work
 
 ## Current contract
 
-The Go v2 implementation in Feature 1.3.0 has demonstrated bounded read-only and validation round trips. It supports one configured repository/issue and exact workspace HEAD. Reusable session/worktree management, a development profile and the local Codex adapter are not implemented. Do not reuse or reset journals from the retired prototype.
+The Go v2 implementation in Feature 1.3.0 has demonstrated bounded read-only and validation round trips. It supports one configured repository/issue and exact workspace HEAD. A bounded local-commit catalog is the next session/worktree step; fetching new commits, reusable task-command catalogs, a development profile and the local Codex adapter remain unimplemented. Do not reuse or reset journals from the retired prototype.
 
 The executable is a single Linux process using the existing Git, Claude and GitHub App wrapper. See [Feature contract](dev-container-feature.md) for installation, build and release; [GitHub App authentication](github-agent-identity.md) and [Security](../SECURITY.md) for credential scope and trust boundaries. Same-UID execution and CLI permissions are not an OS sandbox. Detached descendants are not guaranteed stopped.
 
@@ -66,3 +66,7 @@ Check is non-mutating; it does not audit credentials or effective CLI settings. 
 Optional `max_tasks` (1–1000, zero/omitted retains previous behavior) limits durable reservations across restarts. Polling exits when the cap is published; unresolved work still blocks or reconciles. The wait flag limits polling, not the execution of a task started near its end; policy expiry applies independently. Without wait, run handles at most one task or pending publication.
 
 Use `status --state ABS` for journal metadata and `inspect --state ABS` for lock, expiry, cap and counts; neither prints task/result text. Lock unavailable does not prove a PID is running. `stop --state ABS` sets the permanent STOP latch; expiry/stop/signal cancels the process group. Preserve state and evidence; never reset it to recover from ambiguous work.
+
+### Bounded worktree session (candidate)
+
+Set optional `approved_heads` to 1–32 distinct exact local commit SHAs and `max_tasks` to 1–32. The existing workspace becomes the repository anchor; only catalog commits are eligible, rather than its current HEAD. Each reserved task gets a new detached worktree under its private state directory. Preparation shares the task deadline; the worker receives that workspace. Git checkout hooks and lazy fetch are disabled, but trusted checkout filters/config and same-UID access still apply. No remote fetch, force, reset, reuse or automatic cleanup. Missing commits, existing target paths or ambiguous preparation halt with the reservation and artifacts retained. The catalog is immutable and uses the existing single profile/command policy; future SHAs require a new approved session. This is not the complete target architecture.

@@ -1,0 +1,43 @@
+# Dispatcherの受入・差し戻し
+
+[English](dispatcher-acceptance.md)
+
+任意のDispatcher workflowを利用するconsumer共通の調整側contract。別queue・remote実行権限・必須review service・自動承認を追加しない。GitHub Issue/PR/CIとimmutable task/result commentを証跡の伝送路とし、実行権限はlocal policyとjournalに置く。ChatGPTはactive turnで検査できる。Feature導入だけでは有効化しない。
+
+## 実行と受入の分離
+
+`PUBLISHED` / `COMPLETED` は実行結果を確認して投稿した意味であり、開発Goalの合格ではない。`COMMAND_EXITED` はnonzero exitを含む。`GOAL_CLI_OK` はCLI完了であり独立したtest成功の証明ではない。stale heartbeatは稼働不明とし、report欠損から成功を推定しない。
+
+委譲前にconsumer Issue/PRへGoal、scope・対象外、exact input commit、profile、必要check、受入条件・承認制約を記録する。raw dataや秘密はlocal保持。固定command profileのpromptは `run` のみとし、受入条件は周辺Issue/PRに置きremote command argumentにはしない。
+
+## 判定前の確認
+
+1. 設定済みrepository/Issueからexact task/result commentを再取得。未編集・author/publisher ID・UUID・元comment ID・task body SHA-256・repository/profile・input commit・該当branch・存在するpolicy digestを確認。明示的に本文公開している場合はresult本文とdigestを照合する。digest-onlyの場合は見えていない本文の独立検証を主張しない。
+2. live statusとjournal由来件数を確認し、既知失敗と不明実行を区別。不明reservation/投稿、identity衝突、証跡欠損・編集、結果不明のstale状態はBLOCKEDとし自動差し戻ししない。journal resetや不明副作用の再試行をしない。
+3. actual exit code、exact commit、該当PR diff、実際のCI run/head、必要check、test scope/data coverageを確認。exit 0だけで全受入条件の合格とはしない。開発成果は独立してoutput commitを特定する。`base_sha` は受理した入力のみであり、変動branch名は検証commitの証明ではない。
+4. 同じIssue/PRへ元task・result・独立証跡のlinkと判定、未確認事項、次のactionを記録。merge、本番、保護data、credential/admin、破壊的操作のOwner承認は維持。
+
+## 判定記録
+
+既存Issue/PRを利用し別管理serviceを追加しない。簡潔な通常comment（dispatcher task envelopeではない）でよい。推奨項目:
+
+| 項目 | 意味 |
+| --- | --- |
+| Decision | ACCEPT / REWORK / BLOCKED |
+| Task | UUID・immutable task comment link |
+| Result | immutable result comment link・result SHA-256、または欠損/不明の明示 |
+| Input | exact base SHA・該当branch |
+| Output | 該当するexact review/test済みoutput SHA |
+| Evidence | exact CI/job、PR diff、validation report、actual exit |
+| Discrepancy | 未達条件または不明事項 |
+| Next action | 後続task、Owner承認、調査 |
+
+- ACCEPT: 記録済み受入条件を証跡が満たす。merge承認ではない。
+- REWORK: 既知結果または独立確認済み不一致を修正する。理由と前taskを記録し、再確認したexact commitに新UUIDを付け、既存policy/profile/期限内で新taskを提出。旧task/result編集、UUID再利用、journal reset、rollback代わりのforce pushは禁止。新taskを判定comment threadまたはIssueからlinkする。workerは既存の許可済みtask schemaだけを受理。
+- BLOCKED: 証跡欠損/衝突、不明実行/投稿、Owner承認が必要な場合。自動再試行・権限拡張をせず証跡保全・調査。
+
+result完了は後続taskの自動scheduleではない。queue受理は既存の限定local policyに従い、これらの通常commentを権限としない。通常は調整側が受入/差し戻しを判断してから後続taskを投入する。既に許可済みqueueの順序をDispatcherがこの判定で強制するわけではない。新remote markerを権限として解釈しない。
+
+## 統合受入
+
+一般導入前に、同一local許可済みvalidation commandを独立確認した2つのexact input commitで実行し、既知失敗から修正commitへの新UUID・成功を確認。immutable task/result binding、exit/result digest、判定証跡、再起動/replay防止、有限上限、STOPを検証する。汎用fixtureはResearchiや特定runtimeに依存せず、実consumerは別途実認証App伝送・実data・resource実測を証明する。

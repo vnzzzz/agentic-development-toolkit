@@ -155,3 +155,102 @@ func TestNonzeroExitWithIncompleteStdout(t *testing.T) {
 		t.Fatal("incomplete nonzero exit accepted", code, string(data), err)
 	}
 }
+
+func TestEvidenceAcrossFailedAndCorrectedCommits(t *testing.T) {
+	old, p, _, _ := fixture(t)
+	// Generic consumer fixture: the same locally approved executable and
+	// relative script path must run against each exact checked-out commit.
+	commit := func(script string) string {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(p.Workspace, "check.sh"), []byte(script), 0600); err != nil {
+			t.Fatal(err)
+		}
+		git := func(args ...string) string {
+			t.Helper()
+			cmd := exec.Command("git", append([]string{"-C", p.Workspace}, args...)...)
+			b, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("git: %v %s", err, b)
+			}
+			return strings.TrimSpace(string(b))
+		}
+		git("add", "check.sh")
+		git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture change")
+		return git("rev-parse", "HEAD")
+	}
+	failedHead := commit("printf failing; exit 7\n")
+	fixedHead := commit("printf corrected; exit 0\n")
+	p.ApprovedHeads = []string{failedHead, fixedHead}
+	p.MaxTasks = 2
+	p.PublishText = false
+	p.Profiles = map[string]ExecutionProfile{
+		"check": {Mode: "command", MaxSeconds: 30, Argv: []string{"/bin/sh", "check.sh"}},
+	}
+	dir := old + "-evidence"
+	if err := initState(dir, p); err != nil {
+		t.Fatal(err)
+	}
+	_, j, err := loadState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := &fakeRemote{p: p}
+	first := catalogComment(p, failedHead, "check", "run")
+	second := catalogComment(p, fixedHead, "check", "run")
+	second.ID = 102
+	second.Body = strings.Replace(second.Body, taskID, "6b90c027-ea3c-4b82-96d7-121220260021", 1)
+	for i, tc := range []struct {
+		comment Comment
+		head    string
+		exit    int
+		stdout  string
+	}{
+		{first, failedHead, 7, "failing"},
+		{second, fixedHead, 0, "corrected"},
+	} {
+		api.list = append(api.list, tc.comment)
+		worked, err := runCycle(context.Background(), dir, p, j, api, execute)
+		if err != nil || !worked || api.posts != i+1 {
+			t.Fatal("execution did not publish", worked, err, api.posts)
+		}
+		_, j, err = loadState(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := api.list[len(api.list)-1]
+		var result struct {
+			TaskID    string `json:"task_id"`
+			CommentID int64  `json:"comment_id"`
+			TaskSHA   string `json:"task_sha256"`
+			BaseSHA   string `json:"base_sha"`
+			PolicySHA string `json:"policy_sha256"`
+			ResultSHA string `json:"result_sha256"`
+			Outcome   string `json:"outcome"`
+			Exit      *int   `json:"exit_code"`
+			Text      string `json:"result"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(c.Body, resultMarker)), &result); err != nil {
+			t.Fatal(err)
+		}
+		record := j.Records[result.TaskID]
+		if result.BaseSHA != tc.head || result.PolicySHA != j.PolicySHA ||
+			result.CommentID != tc.comment.ID || result.TaskSHA != digest([]byte(tc.comment.Body)) ||
+			result.Outcome != "COMMAND_EXITED" || result.Exit == nil || *result.Exit != tc.exit ||
+			result.Text != "" || result.ResultSHA != digest([]byte(record.Result)) ||
+			!strings.Contains(record.Result, digest([]byte(tc.stdout))) ||
+			record.RemoteID != c.ID || record.State != "PUBLISHED" {
+			t.Fatal("inconsistent execution evidence")
+		}
+	}
+	if !taskLimitReached(p, j) || len(j.Records) != 2 {
+		t.Fatal("durable cap or rework identity mismatch")
+	}
+	// No third reservation and no duplicate result after restart.
+	worked, err := runCycle(context.Background(), dir, p, j, api, func(context.Context, Policy, Task) (Terminal, error) {
+		t.Fatal("replayed completed task")
+		return Terminal{}, nil
+	})
+	if err != nil || worked || api.posts != 2 {
+		t.Fatal("unexpected replay", worked, err)
+	}
+}

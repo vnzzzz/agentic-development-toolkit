@@ -116,13 +116,14 @@ func findStatus(all []Comment, p Policy, binding *StatusBinding, s statusSnapsho
 }
 
 type liveObserver struct {
-	mu       sync.Mutex
-	gate     chan struct{}
-	api      statusRemote
-	p        Policy
-	id       int64
-	snapshot statusSnapshot
-	failed   bool
+	mu             sync.Mutex
+	gate           chan struct{}
+	api            statusRemote
+	p              Policy
+	id             int64
+	snapshot       statusSnapshot
+	failed         bool
+	identityFailed bool
 }
 
 func nowStamp() string { return time.Now().UTC().Format(time.RFC3339Nano) }
@@ -233,17 +234,18 @@ func (o *liveObserver) acquire(ctx context.Context) error {
 
 func (o *liveObserver) release() { <-o.gate }
 
-func (o *liveObserver) fail() error {
+func (o *liveObserver) fail(identity bool) error {
 	o.mu.Lock()
 	o.failed = true
+	o.identityFailed = o.identityFailed || identity
 	o.mu.Unlock()
 	return errStatusUnavailable
 }
 
 // Caller owns the gate. Copy metadata under a short lock before doing I/O.
-func (o *liveObserver) sendLocked(ctx context.Context) error {
+func (o *liveObserver) sendLocked(ctx context.Context, terminal bool) error {
 	o.mu.Lock()
-	if o.failed {
+	if o.identityFailed || (o.failed && !terminal) {
 		o.mu.Unlock()
 		return errStatusUnavailable
 	}
@@ -256,27 +258,37 @@ func (o *liveObserver) sendLocked(ctx context.Context) error {
 	o.mu.Unlock()
 	body, err := snapshot.body()
 	if err != nil {
-		return o.fail()
+		return o.fail(true)
 	}
 	// Recheck the exact bot-owned target before editing.
 	previous, err := o.api.fetch(ctx, o.id)
-	if err != nil || previous.ID != o.id || !statusIdentity(previous, o.p, snapshot) {
+	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return o.fail()
+		return o.fail(false)
+	}
+	if previous.ID != o.id || !statusIdentity(previous, o.p, snapshot) {
+		return o.fail(true)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	c, err := o.api.patchStatus(ctx, o.id, body)
-	if err != nil || c.ID != o.id || c.Body != body || !statusIdentity(c, o.p, snapshot) {
-		return o.fail()
+	if err != nil {
+		return o.fail(false)
+	}
+	if c.ID != o.id || c.Body != body || !statusIdentity(c, o.p, snapshot) {
+		return o.fail(true)
 	}
 	return nil
 }
 
 func (o *liveObserver) phase(ctx context.Context, j *Journal, phase string, t *Task, reason string) error {
+	return o.setPhase(ctx, j, phase, t, reason, false)
+}
+
+func (o *liveObserver) setPhase(ctx context.Context, j *Journal, phase string, t *Task, reason string, terminal bool) error {
 	if o == nil {
 		return nil
 	}
@@ -285,7 +297,7 @@ func (o *liveObserver) phase(ctx context.Context, j *Journal, phase string, t *T
 	}
 	defer o.release()
 	o.mu.Lock()
-	if o.failed {
+	if o.identityFailed || (o.failed && !terminal) {
 		o.mu.Unlock()
 		return errStatusUnavailable
 	}
@@ -318,7 +330,7 @@ func (o *liveObserver) phase(ctx context.Context, j *Journal, phase string, t *T
 	if unchanged {
 		return ctx.Err()
 	}
-	return o.sendLocked(ctx)
+	return o.sendLocked(ctx, terminal)
 }
 
 func (o *liveObserver) beat(ctx context.Context) error {
@@ -326,7 +338,7 @@ func (o *liveObserver) beat(ctx context.Context) error {
 		return err
 	}
 	defer o.release()
-	return o.sendLocked(ctx)
+	return o.sendLocked(ctx, false)
 }
 
 func (o *liveObserver) heartbeat(ctx context.Context) func() {
@@ -363,13 +375,16 @@ func (o *liveObserver) finish(j *Journal, runErr error, complete bool) error {
 	for _, r := range j.Records {
 		if r.State != "PUBLISHED" {
 			phase, reason = "BLOCKED", r.State
+			if r.Failure != nil {
+				reason = r.Failure.Stage + "_" + r.Failure.Reason
+			}
 			task = &Task{ID: r.TaskID}
 			break
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
-	return o.phase(ctx, j, phase, task, reason)
+	return o.setPhase(ctx, j, phase, task, reason, true)
 }
 
 // Count only unseen possible task comments. The full list still goes through

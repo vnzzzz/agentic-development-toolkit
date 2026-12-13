@@ -375,22 +375,31 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 	if err = transition(dir, j, r); err != nil {
 		return false, err
 	}
-	taskCtx, cancel := context.WithDeadline(ctx, t.Expires)
+	taskDeadlineCtx, cancel := context.WithDeadline(ctx, t.Expires)
 	defer cancel()
+	taskCtx := taskDeadlineCtx
 	workerPolicy := p
 	var terminal Terminal
+	started := time.Now()
+	stage := "PREPARING_STATUS"
 	if sessionMode(p) {
+		seconds := t.Timeout
+		if p.PreparationSeconds > 0 {
+			seconds = p.PreparationSeconds
+		}
 		var cancelBudget context.CancelFunc
-		taskCtx, cancelBudget = context.WithTimeout(taskCtx, time.Duration(t.Timeout)*time.Second)
+		taskCtx, cancelBudget = context.WithTimeout(taskDeadlineCtx, time.Duration(seconds)*time.Second)
 		defer cancelBudget()
 	}
 	err = obs.phase(taskCtx, j, "PREPARING", t, "")
 	if err == nil && publicationTask(p, *t) {
+		stage = "PR_HEAD"
 		err = requirePRHead(taskCtx, p, t.BaseSHA, api)
 	}
 	if err == nil && sessionMode(p) {
 		// Preparation and status transitions share the reserved task budget.
 		if len(p.ApprovedBranches) != 0 {
+			stage = "BRANCH_ACQUIRE"
 			acquirer, ok := api.(branchAcquirer)
 			if !ok {
 				err = errors.New("branch acquisition unavailable")
@@ -399,23 +408,45 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 			}
 		}
 		if err == nil && taskCtx.Err() == nil && allowed(dir, p) {
+			stage = "WORKTREE"
 			workerPolicy, err = prepareTaskWorkspace(taskCtx, dir, p, *t)
 		} else if err == nil {
 			err = errStopped
 		}
 	}
 	if err == nil && taskCtx.Err() == nil && allowed(dir, p) {
+		stage = "RUNNING_STATUS"
 		err = obs.phase(taskCtx, j, "RUNNING", t, "")
 	}
 	if err == nil && taskCtx.Err() == nil && allowed(dir, p) {
+		if p.PreparationSeconds > 0 {
+			// The explicit local preparation budget does not extend absolute
+			// task/session expiry. Execution still has its original bound.
+			var cancelExecution context.CancelFunc
+			taskCtx, cancelExecution = context.WithTimeout(taskDeadlineCtx, time.Duration(t.Timeout)*time.Second)
+			defer cancelExecution()
+		}
+		stage = "EXECUTE"
 		terminal, err = launch(taskCtx, workerPolicy, *t)
 	} else if err == nil {
 		err = errStopped
 	}
 	taskErr := taskCtx.Err()
-	if err != nil || taskErr != nil || ctx.Err() != nil || !allowed(dir, p) || !time.Now().Before(t.Expires) {
+	now := time.Now()
+	active := allowed(dir, p)
+	expired := !now.Before(t.Expires) || !now.Before(p.Expires)
+	if err != nil || taskErr != nil || ctx.Err() != nil || !active || expired {
 		r.State = "UNCERTAIN"
 		r.Outcome = "EXECUTION_UNCERTAIN"
+		// Observe the durable stop/expiry condition even if the asynchronous
+		// watcher has not cancelled the worker context yet.
+		cause := taskErr
+		if expired {
+			cause = context.DeadlineExceeded
+		} else if !active || ctx.Err() != nil {
+			cause = context.Canceled
+		}
+		r.Failure = classifyTaskFailure(stage, err, cause, time.Since(started))
 		// A denial is useful diagnostic evidence, not proof of no side effects.
 		if errors.Is(err, errPermissionDenied) {
 			r.Outcome = "PERMISSION_DENIED"
@@ -803,7 +834,7 @@ func cli(args []string) error {
 			"profile": displayedProfile(p), "expires_at": p.Expires, "publish_text": p.PublishText,
 			"policy_sha256": j.PolicySHA, "max_tasks": p.MaxTasks, "records": counts,
 			"lock": lockStatus, "policy_active": allowed(*dir, p), "last_detached_lifecycle": lifecycle,
-			"pr_publication": p.PRPublication, "bound_pr": j.BoundPR, "task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p), "live_status": j.Status,
+			"pr_publication": p.PRPublication, "bound_pr": j.BoundPR, "preparation_seconds": p.PreparationSeconds, "task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p), "live_status": j.Status,
 		})
 	case "status":
 		if *policy != "" || *wait != 0 {

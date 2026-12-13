@@ -125,6 +125,17 @@ func TestLiveStatusFailureBlocksLaunchAndPreservesReservation(t *testing.T) {
 	if err != nil || j.Records[taskID].State != "UNCERTAIN" {
 		t.Fatal("uncertain reservation lost", err)
 	}
+	failure := j.Records[taskID].Failure
+	if failure == nil || failure.Stage != "PREPARING_STATUS" || failure.Reason != "STATUS_UNAVAILABLE" {
+		t.Fatal("safe failure classification missing", failure)
+	}
+	api.fail = false
+	if err := o.finish(j, errStatusUnavailable, false); err != nil {
+		t.Fatal("terminal-only status recovery failed", err)
+	}
+	if o.healthy() == nil || !strings.Contains(api.list[0].Body, "PREPARING_STATUS_STATUS_UNAVAILABLE") {
+		t.Fatal("final update cleared admission failure or lost reason")
+	}
 }
 
 func TestIdlePollSkipsGitAndBackoff(t *testing.T) {
@@ -183,6 +194,9 @@ func TestLiveStatusBindingChangeHalts(t *testing.T) {
 	patches := api.patches
 	if err := o.beat(context.Background()); err == nil || api.patches != patches {
 		t.Fatal("changed status overwritten")
+	}
+	if err := o.finish(j, errStatusUnavailable, false); err == nil || api.patches != patches {
+		t.Fatal("terminal telemetry overwrote an identity conflict")
 	}
 }
 

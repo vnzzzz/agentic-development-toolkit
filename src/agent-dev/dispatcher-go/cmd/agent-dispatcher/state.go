@@ -44,18 +44,20 @@ type Policy struct {
 	Profiles           map[string]ExecutionProfile `json:"profiles,omitempty"`
 	LiveStatus         bool                        `json:"live_status,omitempty"`
 	PRPublication      *PRPublication              `json:"pr_publication,omitempty"`
+	PreparationSeconds int64                       `json:"preparation_seconds,omitempty"`
 }
 
 type Record struct {
-	TaskID    string     `json:"task_id"`
-	CommentID int64      `json:"comment_id"`
-	TaskSHA   string     `json:"task_sha256"`
-	State     string     `json:"state"`
-	Outcome   string     `json:"outcome,omitempty"`
-	Body      string     `json:"body,omitempty"`
-	Result    string     `json:"result,omitempty"`
-	RemoteID  int64      `json:"remote_id,omitempty"`
-	Advance   *PRAdvance `json:"advance,omitempty"`
+	TaskID    string       `json:"task_id"`
+	CommentID int64        `json:"comment_id"`
+	TaskSHA   string       `json:"task_sha256"`
+	State     string       `json:"state"`
+	Outcome   string       `json:"outcome,omitempty"`
+	Body      string       `json:"body,omitempty"`
+	Result    string       `json:"result,omitempty"`
+	RemoteID  int64        `json:"remote_id,omitempty"`
+	Advance   *PRAdvance   `json:"advance,omitempty"`
+	Failure   *TaskFailure `json:"failure,omitempty"`
 }
 
 // Rejected comments never reached reservation. Store only identity and a fixed reason.
@@ -189,6 +191,9 @@ func validatePolicy(p Policy, dir string) error {
 	if err := validateSession(p); err != nil {
 		return err
 	}
+	if p.PreparationSeconds < 0 || p.PreparationSeconds > 300 || (p.PreparationSeconds != 0 && !sessionMode(p)) {
+		return errors.New("invalid preparation budget")
+	}
 	if p.LiveStatus && !sessionMode(p) {
 		return errors.New("live status requires bounded worktree session")
 	}
@@ -312,6 +317,9 @@ func loadState(dir string) (Policy, *Journal, error) {
 			return p, nil, errors.New("invalid journal record")
 		}
 		seen[r.CommentID] = true
+		if !validTaskFailure(r) {
+			return p, nil, errors.New("invalid task failure metadata")
+		}
 		if err := validateAdvanceRecord(publicationForRecord(p, &j, r), r); err != nil {
 			return p, nil, err
 		}

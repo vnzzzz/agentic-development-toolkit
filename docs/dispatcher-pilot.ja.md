@@ -114,3 +114,7 @@ candidate captureは特殊index flag・intent-to-addを拒否し、clean filter�
 ### 既存PRのない新規開発（opt-in）
 
 coordinatorが意図したinput SHAに通常の作業branchを1本だけ作成し、Ownerが同じ限定sessionを初回承認する。`pr_publication.pr: 0` とexact開始SHAの `bootstrap_head`（上記branch/base/profileも指定）を設定。setup時にPR・dummy commit・task別branchは不要。最初の実質candidate advance前にbranchが開始SHAのまま、open PRなしを確認する。同じdurable expected-old push経路を利用しbootstrap resultは `pr_advance.pr: 0`。coordinatorが公開SHAを検証し承認済みbaseへ1つの実PRを作成する。以後のdevelopmentはPRがない間reservation前に待機し、最初の公開SHAでexact branchのopen同一repo PRを1件だけ発見、head/base照合し番号をprivate journalの `bound_pr` に永続固定する。固定policyは変更しない。後続advanceはそのPR番号のみ、close/drift/曖昧時に再探索・代替PR作成しない。no-change taskは初回advanceを消費しないが通常task上限を消費。不明pushは停止し再試行しない。DispatcherはPR自動作成をしない。初回branch/PRはcoordinatorが既存GitHub accessで管理する。repo write/read権限・実環境検証は引き続き明示前提。
+
+### 準備予算と失敗診断
+
+既定では従来通りtask timeoutは準備と実行を含む。限定worktree policyで `preparation_seconds`（1–300、未指定/0は従来挙動）を明示可能。PREPARING/RUNNING通知・branch取得・checkoutを別予算で行い、準備成功後に元の実行timeoutを開始する。絶対task/session期限・STOPは双方に適用しpublication/acceptance規則は変えない。不明実行時にprivate journalへ固定stage/reasonと経過msを保持（stderr、raw設定、任意error textなし）。観測した失敗段階であり根本原因の証明ではない。最終metadata通知は独立45秒。transport-only status失敗後も同一bound commentを再確認して最終通知を1回試行できるが、sticky admission failureを解除しない。identity conflictは上書きしない。remote障害ではstale statusが残り得るためlocal証跡を正本とし、不明sessionのreset/replayは禁止。

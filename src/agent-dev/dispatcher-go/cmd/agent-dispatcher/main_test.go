@@ -612,3 +612,32 @@ func TestSessionCatalogRequiresExplicitBound(t *testing.T) {
 		t.Fatal("duplicate heads accepted")
 	}
 }
+
+func TestSessionInspectionsNeverLazyFetch(t *testing.T) {
+	_, p, _, head := fixture(t)
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	// Intercept every Git call, including diff/status in the anchor and worker,
+	// and refuse any inspection not carrying the session's transport guards.
+	shim := "#!/bin/sh\n" +
+		"test \"$GIT_NO_LAZY_FETCH\" = 1 || exit 90\n" +
+		"test \"${GIT_ALLOW_PROTOCOL+x}\" = x && test -z \"$GIT_ALLOW_PROTOCOL\" || exit 91\n" +
+		"test \"$GIT_NO_REPLACE_OBJECTS\" = 1 || exit 92\n" +
+		"exec " + realGit + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(shim), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	p.ApprovedHeads = []string{head}
+	p.MaxTasks = 1
+	if actual, _, err := workspaceState(context.Background(), p); err != nil || actual != head {
+		t.Fatal("catalog inspection lost transport guards", err)
+	}
+	p.ApprovedHeads = nil
+	if _, _, err := workspaceState(context.Background(), p); err == nil {
+		t.Fatal("fixed workspace unexpectedly inherited catalog Git restrictions")
+	}
+}

@@ -117,6 +117,7 @@ func findStatus(all []Comment, p Policy, binding *StatusBinding, s statusSnapsho
 
 type liveObserver struct {
 	mu       sync.Mutex
+	gate     chan struct{}
 	api      statusRemote
 	p        Policy
 	id       int64
@@ -186,7 +187,7 @@ func openLiveObserver(ctx context.Context, dir string, p Policy, j *Journal, api
 			return nil, err
 		}
 	}
-	o := &liveObserver{api: api, p: p, id: id, snapshot: s}
+	o := &liveObserver{api: api, p: p, id: id, snapshot: s, gate: make(chan struct{}, 1)}
 	if err := o.phase(ctx, j, "STARTING", nil, ""); err != nil {
 		return nil, err
 	}
@@ -215,32 +216,62 @@ func (o *liveObserver) polled(candidates int) {
 	o.snapshot.Candidates = candidates
 }
 
-// Serialize status updates; the heartbeat sees only a copy of metadata,
-// never a concurrently modified journal or raw task/result body.
+// The gate serializes remote updates, but waiting for it is cancellable.
+// The metadata mutex never spans an API request.
+func (o *liveObserver) acquire(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case o.gate <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			o.release()
+			return err
+		}
+		return nil
+	}
+}
+
+func (o *liveObserver) release() { <-o.gate }
+
+func (o *liveObserver) fail() error {
+	o.mu.Lock()
+	o.failed = true
+	o.mu.Unlock()
+	return errStatusUnavailable
+}
+
+// Caller owns the gate. Copy metadata under a short lock before doing I/O.
 func (o *liveObserver) sendLocked(ctx context.Context) error {
+	o.mu.Lock()
 	if o.failed {
+		o.mu.Unlock()
 		return errStatusUnavailable
 	}
-	if ctx.Err() != nil {
-		return errStopped
+	if err := ctx.Err(); err != nil {
+		o.mu.Unlock()
+		return err
 	}
 	o.snapshot.HeartbeatAt = nowStamp()
-	body, err := o.snapshot.body()
+	snapshot := o.snapshot
+	o.mu.Unlock()
+	body, err := snapshot.body()
 	if err != nil {
-		o.failed = true
-		return errStatusUnavailable
+		return o.fail()
 	}
-	// Recheck the exact bot-owned target before editing; a changed or missing
-	// binding cannot be recreated or overwritten by a new status record.
+	// Recheck the exact bot-owned target before editing.
 	previous, err := o.api.fetch(ctx, o.id)
-	if err != nil || previous.ID != o.id || !statusIdentity(previous, o.p, o.snapshot) {
-		o.failed = true
-		return errStatusUnavailable
+	if err != nil || previous.ID != o.id || !statusIdentity(previous, o.p, snapshot) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return o.fail()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	c, err := o.api.patchStatus(ctx, o.id, body)
-	if err != nil || c.ID != o.id || c.Body != body || !statusIdentity(c, o.p, o.snapshot) {
-		o.failed = true
-		return errStatusUnavailable
+	if err != nil || c.ID != o.id || c.Body != body || !statusIdentity(c, o.p, snapshot) {
+		return o.fail()
 	}
 	return nil
 }
@@ -249,8 +280,15 @@ func (o *liveObserver) phase(ctx context.Context, j *Journal, phase string, t *T
 	if o == nil {
 		return nil
 	}
+	if err := o.acquire(ctx); err != nil {
+		return err
+	}
+	defer o.release()
 	o.mu.Lock()
-	defer o.mu.Unlock()
+	if o.failed {
+		o.mu.Unlock()
+		return errStatusUnavailable
+	}
 	before := o.snapshot
 	s := &o.snapshot
 	s.Phase, s.Reason = phase, reason
@@ -275,23 +313,24 @@ func (o *liveObserver) phase(ctx context.Context, j *Journal, phase string, t *T
 			s.BaseSHA = t.BaseSHA
 		}
 	}
-	if before == *s && phase != "STARTING" {
-		if o.failed {
-			return errStatusUnavailable
-		}
-		return nil
+	unchanged := before == *s && phase != "STARTING"
+	o.mu.Unlock()
+	if unchanged {
+		return ctx.Err()
 	}
 	return o.sendLocked(ctx)
 }
 
 func (o *liveObserver) beat(ctx context.Context) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	if err := o.acquire(ctx); err != nil {
+		return err
+	}
+	defer o.release()
 	return o.sendLocked(ctx)
 }
 
 func (o *liveObserver) heartbeat(ctx context.Context) func() {
-	stop := make(chan struct{})
+	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -301,8 +340,6 @@ func (o *liveObserver) heartbeat(ctx context.Context) func() {
 			select {
 			case <-ctx.Done():
 				return
-			case <-stop:
-				return
 			case <-ticker.C:
 				if err := o.beat(ctx); err != nil {
 					return
@@ -310,7 +347,7 @@ func (o *liveObserver) heartbeat(ctx context.Context) func() {
 			}
 		}
 	}()
-	return func() { close(stop); <-done }
+	return func() { cancel(); <-done }
 }
 
 // Final telemetry only; this context cannot admit or publish a task result.

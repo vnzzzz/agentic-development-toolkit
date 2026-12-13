@@ -4,7 +4,7 @@
 
 ## 目標アーキテクチャ
 
-**通常の開発ではOwnerがChatGPTとのみやりとりすればよい状態を目指す。** Ownerが範囲を限定したsessionを明示承認した後は、ChatGPTが実装・検証・review・後続taskを調整し、Ownerによるprompt転送、taskごとのworker起動、通常の技術報告の転記を不要にする。
+**Dispatcherは対応する任意のconsumer repositoryで選択できる開発手法の一つとする。** 選択時はChatGPTを通常の開発インターフェースにできる。手動開発・CLI直接利用・CIも引き続き利用でき、Feature導入だけでは委譲を有効化しない。 Ownerが範囲を限定したsessionを明示承認した後は、ChatGPTが実装・検証・review・後続taskを調整し、Ownerによるprompt転送、taskごとのworker起動、通常の技術報告の転記を不要にする。
 
 ```mermaid
 flowchart TD
@@ -20,7 +20,7 @@ flowchart TD
     G <--> S
 ```
 
-図は現行実装ではなく目標構成を示す。GitHubは永続的な調整・証跡の伝送路。Dispatcherはlocalで動作し、ChatGPTやGoal決定を置換しない。workerはOwner承認範囲で実行する。consumer固有のcommand・依存関係・data権限はconsumer repositoryが管理する。
+図は現行実装ではなく目標構成を示す。GitHubは永続的な調整・証跡の伝送路。Dispatcherはlocalで動作し、ChatGPTやGoal決定を置換しない。workerはOwner承認範囲で実行する。consumer固有のcommand・依存関係・branch/Issue・受入条件・data権限はconsumer repositoryまたはprivate local policyが管理する。Toolkitは特定のconsumer・言語・application・本番環境へ依存しない。最初のconsumerは統合検証先であり、製品固有contractではない。汎用testはそのconsumerから独立してcontractを検証する。
 
 再利用可能なsessionで複数の承認済みtaskを受け付け、承認済みexact commitの隔離worktreeを準備し、localで許可されたworker能力を選択して通常の技術報告を返し、task遷移時の状態を保全する。完了条件は、実装・実データ検証・review・後続対応の一連の流れで、手動prompt/結果転送、taskごとのworker準備、手動workspace切替が不要になること。pause/cancel、scope変更、merge、破壊的操作、本番、credential/admin、保護dataの承認はOwnerが保持する。session期限・task上限・明示停止・不明実行により無許可の継続を防ぐ。初回sessionの起動と承認は明示的に行う。新規server・DB service・Docker socket・自動起動は不要。
 
@@ -82,3 +82,5 @@ checkは非変更検査で、credential・CLI実効設定監査の代替では�
 限定worktree sessionでのみ `live_status: true` を設定できる（catalog例では有効）。private journalにrandom session IDと単一のbot作成・更新可能な `agent-dispatch-status/v1` commentを結び付ける。POST前に作成intentを永続化し、応答喪失はGETで照合し再POSTしない。immutable task/resultとは別にphase、session/policy identity、heartbeat、最終queue poll成功時刻、その時点の候補数（検証済みqueue件数ではない）、取得可能な実行task/SHA、件数、最終結果comment IDを保持する。prompt・command・report本文は含めない。同じcommentを遷移時と5分間隔（長時間task中も）で更新する。task実行中は最終pollが古くてもよい。heartbeatが10分を超えたらstale/unknownとし、稼働や成功の証明としない。STOP/期限後はmetadataのみの最終状態更新を1回行えるが、新task権限は付与しない。状態更新失敗で新規実行を停止し、reserve済みの不明実行はuncertain、永続化済み結果は既存journal規則で復旧する。crash時はstaleになり得る。更新前にcomment identityを確認し、不一致・欠損・作成不明は再作成せず停止。remote cancel・自動detached起動は未実装。
 
 idle pollも全comment snapshotと公開済みimmutable task/result証跡を照合するが、未処理task候補がある場合だけGit workspaceを検査する。待機間隔は30〜35秒、60〜65秒、以降120秒、実行後にreset。reserve前の読取失敗のみ制限付きbackoff、連続3回で停止。不明実行・result POSTの再試行なし。常駐採用前にconsumerでAPI token発行頻度・idle/active resourceを実測する。目標は明示opt-inのDevContainer内軽量daemonであり、新規server・DB service・Docker socketを追加しない。ChatGPTのactive turnによる証跡確認と任意の定期通知は受入判定とは別とする。
+
+status writerはcancel可能なgateで直列化し、metadata accessはnetwork I/Oを待たない。task期限はstatus writer待機とstatus requestの双方に適用する。

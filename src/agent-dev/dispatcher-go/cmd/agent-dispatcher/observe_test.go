@@ -185,3 +185,66 @@ func TestLiveStatusBindingChangeHalts(t *testing.T) {
 		t.Fatal("changed status overwritten")
 	}
 }
+
+type blockingStatusFixture struct {
+	*statusFixture
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (f *blockingStatusFixture) fetch(ctx context.Context, id int64) (Comment, error) {
+	if f.entered != nil {
+		close(f.entered)
+		select {
+		case <-ctx.Done():
+			return Comment{}, ctx.Err()
+		case <-f.release:
+		}
+	}
+	return f.statusFixture.fetch(ctx, id)
+}
+
+func TestStatusGateHonorsTaskDeadline(t *testing.T) {
+	dir, p, j, head := observedFixture(t)
+	api := &blockingStatusFixture{statusFixture: &statusFixture{fakeRemote: &fakeRemote{p: p}}}
+	o, err := openLiveObserver(context.Background(), dir, p, j, api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api.entered = make(chan struct{})
+	api.release = make(chan struct{})
+	done := make(chan error, 1)
+	go func() { done <- o.beat(context.Background()) }()
+	<-api.entered
+	defer func() {
+		close(api.release)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	phaseDone := make(chan error, 1)
+	go func() {
+		phaseDone <- o.phase(ctx, j, "PREPARING", &Task{ID: taskID, BaseSHA: head}, "")
+	}()
+	select {
+	case err := <-phaseDone:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal("expected deadline while waiting for status writer", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("phase ignored deadline while heartbeat blocked")
+	}
+	// Neither poll metadata nor the health check may wait for network I/O.
+	o.polled(1)
+	if err := o.healthy(); err != nil {
+		t.Fatal(err)
+	}
+	o.mu.Lock()
+	phase := o.snapshot.Phase
+	o.mu.Unlock()
+	if phase != "STARTING" {
+		t.Fatal("cancelled transition mutated phase", phase)
+	}
+}

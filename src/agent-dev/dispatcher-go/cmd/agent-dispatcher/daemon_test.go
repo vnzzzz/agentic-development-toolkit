@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -141,5 +143,81 @@ func TestDetachedFailureBeforeReadiness(t *testing.T) {
 		if err := launchDetached(cmd, 100*time.Millisecond); err == nil {
 			t.Fatal("unverified start accepted")
 		}
+	}
+}
+
+func TestDetachedPreflightChildHelper(t *testing.T) {
+	root := os.Getenv("DISPATCHER_TEST_PREFLIGHT")
+	if root == "" {
+		return
+	}
+	h, err := inheritedHandshake()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.close()
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	h.watch(ctx, cancel)
+	// runCommand creates its own process group; it must be cancelled by
+	// the dispatcher, not merely by signalling the launcher's group.
+	_, err = runCommand(ctx, 10*time.Second, 1024, root, os.Environ(), nil,
+		"/bin/sh", "-c", "echo started > started; sleep 3; echo survived > survived")
+	if err == nil || ctx.Err() == nil {
+		t.Fatal("preflight did not cancel", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "cancelled"), []byte("yes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDetachedStartupTimeoutCancelsOwnedPreflight(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	cmd := exec.Command(executable, "-test.run=^TestDetachedPreflightChildHelper$")
+	cmd.Env = append(os.Environ(), "DISPATCHER_TEST_PREFLIGHT="+root)
+	if err := launchDetached(cmd, time.Second); err == nil {
+		t.Fatal("unverified start accepted")
+	}
+	for _, file := range []string{"started", "cancelled"} {
+		if _, err := os.Stat(filepath.Join(root, file)); err != nil {
+			t.Fatal("missing preflight proof", file, err)
+		}
+	}
+	// Give a leaked command group time to write its sentinel.
+	time.Sleep(3 * time.Second)
+	if _, err := os.Stat(filepath.Join(root, "survived")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("preflight command survived", err)
+	}
+}
+
+func TestLauncherEOFBeforeReadinessCancels(t *testing.T) {
+	readyR, readyW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer readyR.Close()
+	ackR, ackW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &startupHandshake{ready: readyW, ack: ackR}
+	defer h.close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.watch(ctx, cancel)
+	_ = ackW.Close()
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("launcher EOF did not cancel preflight")
+	}
+	if err := <-h.ackResult; err == nil {
+		t.Fatal("EOF accepted as acknowledgement")
 	}
 }

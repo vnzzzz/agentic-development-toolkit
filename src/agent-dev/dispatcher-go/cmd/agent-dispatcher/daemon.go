@@ -14,6 +14,7 @@ import (
 )
 
 const startupLimit = 90 * time.Second
+const startupCleanupGrace = 20 * time.Second
 
 // No daemon PID is used as authority. The existing journal lock governs
 // execution, and STOP is the only operator cancellation mechanism.
@@ -94,6 +95,7 @@ type startupHandshake struct {
 	ready     *os.File
 	ack       *os.File
 	startedAt time.Time
+	ackResult chan error
 }
 
 func (h *startupHandshake) close() {
@@ -121,16 +123,34 @@ func inheritedHandshake() (*startupHandshake, error) {
 	return h, nil
 }
 
-// No task may begin before the initiating operator acknowledges authenticated
-// readiness. EOF, expiry, stop or cancellation aborts before task admission.
+// Start reading before any network preflight. If the initiating process
+// disappears or closes its pipe without acknowledging, cancel the session
+// context so runCommand can terminate and reap its own process groups.
+func (h *startupHandshake) watch(ctx context.Context, cancel context.CancelFunc) {
+	h.ackResult = make(chan error, 1)
+	go func() {
+		stop := context.AfterFunc(ctx, func() { _ = h.ack.Close() })
+		defer stop()
+		var ack [1]byte
+		_, err := io.ReadFull(h.ack, ack[:])
+		if err != nil || ack[0] != 'A' {
+			cancel()
+			h.ackResult <- errors.New("detached startup not acknowledged")
+			return
+		}
+		h.ackResult <- nil
+	}()
+}
+
+// No task may begin before authenticated readiness and acknowledgement.
 func (h *startupHandshake) confirm(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, startupLimit)
 	defer cancel()
+	if h.ackResult == nil {
+		h.watch(ctx, cancel)
+	}
 	deadline, _ := ctx.Deadline()
 	if err := h.ready.SetWriteDeadline(deadline); err != nil {
-		return err
-	}
-	if err := h.ack.SetReadDeadline(deadline); err != nil {
 		return err
 	}
 	stop := context.AfterFunc(ctx, h.close)
@@ -142,11 +162,15 @@ func (h *startupHandshake) confirm(ctx context.Context) error {
 	if _, err := h.ready.Write([]byte{'R'}); err != nil {
 		return errors.New("detached readiness unavailable")
 	}
-	var ack [1]byte
-	if _, err := io.ReadFull(h.ack, ack[:]); err != nil || ack[0] != 'A' || ctx.Err() != nil {
-		return errors.New("detached startup not acknowledged")
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-h.ackResult:
+		if err != nil {
+			return err
+		}
+		return ctx.Err()
 	}
-	return nil
 }
 
 func startDetached(dir string, wait time.Duration) error {
@@ -211,12 +235,10 @@ func launchDetached(cmd *exec.Cmd, timeout time.Duration) error {
 	_ = ackR.Close()
 	var ready [1]byte
 	if _, err := io.ReadFull(readyR, ready[:]); err != nil || ready[0] != 'R' || !time.Now().Before(deadline) {
-		// Never acknowledge a failed/expired startup. The child cannot admit
-		// tasks; terminate only the process group created by this launch.
+		// EOF cancels Go preflight; SIGTERM also reaches the initial shell
+		// wrapper. Give the dispatcher time to clean its own command groups.
 		_ = ackW.Close()
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		_ = cmd.Wait()
-		return errors.New("detached readiness not confirmed; inspect state")
+		return abortDetachedStartup(cmd)
 	}
 	if _, err := ackW.Write([]byte{'A'}); err != nil {
 		_ = ackW.Close()
@@ -231,4 +253,28 @@ func launchDetached(cmd *exec.Cmd, timeout time.Duration) error {
 		return errors.New("detached start accepted; handle release uncertain; inspect state")
 	}
 	return nil
+}
+
+// Called only before any acknowledgement was attempted. Do not immediately
+// SIGKILL the context watcher that owns separate preflight process groups.
+func abortDetachedStartup(cmd *exec.Cmd) error {
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	timer := time.NewTimer(startupCleanupGrace)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return errors.New("detached readiness not confirmed; inspect state")
+	case <-timer.C:
+	}
+	// A process ignoring graceful cancellation is not a clean startup failure.
+	// Kill only the newly spawned launch group; separately detached descendants
+	// cannot be guaranteed contained. Never claim successful cleanup.
+	_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+	}
+	return errors.New("detached startup cleanup uncertain; owner inspection required")
 }

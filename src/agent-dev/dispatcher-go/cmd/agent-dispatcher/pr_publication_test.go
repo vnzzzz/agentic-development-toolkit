@@ -286,3 +286,46 @@ func TestBootstrapBindingCannotPrecedeInitialEvidence(t *testing.T) {
 		t.Fatal("binding without initial evidence accepted")
 	}
 }
+
+func TestAdvanceGitConfigWithAppWrapperMappings(t *testing.T) {
+	_, p, _, _ := candidateFixture(t)
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The actual App wrapper adds these via GIT_CONFIG_COUNT. Test Git's
+	// effective configuration and real NUL output, not a fabricated string.
+	env := append(agentEnv(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=url.https://github.com/.insteadOf", "GIT_CONFIG_VALUE_0=git@github.com:",
+		"GIT_CONFIG_KEY_1=url.https://github.com/.insteadOf", "GIT_CONFIG_VALUE_1=ssh://git@github.com/")
+	prefix := []string{"--no-optional-locks", "-C", p.Workspace}
+	check := func() error {
+		return validateAdvanceGitConfig(context.Background(), p.Workspace, gitPath, env, prefix)
+	}
+	if err := check(); err != nil {
+		t.Fatal("App wrapper mappings rejected", err)
+	}
+	for _, pair := range [][2]string{
+		{"url.https://example.invalid/.insteadOf", "https://github.com/"},
+		{"url.https://example.invalid/.pushInsteadOf", "https://github.com/"},
+		{"url.https://github.com/.insteadOf", "https://github.com/"},
+		{"url.https://github.com/.insteadOf", "git@github.com:\nextra"},
+		{"push.pushOption", "fixture-option"},
+	} {
+		cmd := exec.Command(gitPath, "-C", p.Workspace, "config", "--local", "--add", pair[0], pair[1])
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+		if err := check(); err == nil {
+			t.Fatal("unsafe effective push configuration accepted", pair[0])
+		}
+		cmd = exec.Command(gitPath, "-C", p.Workspace, "config", "--local", "--unset-all", pair[0])
+		if err := cmd.Run(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := check(); err != nil {
+		t.Fatal("clean effective configuration rejected", err)
+	}
+}

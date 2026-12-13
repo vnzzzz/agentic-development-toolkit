@@ -50,23 +50,23 @@ func decodePublisherMetadata(body, marker string, out any) error {
 }
 
 type resultMetadata struct {
-	Version    int         `json:"version"`
-	Repo       string      `json:"repo"`
-	TaskID     string      `json:"task_id"`
-	CommentID  int64       `json:"comment_id"`
-	TaskSHA    string      `json:"task_sha256"`
-	Profile    string      `json:"profile"`
-	State      string      `json:"state"`
-	Outcome    string      `json:"outcome"`
-	NumTurns   int         `json:"num_turns"`
-	ResultSHA  string      `json:"result_sha256"`
-	DisplaySHA string      `json:"display_sha256"`
-	BaseSHA    string      `json:"base_sha"`
-	PolicySHA  string      `json:"policy_sha256"`
-	Branch     string      `json:"branch,omitempty"`
-	ExitCode   *int        `json:"exit_code,omitempty"`
-	Candidate  *Candidate  `json:"candidate,omitempty"`
-	Advance    *PRAdvance  `json:"pr_advance,omitempty"`
+	Version    int        `json:"version"`
+	Repo       string     `json:"repo"`
+	TaskID     string     `json:"task_id"`
+	CommentID  int64      `json:"comment_id"`
+	TaskSHA    string     `json:"task_sha256"`
+	Profile    string     `json:"profile"`
+	State      string     `json:"state"`
+	Outcome    string     `json:"outcome"`
+	NumTurns   int        `json:"num_turns"`
+	ResultSHA  string     `json:"result_sha256"`
+	DisplaySHA string     `json:"display_sha256"`
+	BaseSHA    string     `json:"base_sha"`
+	PolicySHA  string     `json:"policy_sha256"`
+	Branch     string     `json:"branch,omitempty"`
+	ExitCode   *int       `json:"exit_code,omitempty"`
+	Candidate  *Candidate `json:"candidate,omitempty"`
+	Advance    *PRAdvance `json:"pr_advance,omitempty"`
 }
 
 func parseResultMetadata(body string) (resultMetadata, error) {

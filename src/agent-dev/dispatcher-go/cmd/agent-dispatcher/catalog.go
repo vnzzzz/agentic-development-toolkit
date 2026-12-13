@@ -21,6 +21,8 @@ type ExecutionProfile struct {
 	ValidationCommands []string `json:"validation_commands,omitempty"`
 	Argv               []string `json:"argv,omitempty"`
 	SourcePath         string   `json:"source_path,omitempty"`
+	CodexExecutable    string   `json:"codex_executable,omitempty"`
+	CodexHome          string   `json:"codex_home,omitempty"`
 }
 
 var profileNameRE = regexp.MustCompile("^[a-z][a-z0-9-]{0,63}$")
@@ -35,7 +37,7 @@ func (s ExecutionProfile) legacy(p Policy) Policy {
 }
 
 func (s ExecutionProfile) seconds() int64 {
-	if s.Mode == "command" {
+	if s.Mode == "command" || s.Mode == "codex-readonly" {
 		return s.MaxSeconds
 	}
 	return profileSeconds(s.legacy(Policy{}))
@@ -94,6 +96,15 @@ func validateCatalog(p Policy) error {
 			s.SourcePath == ".." || startsOutside(s.SourcePath) || len(s.SourcePath) > 256 ||
 			strings.ContainsAny(s.SourcePath, "\x00\r\n:")) {
 			return errors.New("invalid worktree source path")
+		}
+		if s.Mode == "codex-readonly" {
+			if err := validateCodexProfile(p, s); err != nil {
+				return err
+			}
+			continue
+		}
+		if s.CodexExecutable != "" || s.CodexHome != "" {
+			return errors.New("Codex fields require codex-readonly mode")
 		}
 		if s.Mode != "command" {
 			if len(s.Argv) != 0 {
@@ -174,5 +185,5 @@ func executeCommand(ctx context.Context, p Policy, t Task, s ExecutionProfile, e
 }
 
 func completedOutcome(outcome string) bool {
-	return outcome == "GOAL_CLI_OK" || outcome == "COMMAND_EXITED"
+	return outcome == "GOAL_CLI_OK" || outcome == "COMMAND_EXITED" || outcome == "CODEX_CLI_OK"
 }

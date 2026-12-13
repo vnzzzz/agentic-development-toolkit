@@ -26,7 +26,7 @@ flowchart TD
 
 ## 現行contract
 
-Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。現行は設定済み1 repository/Issueとexact workspace HEADに対応する。限定worktree sessionは固定local commit catalogまたは明示承認branch scopeを利用できる。限定worktree sessionでnamed execution profileを利用できる。通常開発profile、local Codex adapterは未実装。旧試作のjournalを再利用・resetしない。
+Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。現行は設定済み1 repository/Issueとexact workspace HEADに対応する。限定worktree sessionは固定local commit catalogまたは明示承認branch scopeを利用できる。限定worktree sessionでnamed execution profileを利用できる。通常開発/write profileは未実装。下記Codex read-only adapterは実環境検証前のcandidate。旧試作のjournalを再利用・resetしない。
 
 実行ファイルはLinux単一processで既存Git・Claude・GitHub App wrapperを利用する。導入・build・releaseは[Feature contract](dev-container-feature.ja.md)、credential範囲・trust boundaryは[GitHub App認証](github-agent-identity.ja.md)と[Security](../SECURITY.ja.md)を正本とする。同一UID実行・CLI permissionはOS sandboxではない。別sessionの子孫停止は保証しない。
 
@@ -88,3 +88,9 @@ status writerはcancel可能なgateで直列化し、metadata accessはnetwork I
 ### 実行証跡と受入
 
 新規resultは `base_sha`（受理した入力commit）、`policy_sha256`（固定local policy digest）、branch scope時は `branch` を含む。v2 result metadataの追加であり、task schemaや保存済みresultは変更しない。旧resultは元task commentとdigestで検証できるが、欠けたmetadataを捏造しない。resultは実行証跡であり品質受入判定ではない。調整側のcontractは[受入・差し戻し](dispatcher-acceptance.ja.md)を参照。
+
+### 任意のCodex read-only profile
+
+限定named catalogの `mode: "codex-readonly"` は `max_seconds` (1〜14400)、信頼済み絶対 `codex_executable`、anchor workspace外のcanonical private (0700) `codex_home` を必須とする。argv、source_path、validation_commands、max_turnsなし。opt-in前にoperatorが専用homeの認証と実効user/project/managed設定・rules・plugin・hook・MCPを監査し、未監査の通常interactive homeを流用しない。Dispatcherはcredentialを複製/発行しない。`codex exec --json --sandbox read-only --ephemeral -c 'approval_policy="never"' -` に限定promptをstdinで渡し、明示CODEX_HOMEと既存最小agent環境（CLAUDE_CONFIG_DIR、ambient GitHub/API tokenなし）を使用。CLI設定は実効動作に影響し得る。独立sandboxではなくread-only command sandboxも外部tool副作用なしの証明ではない。bypass flag・auto approval・write modeなし。[公式CLI reference](https://developers.openai.com/codex/cli/reference)・[upstream JSONL event types](https://github.com/openai/codex/blob/main/codex-rs/exec/src/exec_events.rs)参照。
+
+制限内final message、error/declined command/未対応外部・write itemなしの完結single-turn JSONL、CLI正常exit 0、exact workspace不変のときのみ `CODEX_CLI_OK` とする。品質受入・全command合格の証明ではない。不正/未知event・timeout・signal・drift・不明結果は既存journal規則で停止。transcript検査は実行後証跡であり予防隔離ではない。unit fixtureと導入CLI help検査は実認証model/sandbox testではない。採用前に信頼済みconsumerで実効設定・sandbox enforcementを検証する。local development/write adapter・自動commit/pushは追加しない。

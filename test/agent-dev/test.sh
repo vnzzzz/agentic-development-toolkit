@@ -4,6 +4,11 @@ trap 'printf "ERROR: Feature test failed at line %s: %s\\n" "$LINENO" "$BASH_COM
 
 claude --version >/dev/null
 codex --version >/dev/null
+# Verify the installed CLI supports the bounded noninteractive adapter contract.
+codex_exec_help=$(codex exec --help)
+for flag in --json --sandbox --ephemeral --config; do
+  grep -Fq -- "$flag" <<<"$codex_exec_help"
+done
 claude plugin --help >/dev/null
 codex plugin --help >/dev/null
 gh --version >/dev/null

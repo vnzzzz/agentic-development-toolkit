@@ -1,0 +1,163 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Explicit opt-in local executable and dedicated private Codex home. This
+// does not configure or elevate the user's ordinary Codex installation.
+// The operator must audit effective project/user/managed configuration.
+func validateCodexProfile(p Policy, s ExecutionProfile) error {
+	if s.MaxSeconds < 1 || s.MaxSeconds > 14400 || s.MaxTurns != 0 ||
+		len(s.ValidationCommands) != 0 || len(s.Argv) != 0 || s.SourcePath != "" ||
+		!filepath.IsAbs(s.CodexExecutable) || filepath.Clean(s.CodexExecutable) != s.CodexExecutable {
+		return errors.New("invalid codex-readonly bounds")
+	}
+	info, err := os.Stat(s.CodexExecutable)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return errors.New("invalid trusted Codex executable")
+	}
+	if err := canonicalDir(s.CodexHome); err != nil {
+		return errors.New("canonical private Codex home required")
+	}
+	rel, err := filepath.Rel(p.Workspace, s.CodexHome)
+	if err != nil || (rel != ".." && !startsOutside(rel)) {
+		return errors.New("Codex home must be outside workspace")
+	}
+	return nil
+}
+
+func codexArgs() []string {
+	return []string{"exec", "--json", "--sandbox", "read-only", "--ephemeral",
+		"-c", `approval_policy="never"`, "-"}
+}
+
+func codexEnv(env []string, home string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, v := range env {
+		if strings.HasPrefix(v, "CLAUDE_CONFIG_DIR=") || strings.HasPrefix(v, "CODEX_HOME=") {
+			continue
+		}
+		out = append(out, v)
+	}
+	return append(out, "CODEX_HOME="+home)
+}
+
+func executeCodex(ctx context.Context, p Policy, t Task, s ExecutionProfile, env []string) (Terminal, error) {
+	if err := validateCodexProfile(p, s); err != nil || t.Timeout < 1 || t.Timeout > s.MaxSeconds {
+		return Terminal{}, errors.New("task outside local Codex profile")
+	}
+	// Never interpolate a remote prompt into flags or a shell command.
+	prompt := "Inspect the exact checked-out commit. Do not edit files, use external services, request elevated permissions, or change Git state. Report findings and evidence, including failures.\n\nTask:\n" + t.Prompt
+	data, err := runCommand(ctx, time.Duration(t.Timeout)*time.Second, 16<<20,
+		p.Workspace, codexEnv(env, s.CodexHome), []byte(prompt), s.CodexExecutable, codexArgs()...)
+	if err != nil {
+		return Terminal{}, err
+	}
+	return parseCodexTerminal(data)
+}
+
+// Strict bounded single-turn completion evidence. Unknown events or
+// observed external/write tools fail closed, but transcript inspection
+// is not a preventative sandbox or proof no external side effect occurred.
+func parseCodexTerminal(data []byte) (Terminal, error) {
+	var terminal Terminal
+	lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
+	thread, turn, completed := false, false, false
+	pending := map[string]string{}
+	seen := map[string]bool{}
+	answer := ""
+	for i, line := range lines {
+		var e struct {
+			Type     string `json:"type"`
+			ThreadID string `json:"thread_id"`
+			Item     struct {
+				ID     string `json:"id"`
+				Type   string `json:"type"`
+				Text   string `json:"text"`
+				Status string `json:"status"`
+				Exit   *int   `json:"exit_code"`
+			} `json:"item"`
+			Usage json.RawMessage `json:"usage"`
+		}
+		if err := decodeJSON(line, &e); err != nil || completed {
+			return terminal, errors.New("invalid Codex event stream")
+		}
+		switch e.Type {
+		case "thread.started":
+			if i != 0 || e.ThreadID == "" {
+				return terminal, errors.New("invalid Codex thread")
+			}
+			thread = true
+		case "turn.started":
+			if !thread || turn {
+				return terminal, errors.New("invalid Codex turn")
+			}
+			turn = true
+		case "turn.failed", "error":
+			return terminal, errors.New("Codex reported failure")
+		case "turn.completed":
+			var usage struct {
+				Input  *int64 `json:"input_tokens"`
+				Output *int64 `json:"output_tokens"`
+			}
+			if !turn || i != len(lines)-1 || len(pending) != 0 ||
+				json.Unmarshal(e.Usage, &usage) != nil || usage.Input == nil || usage.Output == nil ||
+				*usage.Input < 0 || *usage.Output < 0 ||
+				len(answer) > 16384 || strings.TrimSpace(answer) == "" {
+				return terminal, errors.New("incomplete Codex turn")
+			}
+			completed = true
+		case "item.started", "item.updated", "item.completed":
+			if !turn || e.Item.ID == "" || seen[e.Item.ID] {
+				return terminal, errors.New("invalid Codex item")
+			}
+			switch e.Item.Type {
+			case "agent_message", "reasoning", "todo_list", "command_execution":
+			default:
+				return terminal, errors.New("unsupported or external Codex item")
+			}
+			if old, ok := pending[e.Item.ID]; ok && old != e.Item.Type {
+				return terminal, errors.New("Codex item identity changed")
+			}
+			if e.Type == "item.started" {
+				if _, ok := pending[e.Item.ID]; ok {
+					return terminal, errors.New("duplicate Codex item start")
+				}
+				pending[e.Item.ID] = e.Item.Type
+			} else if e.Type == "item.updated" {
+				if _, ok := pending[e.Item.ID]; !ok {
+					return terminal, errors.New("Codex update without start")
+				}
+			} else {
+				if e.Item.Type == "command_execution" {
+					if e.Item.Status == "declined" {
+						return terminal, errPermissionDenied
+					}
+					if _, ok := pending[e.Item.ID]; !ok || e.Item.Exit == nil ||
+						(e.Item.Status != "completed" && e.Item.Status != "failed") {
+						return terminal, errors.New("incomplete Codex command evidence")
+					}
+				}
+				delete(pending, e.Item.ID)
+				seen[e.Item.ID] = true
+				if e.Item.Type == "agent_message" {
+					answer = e.Item.Text
+				}
+			}
+		default:
+			return terminal, errors.New("unknown Codex event")
+		}
+	}
+	if !completed {
+		return terminal, errors.New("missing Codex terminal turn")
+	}
+	return Terminal{Codex: true, Turns: 1, Result: answer}, nil
+}

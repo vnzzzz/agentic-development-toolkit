@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -75,9 +76,17 @@ func nulPaths(data []byte) ([]string, error) {
 // Use an alternate index, never the worker's index. The fixed identity is
 // explicitly local and does not impersonate the Owner or an App bot.
 func candidateGit(ctx context.Context, workspace, index string, args ...string) ([]byte, error) {
+	data, code, err := candidateGitExit(ctx, workspace, index, args...)
+	if err != nil || code != 0 {
+		return nil, errors.New("candidate Git command failed")
+	}
+	return data, nil
+}
+
+func candidateGitExit(ctx context.Context, workspace, index string, args ...string) ([]byte, int, error) {
 	path, err := exec.LookPath("git")
 	if err != nil {
-		return nil, err
+		return nil, -1, err
 	}
 	env := append(agentEnv(), "GIT_INDEX_FILE="+index, "GIT_LITERAL_PATHSPECS=1",
 		"GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_NO_REPLACE_OBJECTS=1", "GIT_TERMINAL_PROMPT=0",
@@ -86,7 +95,7 @@ func candidateGit(ctx context.Context, workspace, index string, args ...string) 
 	prefix := []string{"--no-optional-locks", "-C", workspace,
 		"-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false",
 		"-c", "core.fsmonitor=false", "-c", "core.splitIndex=false", "-c", "commit.gpgSign=false"}
-	return runCommand(ctx, 120*time.Second, 16<<20, workspace, env, nil, path, append(prefix, args...)...)
+	return runCommandExit(ctx, 120*time.Second, 16<<20, workspace, env, nil, path, append(prefix, args...)...)
 }
 
 // Only regular-file additions, modifications and deletions are exported in
@@ -131,7 +140,22 @@ func buildCandidate(ctx context.Context, p Policy, t Task, scopes []string) (Can
 	if err != nil || strings.TrimSpace(string(ref)) != "HEAD" {
 		return out, errors.New("candidate worktree no longer detached")
 	}
-	staged, err := sessionGit(ctx, p.Workspace, "diff", "--cached", "--name-only", "-z", "--no-renames", t.BaseSHA, "--")
+	// A staged diff alone misses assume-unchanged and skip-worktree flags.
+	// Reject nonordinary index entries before inspecting working-tree changes.
+	flags, err := sessionGit(ctx, p.Workspace, "-c", "core.fsmonitor=false", "ls-files", "-v", "-z")
+	if err != nil {
+		return out, err
+	}
+	names, err := nulPaths(flags)
+	if err != nil {
+		return out, err
+	}
+	for _, name := range names {
+		if !strings.HasPrefix(name, "H ") {
+			return out, errors.New("unsupported worker index flags; review required")
+		}
+	}
+	staged, err := sessionGit(ctx, p.Workspace, "-c", "core.fsmonitor=false", "diff", "--cached", "--ita-visible-in-index", "--name-only", "-z", "--no-renames", t.BaseSHA, "--")
 	if err != nil || len(staged) != 0 {
 		return out, errors.New("worker changed index; review required")
 	}
@@ -140,7 +164,7 @@ func buildCandidate(ctx context.Context, p Policy, t Task, scopes []string) (Can
 		{"diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", t.BaseSHA, "--"},
 		{"ls-files", "--others", "--exclude-standard", "-z"},
 	} {
-		data, err := sessionGit(ctx, p.Workspace, args...)
+		data, err := sessionGit(ctx, p.Workspace, append([]string{"-c", "core.fsmonitor=false", "-c", "core.ignoreStat=false"}, args...)...)
 		if err != nil {
 			return out, err
 		}
@@ -191,7 +215,7 @@ func buildCandidate(ctx context.Context, p Policy, t Task, scopes []string) (Can
 		return out, err
 	}
 	// Verify the actual index delta, not the worker's reported changes.
-	raw, err := git("diff", "--cached", "--raw", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", t.BaseSHA, "--")
+	raw, err := git("diff", "--cached", "--raw", "--no-abbrev", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", t.BaseSHA, "--")
 	if err != nil {
 		return out, err
 	}
@@ -200,11 +224,30 @@ func buildCandidate(ctx context.Context, p Policy, t Task, scopes []string) (Can
 		return out, errors.New("candidate index does not match observed changes")
 	}
 	regularMode := func(mode string) bool { return mode == "000000" || mode == "100644" || mode == "100755" }
+	var stagedTotal int64
 	for i := 0; i < len(entries); i += 2 {
 		fields := strings.Fields(strings.TrimPrefix(entries[i], ":"))
 		if len(fields) != 5 || !regularMode(fields[0]) || !regularMode(fields[1]) ||
 			!changed[entries[i+1]] || !candidatePathAllowed(entries[i+1], scopes) {
 			return out, errors.New("unsupported or out-of-scope candidate tree change")
+		}
+		if fields[1] != "000000" {
+			if !shaRE.MatchString(fields[3]) {
+				return out, errors.New("invalid staged blob identity")
+			}
+			kind, err := git("cat-file", "-t", fields[3])
+			if err != nil || strings.TrimSpace(string(kind)) != "blob" {
+				return out, errors.New("candidate object is not a blob")
+			}
+			data, err := git("cat-file", "-s", fields[3])
+			size, parseErr := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+			if err != nil || parseErr != nil || size < 0 || size > 2<<20 {
+				return out, errors.New("staged candidate blob exceeds limit or is unavailable")
+			}
+			stagedTotal += size
+			if stagedTotal > 16<<20 {
+				return out, errors.New("staged candidate bytes exceed limit")
+			}
 		}
 		delete(changed, entries[i+1])
 	}
@@ -230,8 +273,15 @@ func buildCandidate(ctx context.Context, p Policy, t Task, scopes []string) (Can
 	if ctx.Err() != nil {
 		return Candidate{}, ctx.Err()
 	}
+	// Reject symbolic refs, including dangling ones. --no-deref also
+	// prevents a concurrent symbolic ref from redirecting the update.
+	// The trusted repository must not have concurrent ref writers in this namespace.
+	_, code, err := candidateGitExit(ctx, p.Workspace, index, "symbolic-ref", "-q", out.Ref)
+	if err != nil || code != 1 {
+		return Candidate{}, errors.New("candidate ref is symbolic or unavailable")
+	}
 	// No replace, force, branch checkout or push. Retain once by CAS.
-	if _, err := git("update-ref", out.Ref, out.SHA, strings.Repeat("0", 40)); err != nil {
+	if _, err := git("update-ref", "--no-deref", out.Ref, out.SHA, strings.Repeat("0", 40)); err != nil {
 		return Candidate{}, errors.New("candidate ref conflict or unavailable")
 	}
 	check, err := git("rev-parse", out.Ref, out.Ref+"^", out.Ref+"^{tree}", "HEAD")

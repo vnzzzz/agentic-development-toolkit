@@ -407,6 +407,8 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 	outcome := "GOAL_CLI_OK"
 	if terminal.CommandExit != nil {
 		outcome = "COMMAND_EXITED"
+	} else if terminal.Codex {
+		outcome = "CODEX_CLI_OK"
 	} else if terminal.Candidate != nil {
 		outcome = "DEVELOPMENT_NO_CHANGE"
 		if terminal.Candidate.SHA != "" {

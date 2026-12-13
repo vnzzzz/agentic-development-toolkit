@@ -26,7 +26,7 @@ flowchart TD
 
 ## 現行contract
 
-Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。現行は設定済み1 repository/Issueとexact workspace HEADに対応する。限定worktree sessionは固定local commit catalogまたは明示承認branch scopeを利用できる。限定worktree sessionでnamed execution profileを利用できる。下記local development candidate profileは検証前。Codex adapterは別変更。旧試作のjournalを再利用・resetしない。
+Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。現行は設定済み1 repository/Issueとexact workspace HEADに対応する。限定worktree sessionは固定local commit catalogまたは明示承認branch scopeを利用できる。限定worktree sessionでnamed execution profileを利用できる。下記Codex read-only adapterとlocal development candidate profileは実環境検証前のcandidate。旧試作のjournalを再利用・resetしない。
 
 実行ファイルはLinux単一processで既存Git・Claude・GitHub App wrapperを利用する。導入・build・releaseは[Feature contract](dev-container-feature.ja.md)、credential範囲・trust boundaryは[GitHub App認証](github-agent-identity.ja.md)と[Security](../SECURITY.ja.md)を正本とする。同一UID実行・CLI permissionはOS sandboxではない。別sessionの子孫停止は保証しない。
 
@@ -89,6 +89,12 @@ status writerはcancel可能なgateで直列化し、metadata accessはnetwork I
 
 新規resultは `base_sha`（受理した入力commit）、`policy_sha256`（固定local policy digest）、branch scope時は `branch` を含む。v2 result metadataの追加であり、task schemaや保存済みresultは変更しない。旧resultは元task commentとdigestで検証できるが、欠けたmetadataを捏造しない。resultは実行証跡であり品質受入判定ではない。調整側のcontractは[受入・差し戻し](dispatcher-acceptance.ja.md)を参照。
 
+### 任意のCodex read-only profile
+
+限定named catalogの `mode: "codex-readonly"` は `max_seconds` (1〜14400)、信頼済み絶対 `codex_executable`、anchor workspace外のcanonical private (0700) `codex_home` を必須とする。argv、source_path、validation_commands、max_turnsなし。opt-in前にoperatorが専用homeの認証と実効user/project/managed設定・rules・plugin・hook・MCPを監査し、未監査の通常interactive homeを流用しない。Dispatcherはcredentialを複製/発行しない。`codex exec --json --sandbox read-only --ephemeral -c 'approval_policy="never"' -` に限定promptをstdinで渡し、明示CODEX_HOMEと既存最小agent環境（CLAUDE_CONFIG_DIR、ambient GitHub/API tokenなし）を使用。CLI設定は実効動作に影響し得る。独立sandboxではなくread-only command sandboxも外部tool副作用なしの証明ではない。bypass flag・auto approval・write modeなし。[公式CLI reference](https://developers.openai.com/codex/cli/reference)・[upstream JSONL event types](https://github.com/openai/codex/blob/main/codex-rs/exec/src/exec_events.rs)参照。
+
+制限内final message、error/declined command/未対応外部・write itemなしの完結single-turn JSONL、CLI正常exit 0、exact workspace不変のときのみ `CODEX_CLI_OK` とする。品質受入・全command合格の証明ではない。不正/未知event・timeout・signal・drift・不明結果は既存journal規則で停止。transcript検査は実行後証跡であり予防隔離ではない。unit fixtureと導入CLI help検査は実認証model/sandbox testではない。採用前に信頼済みconsumerで実効設定・sandbox enforcementを検証する。local development/write adapter・自動commit/pushは追加しない。
+
 ### Local development candidate profile（opt-in）
 
 限定named catalogで `mode: "goal-development"` を明示し、`max_seconds` (1〜14400)、`max_turns` (1〜200)、`write_paths` (1〜64、exact相対file pathまたは末尾slash付きdirectory prefix)、任意のlocal literal `validation_commands` (0〜32) を設定する。既存Claude print/permission contractにEdit/Writeを追加。scopeは実行後のexport検査であり予防filesystem sandboxではない。operatorが実効設定・信頼済みcommand、Git filter、codeを監査する。legacy top-level development modeなし。保護data・本番権限を使わない。workerはtask worktreeを受理SHAのdetached状態、実index不変で保持し、commit/push/ref変更しない。
@@ -96,3 +102,5 @@ status writerはcancel可能なgateで直列化し、metadata accessはnetwork I
 CLI正常完了後、Dispatcherが観測したtracked/untracked変更をlocal scopeと照合（ignored untrackedはexport対象外）、regular fileに限定（128 file、各2 MiB、合計16 MiB、diff上限）、別temporary indexで対象pathのみstageし実delta検査、exact inputを唯一のparentとするcandidate commitを生成、`refs/agent-dispatcher/candidates/<task_id>` にcreate-only update-refとreadbackで保持する。固定local candidate identityはOwner/GitHub App identityではない。capture自体は元HEAD/index・anchor workspaceを意図的に変更しない。不明時もlocal object/worktree/refを保全、reset/replayしない。信頼済みGit設定・同一UID実行のため他副作用なしの証明ではない。[git commit-tree](https://git-scm.com/docs/git-commit-tree)・[git read-tree](https://git-scm.com/docs/git-read-tree)参照。
 
 `DEVELOPMENT_READY` はcandidate SHA/tree/ref/diff digest/file件数をresultに含み、raw sourceやremote output SHAではない。`DEVELOPMENT_NO_CHANGE` はcandidateなし。受入判定ではない。capture失敗は不明として後続停止。自動push・PR作成・patch伝送・新GitHub権限なし。別途承認されたpublication手順ができるまでChatGPTはGitHub経由でlocal candidateを独立検査できないため、当面はOwner明示のlocal確認/転送とする。release前に実agent/edit permission・candidate整合・resourceをconsumerで検証する。
+
+candidate captureは特殊index flag・intent-to-addを拒否し、clean filter適用後の実stage blob type/sizeを検査、既存symbolic candidate refを拒否して非dereferenceで保持する。candidate namespaceに外部同時ref writerがいない前提であり、悪意ある同一UID processからの隔離ではない。

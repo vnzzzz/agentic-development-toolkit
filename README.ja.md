@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-Claude CodeとCodexを使う開発環境を共通化するDev Container Feature `agent-dev`を管理するリポジトリです。
+Owner主体のChatGPT・GitHub・ローカルエージェントによる対話中心の開発を実現する共通基盤です。[最上位の開発目的と設計原則](docs/development-purpose.ja.md)を参照してください。Dev Container Feature `agent-dev`で共通開発環境を提供します。
 
 `agent-dev`は、Claude Code / Codex CLI、GitHub CLI、[vnzzzz/agent-skills](https://github.com/vnzzzz/agent-skills)、GitHub App認証用コマンドなどを共通構成でDev Containerへ導入・設定します。プロジェクト固有のランタイムや依存関係、サービス設定は各プロジェクトで管理します。
 

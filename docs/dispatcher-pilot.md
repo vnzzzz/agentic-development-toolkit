@@ -2,27 +2,9 @@
 
 [日本語](dispatcher-pilot.ja.md)
 
-## Target architecture
+## Purpose and scope
 
-**The Dispatcher is an optional development workflow for any compatible consumer repository.** When selected, the Owner can use ChatGPT as the routine interface. Manual local development, direct CLI use and CI remain supported; installing the Feature does not activate delegation. After an explicit, bounded session approval, ChatGPT coordinates implementation, validation, review and subsequent tasks without the Owner relaying prompts, starting a worker for every task, or copying ordinary technical reports.
-
-```mermaid
-flowchart TD
-    O["Owner: goals, priorities, approval, intervention"] <--> C["ChatGPT: planning, implementation, delegation, review"]
-    C <--> G["GitHub: issues, PRs, CI, review, task/result transport"]
-    subgraph D["Trusted consumer Dev Container"]
-        S["Dispatcher: session, task and workspace lifecycle"]
-        A["Claude Code: implementation and validation"]
-        B["Codex CLI: implementation and independent validation"]
-        S <--> A
-        S <--> B
-    end
-    G <--> S
-```
-
-This diagram describes the target, not the current implementation. GitHub is the durable coordination and evidence channel. The Dispatcher runs locally; it does not replace ChatGPT or decide project goals. Workers execute within the Owner-approved scope. Consumer-specific commands, dependencies, branch/issue choices, acceptance criteria and data permissions belong to the consumer repository or its private local policy. Toolkit must not depend on a particular consumer, language, application, or production environment. A first consumer is an integration test, not a product-specific contract. Generic tests must exercise the contract independently of that consumer.
-
-A reusable session should admit multiple authorized tasks, prepare isolated worktrees at exact approved commits, select locally authorized worker capabilities, return ordinary technical reports and preserve state across task transitions. The acceptance test is an end-to-end development sequence (implementation, real-data validation, review and follow-up) without manual prompt or result relay, per-task worker setup or manual workspace switching. The Owner retains pause/cancel, scope changes, merge, destructive operations, production, credential/admin and protected-data approvals. Session expiry, task limits, explicit stop and ambiguous execution must prevent unapproved continuation. The initial session authorization remains explicit. The target is one low-resource container-local daemon with opt-in lifecycle launch; no new server, DB service or Docker socket. ChatGPT checks evidence on active turns; optional scheduled notification is distinct from acceptance.
+Follow the [governing development purpose](development-purpose.md). The Dispatcher is an optional, low-resource, container-local task transport and execution mechanism, not the project coordinator or exclusive Owner interface. Consumer commands, dependencies, acceptance criteria and data permissions belong to the consumer repository or private local policy; no consumer-specific dependency or new server, database service or Docker socket is required. See [acceptance](dispatcher-acceptance.md) for end-to-end evidence and [lifecycle](dispatcher-lifecycle.md) for session operation.
 
 ## Current contract
 

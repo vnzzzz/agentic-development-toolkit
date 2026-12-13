@@ -185,7 +185,7 @@ func reconcileAdvance(ctx context.Context, dir string, p Policy, j *Journal, r R
 	if err := requirePRHead(ctx, p, r.Advance.NewSHA, api); err != nil {
 		return errors.New("PR advance uncertain or conflicting; no retry")
 	}
-	r.State = "READY"
+	r.State, r.Failure = "READY", nil
 	return transition(dir, j, r)
 }
 

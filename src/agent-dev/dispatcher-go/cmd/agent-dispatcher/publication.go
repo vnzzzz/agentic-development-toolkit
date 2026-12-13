@@ -40,6 +40,7 @@ func publicationSnapshot(all []Comment, j *Journal, p Policy, r Record) (int64, 
 // Bounded GET-only reconciliation tolerates delayed visibility and transient
 // reads. Never repeat POST, even when all reads report no matching comment.
 func confirmPublication(ctx context.Context, j *Journal, p Policy, r Record, api remote, expected int64) (int64, error) {
+	var lastErr error
 	for i := 0; i < 3; i++ {
 		if i != 0 {
 			if err := waitForRead(ctx, time.Duration(i)*time.Second); err != nil {
@@ -48,8 +49,13 @@ func confirmPublication(ctx context.Context, j *Journal, p Policy, r Record, api
 		}
 		all, err := api.comments(ctx)
 		if err != nil {
-			return 0, err
+			if !readRetryable(err) || ctx.Err() != nil {
+				return 0, err
+			}
+			lastErr = err
+			continue
 		}
+		lastErr = nil
 		found, err := publicationSnapshot(all, j, p, r)
 		if err != nil {
 			return 0, err
@@ -60,6 +66,9 @@ func confirmPublication(ctx context.Context, j *Journal, p Policy, r Record, api
 			}
 			return found, nil
 		}
+	}
+	if lastErr != nil {
+		return 0, lastErr
 	}
 	return 0, errResultAbsent
 }
@@ -126,6 +135,9 @@ func publish(parent context.Context, dir string, j *Journal, p Policy, r Record,
 			found = confirmed
 		}
 	}
+	if ctx.Err() != nil || !allowed(dir, p) {
+		return fail("RESULT_READBACK", errStopped)
+	}
 	r.State, r.RemoteID, r.Failure = "PUBLISHED", found, nil
 	if err := transition(dir, j, r); err != nil {
 		return err
@@ -154,6 +166,19 @@ func reconcileOnly(dir string) error {
 	if !allowed(dir, p) {
 		return errStopped
 	}
+	ctx, cancel := context.WithDeadline(context.Background(), p.Expires)
+	defer cancel()
+	api := github{p: p}
+	if err := api.verify(ctx); err != nil {
+		return err
+	}
+	return reconcilePending(ctx, dir, j, p, api)
+}
+
+func reconcilePending(parent context.Context, dir string, j *Journal, p Policy, api remote) error {
+	if parent.Err() != nil || !allowed(dir, p) {
+		return errStopped
+	}
 	var pending *Record
 	for _, r := range j.Records {
 		if r.State == "PUBLISHING" {
@@ -166,15 +191,9 @@ func reconcileOnly(dir string) error {
 	if pending == nil {
 		return errors.New("no pending publication")
 	}
-	ctx, cancel := context.WithDeadline(context.Background(), p.Expires)
-	defer cancel()
-	api := github{p: p}
-	if err := api.verify(ctx); err != nil {
-		return err
-	}
 	// A missing result is not evidence that the POST never reached GitHub.
 	// In this explicit mode leave the original evidence unchanged on failure.
-	ctx, bound := context.WithTimeout(ctx, resultPublicationBudget)
+	ctx, bound := context.WithTimeout(parent, resultPublicationBudget)
 	defer bound()
 	found, err := confirmPublication(ctx, j, p, *pending, api, 0)
 	if err != nil {

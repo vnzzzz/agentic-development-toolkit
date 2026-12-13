@@ -314,6 +314,9 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 	}
 	c, err := api.fetch(ctx, t.CommentID)
 	if err != nil {
+		if readRetryable(err) && ctx.Err() == nil {
+			return false, errPollUnavailable
+		}
 		return false, err
 	}
 	fresh, err := parseTask(c, p, head, time.Now())

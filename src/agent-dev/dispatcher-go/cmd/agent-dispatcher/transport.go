@@ -67,7 +67,8 @@ func (s *transportStats) record(method string, retry bool, elapsed time.Duration
 		s.s.Failures++
 		var f *transportFailure
 		if errors.As(err, &f) {
-			s.s.LastFailure = f
+			copy := *f
+			s.s.LastFailure = &copy
 		}
 	}
 }

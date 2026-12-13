@@ -114,6 +114,10 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	if !now.Before(t.Expires) {
 		return t, errTaskExpired
 	}
+	if p.PRPublication != nil && spec.Mode == "goal-development" &&
+		(t.Profile != p.PRPublication.Profile || t.Branch != p.PRPublication.Branch) {
+		return t, errors.New("development task outside bound PR")
+	}
 	if len(p.ApprovedBranches) != 0 {
 		if !approvedBranch(p, t.Branch) {
 			return t, errors.New("branch outside local scope")

@@ -43,17 +43,19 @@ type Policy struct {
 	ApprovedBranches   []string                    `json:"approved_branches,omitempty"`
 	Profiles           map[string]ExecutionProfile `json:"profiles,omitempty"`
 	LiveStatus         bool                        `json:"live_status,omitempty"`
+	PRPublication      *PRPublication              `json:"pr_publication,omitempty"`
 }
 
 type Record struct {
-	TaskID    string `json:"task_id"`
-	CommentID int64  `json:"comment_id"`
-	TaskSHA   string `json:"task_sha256"`
-	State     string `json:"state"`
-	Outcome   string `json:"outcome,omitempty"`
-	Body      string `json:"body,omitempty"`
-	Result    string `json:"result,omitempty"`
-	RemoteID  int64  `json:"remote_id,omitempty"`
+	TaskID    string     `json:"task_id"`
+	CommentID int64      `json:"comment_id"`
+	TaskSHA   string     `json:"task_sha256"`
+	State     string     `json:"state"`
+	Outcome   string     `json:"outcome,omitempty"`
+	Body      string     `json:"body,omitempty"`
+	Result    string     `json:"result,omitempty"`
+	RemoteID  int64      `json:"remote_id,omitempty"`
+	Advance   *PRAdvance `json:"advance,omitempty"`
 }
 
 // Rejected comments never reached reservation. Store only identity and a fixed reason.
@@ -192,6 +194,9 @@ func validatePolicy(p Policy, dir string) error {
 	if err := validateCatalog(p); err != nil {
 		return err
 	}
+	if err := validatePRPublication(p); err != nil {
+		return err
+	}
 	root, err := filepath.EvalSymlinks(p.Workspace)
 	if err != nil || root != p.Workspace {
 		return errors.New("canonical workspace required")
@@ -306,7 +311,12 @@ func loadState(dir string) (Policy, *Journal, error) {
 			return p, nil, errors.New("invalid journal record")
 		}
 		seen[r.CommentID] = true
+		if err := validateAdvanceRecord(p, r); err != nil {
+			return p, nil, err
+		}
 		switch r.State {
+		case "ADVANCING":
+			active++
 		case "RESERVED", "UNCERTAIN":
 			active++
 		case "READY", "PUBLISHING":

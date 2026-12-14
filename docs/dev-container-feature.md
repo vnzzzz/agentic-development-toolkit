@@ -47,7 +47,7 @@ The Node Feature's nvm-managed npm prefix remains unchanged; do not set `NPM_CON
 
 ### What the lockfile pins
 
-`.devcontainer-lock.json` pins versions and digests for `agent-dev` and dependent Features. It does not pin tools resolved externally during Feature installation, `vnzzzz/agent-skills` fetched during post-create, or extensions from the VS Code Marketplace.[^6]
+`.devcontainer-lock.json` pins versions and digests for `agent-dev` and dependent Features. It does not pin tools resolved externally during Feature installation, `vnzzzz/agent-skills` fetched during post-create, or extensions from the VS Code Marketplace.[^6] Post-create records safe fields for each CLI: the actual CLI version, local marketplace checkout revision, installed plugin version, and plugin revision when the installed copy matches the clean Git checkout's `plugins/agent-skills` directory. The marketplace revision is not the remote HEAD. Missing metadata, a non-Git/dirty source or an unmatched cache yields `unknown` for the unverified field; this is point-in-time installation evidence, not a lock or continuous integrity monitor. Raw source URLs, metadata and private paths are not printed. Latest defaults and the existing marketplace source override remain unchanged.
 
 `agent-dev:1` does not automatically move to `2.x`.
 

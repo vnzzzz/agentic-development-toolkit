@@ -16,7 +16,8 @@ SHELL_SCRIPTS := \
 	scripts/install-gitleaks.sh \
 	scripts/scan-source.sh \
 	test/agent-dev/test.sh \
-	test/release-version-check.sh
+	test/release-version-check.sh \
+	test/skills-evidence.sh
 
 .PHONY: validate test dispatcher-build dispatcher-check dispatcher-fmt dispatcher-race
 
@@ -25,6 +26,7 @@ validate: dispatcher-check
 	bash -n $(SHELL_SCRIPTS)
 	shellcheck $(SHELL_SCRIPTS)
 	bash test/release-version-check.sh
+	bash test/skills-evidence.sh
 dispatcher-check:
 	cd $(GO_MODULE) && test "$$(GOTOOLCHAIN=local go env GOVERSION)" = "go$$(awk '$$1 == "go" {print $$2}' go.mod)"
 	cd $(GO_MODULE) && unformatted="$$(gofmt -l .)" && test -z "$$unformatted" || { printf 'gofmt required for:\n%s\n' "$$unformatted" >&2; exit 1; }

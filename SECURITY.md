@@ -10,7 +10,7 @@ Because `agent-dev` handles credentials, it is intended for use only with truste
 - Do not bind mount host credential directories, SSH directories, or the Docker socket.
 - Keep authentication state for Claude Code, Codex, and the human GitHub CLI separate.
 - Do not reuse a human PAT or human `gh auth` credentials for an Agent identity.
-- Use a dedicated GitHub App for each Agent that performs GitHub writes.
+- Use a dedicated GitHub App for each principal that performs GitHub writes. If the Dispatcher is the only GitHub write principal, local implementation Agents such as Claude or Codex do not need individual GitHub Apps. This is distinct from CLI service authentication.
 - Do not store GitHub App private keys in the workspace, repository, GHCR artifacts, or shared volumes. Only the explicitly enabled dedicated per-Dev-Container GitHub App volume is permitted.
 - Do not persist Installation Tokens to disk or credential stores.
 - Users must configure GitHub App permissions and installation repository scope with least privilege.
@@ -25,6 +25,8 @@ agentic-dev-codex-${devcontainerId}
 agentic-dev-gh-${devcontainerId}
 ```
 
+A Dispatcher-specific CLI home may be separated within the existing named volume. This is not OS-level isolation from processes running as the same UID. Copying credentials from the normal home is unnecessary. Installation Tokens are never persisted.
+
 Named volumes are not secret vaults. Any principal that can control the same Docker daemon can access the volumes, so the Docker daemon is part of the trust boundary and the Agent Container does not mount the Docker socket.
 
 To discard authentication state, delete the container and the corresponding volumes, and revoke sessions or tokens at the provider when necessary.
@@ -37,7 +39,7 @@ Place each GitHub App private key at the following container-local path.
 ~/.config/agent-dev/github-apps/<profile>/private-key.pem
 ```
 
-By default this location is lost on rebuild. Trusted consumers may explicitly select `AGENT_GITHUB_APP_STORAGE=persistent`, using only the dedicated `agentic-dev-github-apps-${devcontainerId}` volume mounted at `/var/lib/agentic-dev/github-apps`. Both config and key persist there until explicitly removed; Docker daemon access, backups and same-UID access remain risks. Do not share this volume across containers. Revoke the App key at GitHub if compromised; removing a volume does not revoke a key. No automatic migration or fallback between modes. Credential directories must be mode `0700`; configuration files and private keys must be mode `0600` and owned by the current user. Symlinks, including symlinks in intermediate path components, are rejected.
+The volatile path above is the default of the distributed Feature (`AGENT_GITHUB_APP_STORAGE=volatile`) and is lost on rebuild. The persistent path is `/var/lib/agentic-dev/github-apps/<profile>/`. The Toolkit's own `.devcontainer/devcontainer.json` explicitly selects `persistent`; this is not the Feature default. Authentication retention after rebuild has not been verified, so it is not guaranteed. Trusted consumers may explicitly select `AGENT_GITHUB_APP_STORAGE=persistent`, using only the dedicated `agentic-dev-github-apps-${devcontainerId}` volume mounted at `/var/lib/agentic-dev/github-apps`. Both config and key persist there until explicitly removed; Docker daemon access, backups and same-UID access remain risks. Do not share this volume across containers. Revoke the App key at GitHub if compromised; removing a volume does not revoke a key. No automatic migration or fallback between modes. Credential directories must be mode `0700`; configuration files and private keys must be mode `0600` and owned by the current user. Symlinks, including symlinks in intermediate path components, are rejected.
 
 An `agent-github-auth` session fails closed to guarantee the following:
 

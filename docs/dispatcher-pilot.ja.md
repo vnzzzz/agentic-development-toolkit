@@ -8,7 +8,7 @@
 
 ## 現行contract
 
-Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。現行は設定済み1 repository/Issueとexact workspace HEADに対応する。限定worktree sessionは固定local commit catalogまたは明示承認branch scopeを利用できる。限定worktree sessionでnamed execution profileを利用できる。Claude実装・同一PR公開は実機pilot証跡あり。新Codex実装と協働設定は新たな実機検証が必要。旧試作のjournalを再利用・resetしない。
+Go Dispatcherは先行pilotで限定readonly・validationの往復を実証済み。Feature 2.0.0はworker・用途別transport・送信前scanの公開済みcontractを含む。現行は設定済み1 repository/Issueとexact workspace HEADに対応する。限定worktree sessionは固定local commit catalogまたは明示承認branch scopeを利用できる。限定worktree sessionでnamed execution profileを利用できる。Claude実装・同一PR公開は実機pilot証跡あり。新Codex実装と協働設定は新たな実機検証が必要。旧試作のjournalを再利用・resetしない。
 
 実行ファイルはLinux単一processで既存Git・Claude・GitHub App wrapperを利用する。導入・build・releaseは[Feature contract](dev-container-feature.ja.md)、credential範囲・trust boundaryは[GitHub App認証](github-agent-identity.ja.md)と[Security](../SECURITY.ja.md)を正本とする。同一UID実行・CLI permissionはOS sandboxではない。別sessionの子孫停止は保証しない。Toolkit DevContainerでCodex 0.177.4のworkspace-write sandbox基本probeを実施し、workspace書込成功、workspace外と`.git`配下への書込拒否、network拒否を確認した。これは当該version・環境での証跡であり、他環境や実効Codex設定を保証しない。
 
@@ -47,7 +47,7 @@ Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。�
 
 ## Operator workflow
 
-以下には1.3.0以降に追加されたoperator commandを含む。`agent-dispatcher --version` で導入済み実行ファイルを確認する。policy例は実行ファイルとversion一致し、意図的に期限切れplaceholderを含む。
+以下は公開済みFeature 2.0.0のoperator commandを用いる。`agent-dispatcher --version` で導入済み実行ファイルを確認する。policy例は実行ファイルとversion一致し、意図的に期限切れplaceholderを含む。
 
 ```sh
 agent-dispatcher policy-example goal-validation > policy.json
@@ -59,7 +59,7 @@ AGENT_GITHUB_APP_STORAGE=persistent agent-dispatcher start --state /absolute/new
 agent-dispatcher inspect --state /absolute/new-state
 ```
 
-checkは非変更検査で、credential・CLI実効設定監査の代替ではない。`start` は設定workspaceで既存App wrapper経由で実行し、fetch・worktree生成は行わない。既定はforeground実行。開発中候補の `start --detach` はbounded worktree session限定の明示detached起動で、readiness handshakeを行い、`status`/`inspect` 用のdetached lifecycle metadataを記録する。`stop` はlocalの永続STOP latchを設定する。remote cancelは未実装であり、detached descendantの停止も保証しない。release済み1.3.0ではpolicyを手動作成し、設定workspaceで `agent-github-auth dispatcher -- agent-dispatcher run --state ABS --wait 30m` を実行する。新しい `start` と `--detach` lifecycleは開発中候補。必須policy fieldは `version` (2)、`repo`、`issue`、`author_id`、`publisher_id`、`after_comment_id`、`workspace` (絶対canonical root)、`claude` (絶対executable)、`expires_at` (RFC3339)、`publish_text` (boolean)、`claude_config_dir` (workspace外のcanonical private 0700 directory)、`secret_scanner` (固定versionのGitleaks絶対executable。[Worker分離と送信前secret scan](#worker分離と送信前secret-scan)参照)。任意profile・上限は上記。
+checkは非変更検査で、credential・CLI実効設定監査の代替ではない。`start` は設定workspaceで既存App wrapper経由で実行し、fetch・worktree生成は行わない。既定はforeground実行。`start --detach` はbounded worktree session限定の明示detached起動で、readiness handshakeを行い、`status`/`inspect` 用のdetached lifecycle metadataを記録する。`stop` はlocalの永続STOP latchを設定する。remote cancelは未実装であり、detached descendantの停止も保証しない。必須policy fieldは `version` (2)、`repo`、`issue`、`author_id`、`publisher_id`、`after_comment_id`、`workspace` (絶対canonical root)、`claude` (絶対executable)、`expires_at` (RFC3339)、`publish_text` (boolean)、`claude_config_dir` (workspace外のcanonical private 0700 directory)、`secret_scanner` (固定versionのGitleaks絶対executable。[Worker分離と送信前secret scan](#worker分離と送信前secret-scan)参照)。任意profile・上限は上記。
 
 任意の `max_tasks` (1〜1000、0/省略は従来動作)で再起動をまたぐ永続reserve数を制限する。上限までPUBLISHEDでpolling終了。不明workは従来どおり停止または照合する。waitはpolling windowであり末尾で開始したtaskの強制終了期限ではない。policy期限は別途適用。waitなしのrunは1 taskまたは保留投稿1件まで。
 
@@ -104,7 +104,7 @@ Execute the locally authorized fixed command. No remote arguments.
 
 ### 稼働状態付き限定session
 
-限定worktree sessionでのみ `live_status: true` を設定できる（catalog例では有効）。private journalにrandom session IDと単一のbot作成・更新可能な `agent-dispatch-status/v2` commentを結び付ける。POST前に作成intentを永続化し、応答喪失はGETで照合し再POSTしない。人間可読な見出し・進捗表・次actionとhidden metadataを同じcommentに保持する。immutable task/resultとは別にphase、session/policy identity、heartbeat、最終queue poll成功時刻、その時点の候補数（検証済みqueue件数ではない）、取得可能な実行task/SHA、件数、最終結果comment IDを保持する。prompt・command・report本文は含めない。同じcommentを遷移時と5分間隔（長時間task中も）で更新する。task実行中は最終pollが古くてもよい。heartbeatが10分を超えたらstale/unknownとし、稼働や成功の証明としない。STOP/期限後はmetadataのみの最終状態更新を1回行えるが、新task権限は付与しない。状態更新失敗で新規実行を停止し、reserve済みの不明実行はuncertain、永続化済み結果は既存journal規則で復旧する。crash時はstaleになり得る。更新前にcomment identityを確認し、不一致・欠損・作成不明は再作成せず停止。remote cancel・自動detached起動は未実装（明示 `start --detach` の開発中候補を除く）。
+限定worktree sessionでのみ `live_status: true` を設定できる（catalog例では有効）。private journalにrandom session IDと単一のbot作成・更新可能な `agent-dispatch-status/v2` commentを結び付ける。POST前に作成intentを永続化し、応答喪失はGETで照合し再POSTしない。人間可読な見出し・進捗表・次actionとhidden metadataを同じcommentに保持する。immutable task/resultとは別にphase、session/policy identity、heartbeat、最終queue poll成功時刻、その時点の候補数（検証済みqueue件数ではない）、取得可能な実行task/SHA、件数、最終結果comment IDを保持する。prompt・command・report本文は含めない。同じcommentを遷移時と5分間隔（長時間task中も）で更新する。task実行中は最終pollが古くてもよい。heartbeatが10分を超えたらstale/unknownとし、稼働や成功の証明としない。STOP/期限後はmetadataのみの最終状態更新を1回行えるが、新task権限は付与しない。状態更新失敗で新規実行を停止し、reserve済みの不明実行はuncertain、永続化済み結果は既存journal規則で復旧する。crash時はstaleになり得る。更新前にcomment identityを確認し、不一致・欠損・作成不明は再作成せず停止。remote cancel・自動detached起動は未実装（明示 `start --detach` は利用可能）。
 
 idle pollも全comment snapshotと公開済みimmutable task/result証跡を照合するが、未処理task候補がある場合だけGit workspaceを検査する。待機間隔は30〜35秒、60〜65秒、以降120秒、実行後にreset。reserve前の読取失敗のみ制限付きbackoff、連続3回で停止。不明実行・result POSTの再試行なし。常駐採用前にconsumerでAPI token発行頻度・idle/active resourceを実測する。目標は明示opt-inのDevContainer内軽量daemonであり、新規server・DB service・Docker socketを追加しない。ChatGPTのactive turnによる証跡確認と任意の定期通知は受入判定とは別とする。
 
@@ -165,7 +165,7 @@ named development profileの `agent` で `claude`（既定）または `codex` �
 
 Codex実装は時間上限・明示write paths・信頼済み絶対実行ファイル・anchor外canonical private (0700) CODEX_HOME必須。validation_commands・argv・source_path不可。認証・設定・rules・plugin・hook・MCPを別途準備・監査しcredentialを複製しない。`codex exec --json --sandbox workspace-write --ephemeral -c 'approval_policy="never"' -c sandbox_workspace_write.network_access=false` に任意のliteral model/effort flagを追加し、stdinでtask promptを渡す。sandbox bypass・fallbackなし。未知/外部tool event・permission denialは停止し、完結terminal streamと成功workspace操作証跡を要求する。candidate captureは実delta・scopeを独立検査し、操作成功だけを編集成功・品質受入としない。local Codexは実装担当、独立reviewは公開PRのexact headをGitHub Codexで行う。Toolkit自身のDevContainerではbubblewrapのため外側Docker seccompを明示的に無効化するが、配布Featureの既定にはしない。リスクは[Security](../SECURITY.ja.md#authoring-boundary)参照。この構成での実sandbox動作は要検証。内部sandboxを維持し、起動できなければ停止する。
 
-### Local development candidate profile（opt-in）
+### Local development profile（opt-in）
 
 限定named catalogで `mode: "goal-development"` を明示する。Claudeは `max_seconds` (1〜14400)、`write_paths` (1〜64、exact相対file pathまたは末尾slash付きdirectory prefix)、任意のlocal literal `validation_commands` (0〜32) を許可し、`agent` は省略または `claude`、`model` と `effort` は任意。Codexは `max_seconds` (1〜14400)、`write_paths` (1〜64)、任意の `model` と `effort` を許可し、`agent: "codex"`、`codex_executable`、private `codex_home` が必須。Codexでは `validation_commands`、`argv`、`source_path` は不可。named catalogはtop-level `profile`、`max_seconds`、`validation_commands`、`model`、`effort` と併用不可。Claudeは既存print/permission contractにEdit/Writeを追加し、Codexには別上限を適用する。scopeは実行後のexport検査であり予防filesystem sandboxではない。operatorが実効設定・信頼済みcommand、Git filter、codeを監査する。legacy top-level development modeなし。保護data・本番権限を使わない。workerはtask worktreeを受理SHAのdetached状態、実index不変で保持し、commit/push/ref変更しない。
 

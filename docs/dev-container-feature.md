@@ -62,7 +62,7 @@ Add the Feature to `features` in `.devcontainer/devcontainer.json`.
   "name": "example-project",
   "image": "mcr.microsoft.com/devcontainers/base:bookworm",
   "features": {
-    "ghcr.io/vnzzzz/agentic-development-toolkit/agent-dev:1": {}
+    "ghcr.io/vnzzzz/agentic-development-toolkit/agent-dev:2": {}
   },
   "remoteUser": "vscode"
 }
@@ -100,13 +100,13 @@ make validate
 make test
 ```
 
-The planned 2.0.0 release includes the new Dispatcher policy contract (required dedicated Claude configuration and scanner, explicit auth purposes, no `max_turns`). It is a breaking change for existing Dispatcher policies; the major version reflects that change. Existing `agent-dev:1` references remain on the published 1.x series; adopting 2.x requires an explicit consumer Feature reference change after publication.
+The published 2.0.0 release includes the new Dispatcher policy contract (required dedicated Claude configuration and scanner, explicit auth purposes, no `max_turns`). It is a breaking change for existing Dispatcher policies; the major version reflects that change. Existing `agent-dev:1` references remain on the published 1.x series; adopting 2.x requires an explicit consumer Feature reference change after publication.
 
 For release-bearing changes, update the Feature version and merge only after `feature-ci` and `security` succeed. Publishing is performed by manually running `.github/workflows/release-feature.yml` from `main`.
 
 The release workflow uses pinned ORAS 1.3.0 and a successful complete tag listing from the existing GHCR package to establish that the exact version is unpublished. Missing/empty/malformed or failed listings stop release. Publishing uses the workflow-specific `GITHUB_TOKEN`. After publishing, it resolves the exact tag, checks manifest and Feature layer digests, reads back the packaged Feature metadata, both architecture binaries and SHA256SUMS, and compares them to the built files. The job summary records the verified source commit, exact Feature version, OCI digests and both checksums only after all checks pass. Readback failure does not undo publication; investigate the published version and never blindly rerun it. This is release evidence, not a signed attestation.
 
-This repository's own Dev Container uses the published `agent-dev:1` and does not point `.devcontainer-lock.json` at an unpublished version.
+This repository's own Dev Container uses the published `agent-dev:2` and does not point `.devcontainer-lock.json` at an unpublished version.
 
 ### Dispatcher developer workflow
 

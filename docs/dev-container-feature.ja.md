@@ -62,7 +62,7 @@ Node Featureが管理するnvmのnpm prefixは変更しません。`NPM_CONFIG_P
   "name": "example-project",
   "image": "mcr.microsoft.com/devcontainers/base:bookworm",
   "features": {
-    "ghcr.io/vnzzzz/agentic-development-toolkit/agent-dev:1": {}
+    "ghcr.io/vnzzzz/agentic-development-toolkit/agent-dev:2": {}
   },
   "remoteUser": "vscode"
 }
@@ -100,13 +100,13 @@ make validate
 make test
 ```
 
-予定の2.0.0はDispatcherの新policy contract（専用Claude設定とscanner必須、認証用途の明示、`max_turns`廃止）を含み、既存Dispatcher policyと互換性がないためmajor versionを更新します。既存の`agent-dev:1`参照は公開済み1.x系を維持し、2.xの採用には公開後にconsumerのFeature参照を明示的に変更します。
+公開済みの2.0.0はDispatcherの新policy contract（専用Claude設定とscanner必須、認証用途の明示、`max_turns`廃止）を含み、既存Dispatcher policyと互換性がないためmajor versionを更新します。既存の`agent-dev:1`参照は公開済み1.x系を維持し、2.xの採用には公開後にconsumerのFeature参照を明示的に変更します。
 
 リリース対象の変更ではFeatureのバージョンを更新し、`feature-ci`と`security`が成功してからマージします。公開は`main`から`.github/workflows/release-feature.yml`を手動実行します。
 
 release workflowでは固定版ORAS 1.3.0で既存GHCR packageのtag一覧を完全取得し、exact versionの未公開を確認する。取得不能・空・不正・照会失敗は停止する。公開はworkflow固有の`GITHUB_TOKEN`を使う。公開後はexact tagを解決しmanifest・Feature layer digestを確認し、同梱Feature metadata・両architecture binary・SHA256SUMSをreadbackしてbuild済みfileと照合する。すべて一致した場合のみ元commit・exact Feature version・OCI digest・両checksumをjob summaryに記録する。readback失敗は公開を取り消さないため、公開済みversionを調査し無条件に再実行しない。署名付きattestationではなくrelease証跡である。
 
-このリポジトリ自身のDev Containerは公開済み`agent-dev:1`を利用し、未公開バージョンを`.devcontainer-lock.json`へ先行反映しません。
+このリポジトリ自身のDev Containerは公開済み`agent-dev:2`を利用し、未公開バージョンを`.devcontainer-lock.json`へ先行反映しません。
 
 ### Dispatcherの開発・保守
 

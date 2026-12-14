@@ -52,6 +52,7 @@ func decodePublisherMetadata(body, marker string, out any) error {
 type resultMetadata struct {
 	Version         int        `json:"version"`
 	Language        string     `json:"collaboration_language,omitempty"`
+	Agent           string     `json:"agent,omitempty"`
 	RequestedModel  string     `json:"requested_model,omitempty"`
 	RequestedEffort string     `json:"requested_effort,omitempty"`
 	Repo            string     `json:"repo"`
@@ -128,6 +129,9 @@ func (m resultMetadata) body(issue int64, publishText bool, report string) (stri
 	fmt.Fprintf(&s, tr(m.Language, "## %s\n\n| Evidence | Value |\n| --- | --- |\n", "## %s\n\n| 証跡 | 値 |\n| --- | --- |\n"), title)
 	fmt.Fprintf(&s, tr(m.Language, "| Outcome | `%s` |\n| Profile | `%s` |\n| Input commit | `%s` |\n", "| 実行結果 | `%s` |\n| プロファイル | `%s` |\n| 入力コミット | `%s` |\n"), m.Outcome, m.Profile, m.BaseSHA)
 	fmt.Fprintf(&s, tr(m.Language, "| Task | [Original instruction](https://github.com/%s/issues/%d#issuecomment-%d) |\n", "| タスク | [元の指示](https://github.com/%s/issues/%d#issuecomment-%d) |\n"), m.Repo, issue, m.CommentID)
+	if m.Agent != "" {
+		fmt.Fprintf(&s, tr(m.Language, "| Agent | `%s` |\n", "| 実行担当 | `%s` |\n"), m.Agent)
+	}
 	if m.RequestedModel != "" {
 		fmt.Fprintf(&s, tr(m.Language, "| Requested model | `%s` |\n", "| 指定モデル | `%s` |\n"), m.RequestedModel)
 	}

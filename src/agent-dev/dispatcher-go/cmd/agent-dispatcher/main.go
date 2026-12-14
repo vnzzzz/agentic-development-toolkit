@@ -437,8 +437,6 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 	outcome := "GOAL_CLI_OK"
 	if terminal.CommandExit != nil {
 		outcome = "COMMAND_EXITED"
-	} else if terminal.Codex {
-		outcome = "CODEX_CLI_OK"
 	} else if terminal.Candidate != nil {
 		outcome = "DEVELOPMENT_NO_CHANGE"
 		if terminal.Candidate.SHA != "" {
@@ -450,7 +448,7 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 		return false, err
 	}
 	m := resultMetadata{Version: 3, Repo: p.Repo, TaskID: t.ID, CommentID: t.CommentID,
-		Language: p.CollaborationLanguage, RequestedModel: selection.Model, RequestedEffort: selection.Effort,
+		Language: p.CollaborationLanguage, Agent: selection.engine(), RequestedModel: selection.Model, RequestedEffort: selection.Effort,
 		TaskSHA: t.SHA, Profile: t.Profile, State: "COMPLETED", Outcome: outcome, NumTurns: terminal.Turns,
 		ResultSHA: digest([]byte(terminal.Result)), BaseSHA: t.BaseSHA, PolicySHA: j.PolicySHA,
 		Branch: t.Branch, ExitCode: terminal.CommandExit, Candidate: terminal.Candidate}

@@ -14,7 +14,7 @@ type PRPublication struct {
 	PR            int64  `json:"pr"`
 	Branch        string `json:"branch"`
 	Base          string `json:"base"`
-	Profile       string `json:"profile"`
+	Profiles      []string `json:"profiles"`
 	BootstrapHead string `json:"bootstrap_head,omitempty"`
 }
 
@@ -32,16 +32,31 @@ func validatePRPublication(p Policy) error {
 	}
 	if q.PR < 0 || (q.PR == 0 && !shaRE.MatchString(q.BootstrapHead)) ||
 		(q.PR > 0 && q.BootstrapHead != "") || !validBranch(q.Branch) || !validBranch(q.Base) || q.Branch == q.Base ||
-		len(p.ApprovedBranches) == 0 || !approvedBranch(p, q.Branch) ||
-		p.Profiles[q.Profile].Mode != "goal-development" {
+		len(p.ApprovedBranches) == 0 || !approvedBranch(p, q.Branch) || len(q.Profiles) == 0 || len(q.Profiles) > 32 {
 		return errors.New("invalid PR publication binding")
+	}
+	seen := map[string]bool{}
+	for _, name := range q.Profiles {
+		if seen[name] || p.Profiles[name].Mode != "goal-development" {
+			return errors.New("invalid PR publication profile")
+		}
+		seen[name] = true
 	}
 	return nil
 }
 
+func (q *PRPublication) allowsProfile(name string) bool {
+	for _, allowed := range q.Profiles {
+		if allowed == name {
+			return true
+		}
+	}
+	return false
+}
+
 func publicationTask(p Policy, t Task) bool {
 	q := p.PRPublication
-	return q != nil && t.Profile == q.Profile && t.Branch == q.Branch
+	return q != nil && q.allowsProfile(t.Profile) && t.Branch == q.Branch
 }
 
 func validateAdvanceRecord(p Policy, r Record) error {
@@ -60,7 +75,7 @@ func validateAdvanceRecord(p Policy, r Record) error {
 	}
 	body, err := parseResultMetadata(r.Body)
 	if err != nil || body.Candidate == nil ||
-		body.TaskID != r.TaskID || body.Repo != p.Repo || body.Profile != q.Profile ||
+		body.TaskID != r.TaskID || body.Repo != p.Repo || !q.allowsProfile(body.Profile) ||
 		body.Branch != a.Branch || body.BaseSHA != a.OldSHA || body.Candidate.SHA != a.NewSHA ||
 		body.Candidate.Ref != "refs/agent-dispatcher/candidates/"+r.TaskID ||
 		body.Advance == nil || *body.Advance != *a {

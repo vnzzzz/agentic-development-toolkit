@@ -187,7 +187,6 @@ type Terminal struct {
 	Result      string     `json:"result"`
 	Denied      []any      `json:"permission_denials"`
 	CommandExit *int       `json:"-"`
-	Codex       bool       `json:"-"`
 	Candidate   *Candidate `json:"-"`
 }
 
@@ -207,7 +206,7 @@ func execute(ctx context.Context, p Policy, t Task) (Terminal, error) {
 	var result Terminal
 	if spec.Mode == "command" {
 		result, err = executeCommand(ctx, p, t, spec, env)
-	} else if spec.Mode == "codex-readonly" {
+	} else if spec.Agent == "codex" {
 		result, err = executeCodex(ctx, p, t, spec, env)
 	} else {
 		worker := spec.legacy(p)

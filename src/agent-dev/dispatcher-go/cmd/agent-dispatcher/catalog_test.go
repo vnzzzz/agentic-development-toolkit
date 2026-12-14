@@ -18,7 +18,7 @@ func catalogComment(p Policy, head, profile, prompt string) Comment {
 	fields["profile"] = profile
 	data, _ := json.Marshal(fields)
 	if prompt == "run" {
-		prompt = commandPrompt(Task{Profile: profile, BaseSHA: head})
+		prompt = commandPrompt(Task{Profile: profile, BaseSHA: head, Language: p.CollaborationLanguage})
 	}
 	c.Body = joinComment(taskMarker, data, prompt)
 	return c

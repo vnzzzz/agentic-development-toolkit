@@ -35,6 +35,8 @@ func classifyTaskFailure(stage string, err, ctxErr error, elapsed time.Duration)
 		reason = "STOPPED"
 	case errors.Is(err, errPermissionDenied):
 		reason = "PERMISSION_DENIED"
+	case errors.Is(err, errCodexNoWorkspaceOperation):
+		reason = "CODEX_WORKSPACE_UNVERIFIED"
 	case errors.Is(err, errResultConflict):
 		reason = "IDENTITY_CONFLICT"
 	case errors.Is(err, errResultAbsent):
@@ -92,7 +94,7 @@ func validTaskFailure(r Record) bool {
 	}
 	switch f.Reason {
 	case "FAILED", "DEADLINE", "STOPPED", "PERMISSION_DENIED", "STATUS_UNAVAILABLE",
-		"IDENTITY_CONFLICT", "RESULT_ABSENT", "CLI_EXIT", "PROCESS_UNCERTAIN", "INVALID_RESPONSE":
+		"IDENTITY_CONFLICT", "RESULT_ABSENT", "CLI_EXIT", "PROCESS_UNCERTAIN", "INVALID_RESPONSE", "CODEX_WORKSPACE_UNVERIFIED":
 		return true
 	}
 	return false

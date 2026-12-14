@@ -16,6 +16,7 @@ import (
 // a task. The wire profile field selects one exact name; no remote arguments.
 type ExecutionProfile struct {
 	Mode               string   `json:"mode"`
+	Agent              string   `json:"agent,omitempty"`
 	Model              string   `json:"model,omitempty"`
 	Effort             string   `json:"effort,omitempty"`
 	MaxSeconds         int64    `json:"max_seconds,omitempty"`
@@ -40,8 +41,18 @@ func (s ExecutionProfile) legacy(p Policy) Policy {
 	return p
 }
 
+func (s ExecutionProfile) engine() string {
+	if s.Mode == "command" {
+		return "command"
+	}
+	if s.Agent == "codex" {
+		return "codex"
+	}
+	return "claude"
+}
+
 func (s ExecutionProfile) seconds() int64 {
-	if s.Mode == "command" || s.Mode == "codex-readonly" {
+	if s.Mode == "command" || s.Agent == "codex" {
 		return s.MaxSeconds
 	}
 	return profileSeconds(s.legacy(Policy{}))
@@ -111,14 +122,17 @@ func validateCatalog(p Policy) error {
 		} else if len(s.WritePaths) != 0 {
 			return errors.New("write paths require development mode")
 		}
-		if s.Mode == "codex-readonly" {
+		if s.Agent != "" && s.Agent != "claude" && s.Agent != "codex" {
+			return errors.New("unknown local agent")
+		}
+		if s.Agent == "codex" {
 			if err := validateCodexProfile(p, s); err != nil {
 				return err
 			}
 			continue
 		}
 		if s.CodexExecutable != "" || s.CodexHome != "" {
-			return errors.New("Codex fields require codex-readonly mode")
+			return errors.New("Codex fields require Codex development agent")
 		}
 		if s.Mode != "command" {
 			if len(s.Argv) != 0 {
@@ -133,8 +147,8 @@ func validateCatalog(p Policy) error {
 			}
 			continue
 		}
-		if s.Model != "" || s.Effort != "" {
-			return errors.New("model and effort require an agent profile")
+		if s.Model != "" || s.Effort != "" || s.Agent != "" {
+			return errors.New("agent, model and effort require an agent profile")
 		}
 		if s.MaxSeconds < 1 || s.MaxSeconds > 14400 || s.MaxTurns != 0 ||
 			len(s.ValidationCommands) != 0 || len(s.Argv) < 1 || len(s.Argv) > 32 ||
@@ -202,6 +216,6 @@ func executeCommand(ctx context.Context, p Policy, t Task, s ExecutionProfile, e
 }
 
 func completedOutcome(outcome string) bool {
-	return outcome == "GOAL_CLI_OK" || outcome == "COMMAND_EXITED" || outcome == "CODEX_CLI_OK" ||
+	return outcome == "GOAL_CLI_OK" || outcome == "COMMAND_EXITED" ||
 		outcome == "DEVELOPMENT_READY" || outcome == "DEVELOPMENT_NO_CHANGE"
 }

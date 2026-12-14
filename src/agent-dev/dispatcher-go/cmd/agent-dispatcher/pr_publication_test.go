@@ -52,7 +52,7 @@ func publicationFixture(t *testing.T) (string, Policy, *Journal, string) {
 	p.ApprovedHeads = nil
 	p.ApprovedBranches = []string{"feat/work"}
 	p.MaxTasks = 4
-	p.PRPublication = &PRPublication{PR: 101, Branch: "feat/work", Base: "main", Profile: "develop"}
+	p.PRPublication = &PRPublication{PR: 101, Branch: "feat/work", Base: "main", Profiles: []string{"develop"}}
 	worker := filepath.Join(filepath.Dir(dir), "pr-worker")
 	script := "#!/bin/sh\nset -eu\nprintf 'edit\\n' >> README.md\n" +
 		"printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1,\"result\":\"candidate report\"}'\n"

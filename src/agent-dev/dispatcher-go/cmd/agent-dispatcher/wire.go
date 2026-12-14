@@ -120,7 +120,7 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 		return t, errTaskExpired
 	}
 	if p.PRPublication != nil && spec.Mode == "goal-development" &&
-		(t.Profile != p.PRPublication.Profile || t.Branch != p.PRPublication.Branch) {
+		(!p.PRPublication.allowsProfile(t.Profile) || t.Branch != p.PRPublication.Branch) {
 		return t, errors.New("development task outside bound PR")
 	}
 	if len(p.ApprovedBranches) != 0 {

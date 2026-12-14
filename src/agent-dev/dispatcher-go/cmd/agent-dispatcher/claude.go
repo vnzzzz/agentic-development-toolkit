@@ -2,10 +2,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 func parseTerminal(data []byte) (Terminal, error) {
@@ -180,4 +182,29 @@ func verifyClaudeInit(data []byte, tools []string) error {
 		return errClaudeConfig
 	}
 	return nil
+}
+
+func executeClaude(ctx context.Context, p Policy, t Task, spec ExecutionProfile, env []string) (Terminal, error) {
+	var result Terminal
+	worker := spec.legacy(p)
+	t.Profile = spec.Mode
+	if spec.Mode == "goal-development" {
+		scope, e := json.Marshal(spec.WritePaths)
+		if e != nil {
+			return Terminal{}, e
+		}
+		t.Prompt = "Local candidate path scope: " + string(scope) + "\n\n" + t.Prompt
+	}
+	args, err := claudeArgs(worker, t)
+	if err == nil {
+		var data []byte
+		data, err = runCommand(ctx, time.Duration(t.Timeout)*time.Second, 16<<20, p.Workspace, claudeEnv(env, p.ClaudeConfigDir), nil, p.Claude, args...)
+		if err == nil {
+			err = verifyClaudeInit(data, claudeToolList(args))
+		}
+		if err == nil {
+			result, err = parseTerminal(data)
+		}
+	}
+	return result, err
 }

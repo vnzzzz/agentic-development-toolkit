@@ -109,8 +109,14 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 	if ctx.Err() != nil || !allowed(dir, p) {
 		return false, errStopped
 	}
+	return runAdmittedTask(ctx, dir, p, j, api, launch, obs, t)
+}
+
+// Reservation and all subsequent execution/publication share one scope for
+// deadline cancellation, terminal notification and durable failure evidence.
+func runAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, api remote, launch func(context.Context, Policy, Task) (Terminal, error), obs *liveObserver, t *Task) (worked bool, runErr error) {
 	r := Record{TaskID: t.ID, CommentID: t.CommentID, TaskSHA: t.SHA, State: "RESERVED"}
-	if err = transition(dir, j, r); err != nil {
+	if err := transition(dir, j, r); err != nil {
 		return false, err
 	}
 	taskDeadlineCtx, cancel := context.WithDeadline(ctx, t.Expires)
@@ -133,7 +139,7 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 		taskCtx, cancelBudget = context.WithTimeout(taskDeadlineCtx, time.Duration(seconds)*time.Second)
 		defer cancelBudget()
 	}
-	err = obs.phase(taskCtx, j, "PREPARING", t, "")
+	err := obs.phase(taskCtx, j, "PREPARING", t, "")
 	if err == nil && publicationTask(p, *t) {
 		stage = "PR_HEAD"
 		err = requirePRHead(taskCtx, p, t.BaseSHA, api)

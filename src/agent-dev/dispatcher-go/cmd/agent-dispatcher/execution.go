@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"time"
 )
 
 var errPermissionDenied = errors.New("CLI reported permission denial")
@@ -39,27 +37,7 @@ func execute(ctx context.Context, p Policy, t Task) (Terminal, error) {
 	} else if spec.Agent == "codex" {
 		result, err = executeCodex(ctx, p, t, spec, env)
 	} else {
-		worker := spec.legacy(p)
-		t.Profile = spec.Mode
-		var args []string
-		if spec.Mode == "goal-development" {
-			scope, e := json.Marshal(spec.WritePaths)
-			if e != nil {
-				return Terminal{}, e
-			}
-			t.Prompt = "Local candidate path scope: " + string(scope) + "\n\n" + t.Prompt
-		}
-		args, err = claudeArgs(worker, t)
-		if err == nil {
-			var data []byte
-			data, err = runCommand(ctx, time.Duration(t.Timeout)*time.Second, 16<<20, p.Workspace, claudeEnv(env, p.ClaudeConfigDir), nil, p.Claude, args...)
-			if err == nil {
-				err = verifyClaudeInit(data, claudeToolList(args))
-			}
-			if err == nil {
-				result, err = parseTerminal(data)
-			}
-		}
+		result, err = executeClaude(ctx, p, t, spec, env)
 	}
 	if err != nil {
 		return Terminal{}, err

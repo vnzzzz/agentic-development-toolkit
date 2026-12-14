@@ -49,6 +49,8 @@ An `agent-github-auth` session fails closed to guarantee the following:
 - Before issuing a token, reject authenticated Git operations when another Authorization header or credential helper is active.
 - Do not fall back to GitHub SSH or interactive credential prompts.
 - GitHub App API requests use HTTPS only and do not read user curl configuration.
+- Bearer headers are supplied through curl stdin, not external process arguments. The `gh` child still receives its token through the environment; this is exposure reduction, not protection from the same UID.
+- Normal Git/gh operation exit codes are preserved if token revocation cannot be confirmed. A fixed warning is emitted without raw errors or secrets; do not replay a remote write on that basis. Preflight revocation remains fail-closed. Forced termination can prevent cleanup.
 
 These controls prevent accidental credential misuse; they do not sandbox processes running as the same user. Because an Agent process can read its private key, the GitHub App installation scope is the final repository boundary if the private key is compromised. Runtime token repository scope is defense in depth.
 

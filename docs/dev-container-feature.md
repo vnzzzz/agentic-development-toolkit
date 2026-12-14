@@ -18,6 +18,7 @@
 | ChatGPT VS Code extension | `openai.chatgpt` | Unpinned | Uses the Marketplace version[^5] |
 | [vnzzzz/agent-skills](https://github.com/vnzzzz/agent-skills) | Default branch | Unpinned | Installed for Claude Code / Codex at post-create time |
 | `agent-dispatcher` | Bundled static Linux amd64/arm64 executable | Feature version | Opt-in Go Dispatcher; no extra runtime or automatic startup ([pilot](dispatcher-pilot.md)) |
+| Gitleaks | Bundled Linux amd64/arm64 upstream release | Dispatcher scanner version | Fixed upstream archive SHA-256; no consumer download or Go SDK |
 | Base tools | OS package repository | Unpinned | `git`, `curl`, `jq`, `make`, `openssl`, `shellcheck`, `unzip`, `zip`, and others |
 
 `src/agent-dev/devcontainer-feature.json` is canonical for the Claude Code / Codex CLI version options. Both default to the npm `latest` dist-tag; an exact version can still be specified. Installation verifies version equality when an exact version is requested.
@@ -93,7 +94,7 @@ Published exact versions are never overwritten.
 
 ## Development and release
 
-Implementation lives under `src/agent-dev/`; real-container tests live under `test/agent-dev/`. Dispatcher requires the exact Go toolchain in `src/agent-dev/dispatcher-go/go.mod` only when building from source. `make test` builds both binaries before running the Feature integration test. The existing manual release workflow builds and checks them before publication; consumer installation checks the bundled checksums.
+Implementation lives under `src/agent-dev/`; real-container tests live under `test/agent-dev/`. Dispatcher requires the exact Go toolchain in `src/agent-dev/dispatcher-go/go.mod` only when building from source. `make test` builds the Dispatcher and packages the pinned upstream Gitleaks archives (see `scripts/install-gitleaks.sh`) for both architectures before running the Feature integration test. The existing manual release workflow builds and checks the bundle before publication; consumer installation checks the bundled checksums and native scanner version. The scanner and its upstream license are included in the Feature; no download or Go SDK is required during consumer installation.
 
 ```bash
 make validate
@@ -104,7 +105,7 @@ The published 2.0.0 release includes the new Dispatcher policy contract (require
 
 For release-bearing changes, update the Feature version and merge only after `feature-ci` and `security` succeed. Publishing is performed by manually running `.github/workflows/release-feature.yml` from `main`.
 
-The release workflow uses pinned ORAS 1.3.0 and a successful complete tag listing from the existing GHCR package to establish that the exact version is unpublished. Missing/empty/malformed or failed listings stop release. Publishing uses the workflow-specific `GITHUB_TOKEN`. After publishing, it resolves the exact tag, checks manifest and Feature layer digests, reads back the packaged Feature metadata, both architecture binaries and SHA256SUMS, and compares them to the built files. The job summary records the verified source commit, exact Feature version, OCI digests and both checksums only after all checks pass. Readback failure does not undo publication; investigate the published version and never blindly rerun it. This is release evidence, not a signed attestation.
+The release workflow uses pinned ORAS 1.3.0 and a successful complete tag listing from the existing GHCR package to establish that the exact version is unpublished. Missing/empty/malformed or failed listings stop release. Publishing uses the workflow-specific `GITHUB_TOKEN`. After publishing, it resolves the exact tag, checks manifest and Feature layer digests, reads back the packaged Feature metadata, the Dispatcher and Gitleaks binaries for both architectures, the scanner license/version and SHA256SUMS, and compares them to the built files. The job summary records the verified source commit, exact Feature version, OCI digests and the bundled file checksums only after all checks pass. Readback failure does not undo publication; investigate the published version and never blindly rerun it. This is release evidence, not a signed attestation.
 
 This repository's own Dev Container uses the published `agent-dev:2` and does not point `.devcontainer-lock.json` at an unpublished version.
 
@@ -116,7 +117,7 @@ The Toolkit repository's own Dev Container provisions the exact Go SDK from the 
 go version
 make dispatcher-fmt    # format Go source
 make dispatcher-check  # exact SDK, unit tests, go vet
-make dispatcher-build  # both release binaries and checksums
+make dispatcher-build  # architecture binaries, scanner and checksums
 make validate          # all repository validation
 make test              # build and real Feature integration test
 ```

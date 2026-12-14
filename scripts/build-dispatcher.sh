@@ -14,10 +14,17 @@ for arch in amd64 arm64; do
   (cd "$module" && GOOS=linux GOARCH="$arch" go build -trimpath -buildvcs=false -ldflags="-s -w -X main.version=$version" -o "$stage/agent-dispatcher-$arch" ./cmd/agent-dispatcher)
   file "$stage/agent-dispatcher-$arch"
   wc -c "$stage/agent-dispatcher-$arch"
+  bash "$root/scripts/install-gitleaks.sh" "$stage/scanner-$arch" "$arch"
+  mv "$stage/scanner-$arch/gitleaks" "$stage/gitleaks-$arch"
 done
-(cd "$stage" && sha256sum agent-dispatcher-amd64 agent-dispatcher-arm64 > SHA256SUMS)
+for name in GITLEAKS_LICENSE GITLEAKS_VERSION; do
+  cmp "$stage/scanner-amd64/$name" "$stage/scanner-arm64/$name"
+  cp "$stage/scanner-amd64/$name" "$stage/$name"
+done
+members=(agent-dispatcher-amd64 agent-dispatcher-arm64 gitleaks-amd64 gitleaks-arm64 GITLEAKS_LICENSE GITLEAKS_VERSION)
+(cd "$stage" && sha256sum "${members[@]}" > SHA256SUMS)
 mkdir -p "$out"
-for name in agent-dispatcher-amd64 agent-dispatcher-arm64 SHA256SUMS; do
+for name in "${members[@]}" SHA256SUMS; do
   mv -f "$stage/$name" "$out/$name"
 done
 (cd "$out" && sha256sum --check --strict SHA256SUMS)

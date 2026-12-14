@@ -112,7 +112,7 @@ func publish(parent context.Context, dir string, j *Journal, p Policy, r Record,
 			}
 			// The exact bytes of the sole POST are inspected again, also on
 			// recovery paths. Scanning is not a mutation and may repeat.
-			if err := scanInputs(ctx, p.SecretScanner, [][]byte{[]byte(r.Body)}); err != nil {
+			if err := scanInputs(ctx, p.scannerPath(), [][]byte{[]byte(r.Body)}); err != nil {
 				return fail("RESULT_PREFLIGHT", err)
 			}
 			r.State, r.Failure = "PUBLISHING", nil

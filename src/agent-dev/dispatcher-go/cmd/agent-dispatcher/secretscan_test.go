@@ -175,13 +175,33 @@ func TestRealGitleaksCanary(t *testing.T) {
 	}
 }
 
+func TestScannerPathAndPreflight(t *testing.T) {
+	if got := (Policy{}).scannerPath(); got != "/usr/local/lib/agent-dev/gitleaks" {
+		t.Fatal("unexpected bundled scanner path", got)
+	}
+	scanner := fakeScanner(t, t.TempDir())
+	p := Policy{SecretScanner: scanner}
+	if p.scannerPath() != scanner {
+		t.Fatal("explicit scanner ignored")
+	}
+	if err := scannerPreflight(context.Background(), p); err != nil {
+		t.Fatal("healthy scanner preflight", err)
+	}
+	if err := os.WriteFile(scanner+".version", []byte("0.0.0"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := scannerPreflight(context.Background(), p); scanReason(err) != "SECRET_SCAN_UNAVAILABLE" {
+		t.Fatal("wrong version accepted", err)
+	}
+}
+
 func TestPolicyRequiresScannerAndClaudeHome(t *testing.T) {
 	dir, p, _, _ := fixture(t)
 	if err := validatePolicy(p, dir); err != nil {
 		t.Fatal(err)
 	}
 	bad := map[string]func(*Policy){
-		"missing scanner":   func(q *Policy) { q.SecretScanner = "" },
+		"missing scanner":   func(q *Policy) { q.SecretScanner = filepath.Join(t.TempDir(), "missing") },
 		"relative scanner":  func(q *Policy) { q.SecretScanner = "gitleaks" },
 		"missing home":      func(q *Policy) { q.ClaudeConfigDir = "" },
 		"relative home":     func(q *Policy) { q.ClaudeConfigDir = "claude-config" },

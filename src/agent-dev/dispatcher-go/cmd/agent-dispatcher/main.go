@@ -419,7 +419,20 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 		}
 		stage = "EXECUTE"
 		if taskCtx.Err() == nil && allowed(dir, p) {
-			terminal, err = launch(taskCtx, workerPolicy, *t)
+			// Persist launch intent before invoking the adapter. A crash may leave
+			// intent without a return; that is never proof of execution or retry authority.
+			r.Execution = &ExecutionEvidence{}
+			if err := transition(dir, j, r); err != nil {
+				return false, err
+			}
+			if taskCtx.Err() == nil && allowed(dir, p) {
+				workerStarted := time.Now()
+				terminal, err = launch(taskCtx, workerPolicy, *t)
+				wall := time.Since(workerStarted).Milliseconds()
+				r.Execution = &ExecutionEvidence{WallMS: &wall, ExitCode: terminal.CommandExit}
+			} else {
+				err = errStopped
+			}
 		} else {
 			err = errStopped
 		}
@@ -577,6 +590,7 @@ func runWithContainerLock(dir string, wait time.Duration, handshake *startupHand
 			lifecycle.EndedAt = time.Now().UTC()
 			lifecycle.Transport = stats.snapshot()
 			lifecycle.FinalStatus = finalStatus
+			lifecycle.DispatcherResources = dispatcherResources()
 			if err := saveLifecycle(dir, lifecycle); err != nil && runErr == nil {
 				runErr = err
 			}
@@ -606,6 +620,9 @@ func runWithContainerLock(dir string, wait time.Duration, handshake *startupHand
 			}
 		}
 	}()
+	if err = scannerPreflight(ctx, p); err != nil {
+		return err
+	}
 	api := github{p: p, stats: stats}
 	if err = api.verify(ctx); err != nil {
 		return err
@@ -732,10 +749,18 @@ func start(dir string, wait time.Duration) error {
 func policyExample(profile string) (Policy, error) {
 	p := Policy{Version: 2, Repo: "OWNER/REPO", Issue: 1, Author: 1, Publisher: 2,
 		After: 1, Workspace: "/absolute/worktree", Claude: "/absolute/claude",
-		ClaudeConfigDir: "/absolute/private-claude-config", SecretScanner: "/absolute/gitleaks",
-		Expires: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), Profile: profile, MaxTasks: 1, CollaborationLanguage: "en"}
+		ClaudeConfigDir: "/absolute/private-claude-config",
+		Expires:         time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), Profile: profile, MaxTasks: 1, CollaborationLanguage: "en"}
 	switch profile {
 	case "goal-readonly":
+	case "command":
+		p.Profile = ""
+		p.Claude, p.ClaudeConfigDir = "", ""
+		p.StateStorage = "volatile"
+		p.ApprovedHeads = []string{strings.Repeat("0", 40)}
+		p.Profiles = map[string]ExecutionProfile{
+			"check": {Mode: "command", MaxSeconds: 900, Argv: []string{"/absolute/validation-command"}},
+		}
 	case "catalog":
 		p.Profile = ""
 		p.ApprovedBranches = []string{"main"}
@@ -765,7 +790,7 @@ func cli(args []string) error {
 	}
 	if args[0] == "policy-example" {
 		if len(args) != 2 {
-			return errors.New("usage: agent-dispatcher policy-example goal-readonly|goal-validation|catalog")
+			return errors.New("usage: agent-dispatcher policy-example goal-readonly|goal-validation|command|catalog")
 		}
 		p, err := policyExample(args[1])
 		if err != nil {
@@ -801,6 +826,9 @@ func cli(args []string) error {
 		}
 		if args[0] == "check-policy" {
 			if err := checkPolicy(*dir, p); err != nil {
+				return err
+			}
+			if err := scannerPreflight(context.Background(), p); err != nil {
 				return err
 			}
 			fmt.Println("POLICY_VALID")
@@ -864,7 +892,10 @@ func cli(args []string) error {
 			"profile": displayedProfile(p), "expires_at": p.Expires, "publish_text": p.PublishText,
 			"policy_sha256": j.PolicySHA, "max_tasks": p.MaxTasks, "records": counts,
 			"lock": lockStatus, "policy_active": allowed(*dir, p), "last_detached_lifecycle": lifecycle,
-			"pr_publication": p.PRPublication, "bound_pr": j.BoundPR, "preparation_seconds": p.PreparationSeconds, "task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p), "live_status": j.Status, "collaboration_language": effectiveLanguage(p.CollaborationLanguage),
+			"container_lock": inspectContainerLock(), "state_storage": declaredStorage(p),
+			"state_persistence_verified": false, "execution_evidence": summarizeExecution(j),
+			"remaining_worker_processes": nil,
+			"pr_publication":             p.PRPublication, "bound_pr": j.BoundPR, "preparation_seconds": p.PreparationSeconds, "task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p), "live_status": j.Status, "collaboration_language": effectiveLanguage(p.CollaborationLanguage),
 		})
 	case "status":
 		if *policy != "" || *wait != 0 {

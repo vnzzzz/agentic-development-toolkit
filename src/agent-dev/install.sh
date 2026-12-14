@@ -32,8 +32,10 @@ esac
 dispatcher_dir="$SCRIPT_DIR/dispatcher-bin"
 # The binaries are built and packaged by the existing Feature CI/release workflow.
 # Never download a mutable executable or compile Go in a consumer container.
-if [[ ! -f "$dispatcher_dir/SHA256SUMS" || ! -f "$dispatcher_dir/agent-dispatcher-$dispatcher_arch" ]] ||
-   ! (cd "$dispatcher_dir" && sha256sum --check --strict --quiet SHA256SUMS); then
+# Require the complete canonical manifest, not just whichever entries it lists.
+if ! (cd "$dispatcher_dir" &&
+  sha256sum agent-dispatcher-amd64 agent-dispatcher-arm64 gitleaks-amd64 gitleaks-arm64 GITLEAKS_LICENSE GITLEAKS_VERSION |
+    cmp -s - SHA256SUMS); then
   echo "ERROR: Dispatcher package missing or invalid. For local source tests run make dispatcher-build." >&2
   exit 1
 fi
@@ -137,6 +139,14 @@ ln -sfn "$real_gh" /usr/local/lib/agent-dev/real-bin/gh
 ln -sfn "$real_git" /usr/local/lib/agent-dev/real-bin/git
 
 install -m 0755 "$dispatcher_dir/agent-dispatcher-$dispatcher_arch" /usr/local/bin/agent-dispatcher
+install -m 0755 "$dispatcher_dir/gitleaks-$dispatcher_arch" /usr/local/lib/agent-dev/gitleaks
+install -m 0644 "$dispatcher_dir/GITLEAKS_LICENSE" /usr/local/share/agentic-dev/GITLEAKS_LICENSE
+install -m 0644 "$dispatcher_dir/GITLEAKS_VERSION" /usr/local/share/agentic-dev/GITLEAKS_VERSION
+scanner_version=$(/usr/local/lib/agent-dev/gitleaks version)
+[[ ${scanner_version#v} == "$(cat /usr/local/share/agentic-dev/GITLEAKS_VERSION)" ]] || {
+  echo "ERROR: bundled Gitleaks version mismatch" >&2
+  exit 1
+}
 install -m 0755 "$SCRIPT_DIR/post-create.sh" /usr/local/share/agentic-dev/post-create.sh
 install -m 0644 "$SCRIPT_DIR/github-auth-lib.sh" /usr/local/lib/agent-dev/github-auth-lib.sh
 install -m 0755 "$SCRIPT_DIR/agent-github-auth" /usr/local/bin/agent-github-auth

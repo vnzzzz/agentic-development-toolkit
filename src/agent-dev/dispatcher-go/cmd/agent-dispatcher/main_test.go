@@ -513,6 +513,15 @@ func TestPolicyCheckIsNonMutating(t *testing.T) {
 	if err := checkPolicy(old, p); err == nil {
 		t.Fatal("existing state accepted")
 	}
+	p.StateStorage = "persistent"
+	if err := checkPolicy(dir, p); err != nil {
+		t.Fatal("declared persistent storage rejected", err)
+	}
+	p.StateStorage = "invalid"
+	if err := checkPolicy(dir, p); err == nil {
+		t.Fatal("invalid storage accepted")
+	}
+	p.StateStorage = ""
 	p.MaxTasks = -1
 	if err := checkPolicy(dir, p); err == nil {
 		t.Fatal("negative cap accepted")
@@ -520,6 +529,10 @@ func TestPolicyCheckIsNonMutating(t *testing.T) {
 }
 
 func TestPolicyExamplesRequireExplicitConfiguration(t *testing.T) {
+	command, err := policyExample("command")
+	if err != nil || !commandOnly(command) || command.Claude != "" || command.ClaudeConfigDir != "" || command.SecretScanner != "" || command.MaxTasks != 1 || len(command.ApprovedHeads) != 1 || time.Now().Before(command.Expires) {
+		t.Fatal("unsafe command template", err)
+	}
 	for _, profile := range []string{"goal-readonly", "goal-validation"} {
 		p, err := policyExample(profile)
 		if err != nil || p.Profile != profile || p.MaxTasks != 1 || time.Now().Before(p.Expires) {

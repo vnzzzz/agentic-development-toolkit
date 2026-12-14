@@ -66,7 +66,10 @@ oras blob fetch --registry-config "$config" --output "$root/feature.tar" "$FEATU
   fail "published Feature layer readback failed"
 [[ "sha256:$(sha256sum "$root/feature.tar" | cut -d ' ' -f 1)" == "$layer" ]] || fail "Feature layer digest mismatch"
 tar -tf "$root/feature.tar" > "$root/members" 2>/dev/null || fail "invalid Feature archive"
-for entry in devcontainer-feature.json dispatcher-bin/SHA256SUMS dispatcher-bin/agent-dispatcher-amd64 dispatcher-bin/agent-dispatcher-arm64; do
+for entry in devcontainer-feature.json dispatcher-bin/SHA256SUMS \
+  dispatcher-bin/agent-dispatcher-amd64 dispatcher-bin/agent-dispatcher-arm64 \
+  dispatcher-bin/gitleaks-amd64 dispatcher-bin/gitleaks-arm64 \
+  dispatcher-bin/GITLEAKS_LICENSE dispatcher-bin/GITLEAKS_VERSION; do
   # The pinned Dev Container CLI packages with cwd=feature and tar ['.'].
   [[ $(grep -Fxc "./$entry" "$root/members" || true) == 1 ]] || fail "missing or duplicate release member"
   tar -xOf "$root/feature.tar" "./$entry" > "$root/member" 2>/dev/null || fail "release member readback failed"
@@ -81,7 +84,7 @@ oras manifest fetch --registry-config "$config" --descriptor "$feature_ref" > "$
   printf '## Verified Feature release\n\nSource commit: \x60%s\x60\n\n' "$source_sha"
   printf 'Feature: \x60%s\x60\n\nManifest: \x60%s\x60\n\nLayer: \x60%s\x60\n\n' "$feature_ref" "$digest" "$layer"
   printf '\x60\x60\x60text\n'
-  (cd "$bin_dir" && sha256sum agent-dispatcher-amd64 agent-dispatcher-arm64)
+  (cd "$bin_dir" && sha256sum agent-dispatcher-amd64 agent-dispatcher-arm64 gitleaks-amd64 gitleaks-arm64 GITLEAKS_LICENSE GITLEAKS_VERSION)
   printf '\x60\x60\x60\n'
 } > "$root/evidence"
 cat "$root/evidence"

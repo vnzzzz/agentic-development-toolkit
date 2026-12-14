@@ -64,12 +64,57 @@ func TestCatalogPolicyAndWire(t *testing.T) {
 	}
 }
 
+func TestCommandOnlyPolicy(t *testing.T) {
+	dir, original, _, head := fixture(t)
+	command := ExecutionProfile{Mode: "command", MaxSeconds: 30, Argv: []string{"/bin/true"}}
+	p := original
+	p.ApprovedHeads = []string{head}
+	p.MaxTasks = 1
+	p.Profiles = map[string]ExecutionProfile{"check": command}
+	if err := validatePolicy(p, dir+"-command"); err != nil {
+		t.Fatal("existing policy rejected", err)
+	}
+	p.Claude, p.ClaudeConfigDir = "", ""
+	if err := validatePolicy(p, dir+"-command"); err != nil {
+		t.Fatal("command-only policy rejected", err)
+	}
+	cases := []struct {
+		name   string
+		mutate func(*Policy)
+	}{
+		{"mixed", func(p *Policy) {
+			p.Profiles = map[string]ExecutionProfile{"check": command, "read": {Mode: "goal-readonly"}}
+		}},
+		{"legacy", func(p *Policy) { p.Profiles = nil }},
+		{"empty", func(p *Policy) { p.Profiles = map[string]ExecutionProfile{} }},
+		{"unbounded", func(p *Policy) { p.ApprovedHeads = nil }},
+		{"invalid-command", func(p *Policy) {
+			p.Profiles = map[string]ExecutionProfile{"check": {Mode: "command", MaxSeconds: 30, Argv: []string{"relative"}}}
+		}},
+		{"missing-scanner", func(p *Policy) { p.SecretScanner = filepath.Join(t.TempDir(), "missing") }},
+		{"partial-claude", func(p *Policy) { p.Claude = original.Claude }},
+		{"partial-home", func(p *Policy) { p.ClaudeConfigDir = original.ClaudeConfigDir }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			invalid := p
+			tc.mutate(&invalid)
+			if err := validatePolicy(invalid, dir+"-command"); err == nil {
+				t.Fatal("invalid policy accepted")
+			}
+		})
+	}
+}
+
 func TestDirectCommandExitAndJournal(t *testing.T) {
 	old, p, _, head := fixture(t)
+	p.Claude, p.ClaudeConfigDir = "", ""
+	t.Setenv("CLAUDE_CONFIG_DIR", "/ambient/claude")
+	t.Setenv("CODEX_HOME", "/ambient/codex")
 	p.ApprovedHeads = []string{head}
 	p.MaxTasks = 2
 	p.Profiles = map[string]ExecutionProfile{
-		"check": {Mode: "command", MaxSeconds: 30, Argv: []string{"/bin/sh", "-c", "printf measured; exit 7"}},
+		"check": {Mode: "command", MaxSeconds: 30, Argv: []string{"/bin/sh", "-c", `test -z "${CLAUDE_CONFIG_DIR+x}${CODEX_HOME+x}" || exit 99; printf measured; exit 7`}},
 		"pass":  {Mode: "command", MaxSeconds: 30, Argv: []string{"/bin/true"}},
 	}
 	dir := old + "-catalog"
@@ -94,6 +139,12 @@ func TestDirectCommandExitAndJournal(t *testing.T) {
 	if record.State != "PUBLISHED" || record.Outcome != "COMMAND_EXITED" ||
 		!strings.Contains(record.Body, `"exit_code":7`) || !strings.Contains(record.Result, digest([]byte("measured"))) {
 		t.Fatal("actual command result missing")
+	}
+	if record.Execution == nil || record.Execution.WallMS == nil || record.Execution.ExitCode == nil || *record.Execution.ExitCode != 7 {
+		t.Fatal("durable execution evidence missing", record.Execution)
+	}
+	if summary := summarizeExecution(j); summary.LaunchIntents != 1 || summary.AdapterReturns != 1 || summary.NonzeroExits != 1 || summary.Published != 1 {
+		t.Fatal("unexpected execution summary", summary)
 	}
 	second := catalogComment(p, head, "pass", "run")
 	second.ID = 102

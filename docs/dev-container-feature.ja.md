@@ -18,6 +18,7 @@
 | ChatGPT VS Code拡張 | `openai.chatgpt` | 未固定 | Marketplace版を利用[^5] |
 | [vnzzzz/agent-skills](https://github.com/vnzzzz/agent-skills) | 既定ブランチ | 未固定 | post-create時点の内容をClaude Code / Codexへ導入 |
 | `agent-dispatcher` | 同梱static Linux amd64/arm64 executable | Feature version | 任意起動のGo Dispatcher。追加runtime・自動起動なし（[試作](dispatcher-pilot.ja.md)） |
+| Gitleaks | 同梱Linux amd64/arm64公式release | Dispatcher scanner version | 公式archiveのSHA-256固定、consumer側download・Go SDK不要 |
 | 基本ツール | OSパッケージリポジトリ | 未固定 | `git`、`curl`、`jq`、`make`、`openssl`、`shellcheck`、`unzip`、`zip`等 |
 
 Claude Code / Codex CLIのバージョン指定は`src/agent-dev/devcontainer-feature.json`を正本とします。既定値はどちらもnpmの`latest`タグで、具体的なバージョンも指定できます。固定指定した場合、インストール時にバージョン一致を確認します。
@@ -93,7 +94,7 @@ devcontainer upgrade
 
 ## 開発とリリース
 
-実装は`src/agent-dev/`、実コンテナを使うテストは`test/agent-dev/`にあります。Dispatcherのsource build時のみ`src/agent-dev/dispatcher-go/go.mod`で固定したGo toolchainを使用します。`make test`は両binaryをbuildしてからFeature結合testを行います。既存手動release workflowでbuild・検証して公開し、consumer installは同梱checksumを確認します。
+実装は`src/agent-dev/`、実コンテナを使うテストは`test/agent-dev/`にあります。Dispatcherのsource build時のみ`src/agent-dev/dispatcher-go/go.mod`で固定したGo toolchainを使用します。`make test`は両architectureのDispatcher buildと固定版公式Gitleaks archive（`scripts/install-gitleaks.sh`参照）の同梱後にFeature結合testを行います。既存手動release workflowでbundleをbuild・検証して公開し、consumer installは同梱checksumとnative scanner versionを確認します。scannerと上流licenseをFeatureに含めるためconsumer側download・Go SDKは不要です。
 
 ```bash
 make validate
@@ -104,7 +105,7 @@ make test
 
 リリース対象の変更ではFeatureのバージョンを更新し、`feature-ci`と`security`が成功してからマージします。公開は`main`から`.github/workflows/release-feature.yml`を手動実行します。
 
-release workflowでは固定版ORAS 1.3.0で既存GHCR packageのtag一覧を完全取得し、exact versionの未公開を確認する。取得不能・空・不正・照会失敗は停止する。公開はworkflow固有の`GITHUB_TOKEN`を使う。公開後はexact tagを解決しmanifest・Feature layer digestを確認し、同梱Feature metadata・両architecture binary・SHA256SUMSをreadbackしてbuild済みfileと照合する。すべて一致した場合のみ元commit・exact Feature version・OCI digest・両checksumをjob summaryに記録する。readback失敗は公開を取り消さないため、公開済みversionを調査し無条件に再実行しない。署名付きattestationではなくrelease証跡である。
+release workflowでは固定版ORAS 1.3.0で既存GHCR packageのtag一覧を完全取得し、exact versionの未公開を確認する。取得不能・空・不正・照会失敗は停止する。公開はworkflow固有の`GITHUB_TOKEN`を使う。公開後はexact tagを解決しmanifest・Feature layer digestを確認し、同梱Feature metadata・両architectureのDispatcher/Gitleaks binary・scanner license/version・SHA256SUMSをreadbackしてbuild済みfileと照合する。すべて一致した場合のみ元commit・exact Feature version・OCI digest・同梱fileのchecksumをjob summaryに記録する。readback失敗は公開を取り消さないため、公開済みversionを調査し無条件に再実行しない。署名付きattestationではなくrelease証跡である。
 
 このリポジトリ自身のDev Containerは公開済み`agent-dev:2`を利用し、未公開バージョンを`.devcontainer-lock.json`へ先行反映しません。
 
@@ -116,7 +117,7 @@ Toolkit自身のDev ContainerはupdateContentCommandで `.devcontainer/setup-go.
 go version
 make dispatcher-fmt    # Go source整形
 make dispatcher-check  # exact SDK・unit test・go vet
-make dispatcher-build  # 両release binaryとchecksum
+make dispatcher-build  # 両architecture binary・scanner・checksum
 make validate          # repository全体の検証
 make test              # buildと実Feature結合test
 ```

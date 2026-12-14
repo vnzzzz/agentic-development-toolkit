@@ -25,6 +25,8 @@ type daemonLifecycle struct {
 	EndedAt     time.Time         `json:"ended_at"`
 	Transport   *transportSummary `json:"transport,omitempty"`
 	FinalStatus string            `json:"final_status,omitempty"`
+
+	DispatcherResources *resourceEvidence `json:"dispatcher_resources,omitempty"`
 }
 
 func readLifecycle(dir, policySHA string) (*daemonLifecycle, error) {
@@ -42,7 +44,7 @@ func readLifecycle(dir, policySHA string) (*daemonLifecycle, error) {
 		(state.Phase != "STARTING" && state.Phase != "ACTIVE" && state.Phase != "EXITED" && state.Phase != "HALTED") {
 		return nil, errors.New("invalid detached lifecycle")
 	}
-	if !validTransportSummary(state.Transport) {
+	if !validTransportSummary(state.Transport) || !validResourceEvidence(state.DispatcherResources) {
 		return nil, errors.New("invalid transport diagnostics")
 	}
 	switch state.FinalStatus {
@@ -106,8 +108,22 @@ func lockDispatcherAt(dir string) (*os.File, error) {
 	return lockState(dir)
 }
 
+func dispatcherLockDir() string {
+	return filepath.Join("/tmp", "agent-dispatcher-"+decimal(int64(os.Geteuid())))
+}
+
 func lockDispatcher() (*os.File, error) {
-	return lockDispatcherAt(filepath.Join("/tmp", "agent-dispatcher-"+decimal(int64(os.Geteuid()))))
+	return lockDispatcherAt(dispatcherLockDir())
+}
+
+// Probe the existing lock only; inspect never initializes a lock directory.
+func inspectContainerLock() string {
+	lock, err := lockState(dispatcherLockDir())
+	if err != nil {
+		return "locked_or_unavailable"
+	}
+	defer lock.Close()
+	return "idle"
 }
 
 func checkDetachedSession(dir string, p Policy, j *Journal, wait time.Duration) error {

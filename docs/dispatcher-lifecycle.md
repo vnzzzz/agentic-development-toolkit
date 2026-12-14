@@ -42,10 +42,6 @@ Use the storage mode actually configured for the dedicated App; the example assu
 
 State must be on a trusted private filesystem outside the workspace. Persist it across rebuild only through an explicitly chosen storage location. Set the local policy `state_storage` to `volatile` (container-local, preserve before rebuild) or `persistent` (operator-provisioned dedicated mount); omission is legacy/unknown. This declaration is not a mount or rebuild proof. Do not place state in agent credential volumes. If persistence is wanted, explicitly mount a separate consumer-owned volume at a private state parent, prepare it with the remote UID and mode 0700, and choose a new state path below it; no automatic volume, migration, deletion or restart. Check the actual mount and verify retained journal after rebuild before claiming persistence.
 
-### Restart and reconciliation
-
-Detached start requires a positive polling window (maximum 24h); expiry and task cap still apply. A previously stopped, expired, exhausted or unresolved session cannot be detached-started. Reconciliation of pending/uncertain work remains a foreground Owner-review operation; do not reset journals. A clean idle session may be started again explicitly while the same immutable policy remains valid. A prior STARTING, ACTIVE or HALTED snapshot (including an abrupt container exit with a stale snapshot) is not proof of clean shutdown; detached restart is refused. Inspect and reconcile explicitly in foreground when appropriate, then establish a fresh bounded policy for another detached session. Do not edit or reset retained lifecycle evidence.
-
 For example, a consumer can add the following entry to its existing `mounts` array (not to the Toolkit Feature defaults):
 
 ```json
@@ -53,6 +49,10 @@ For example, a consumer can add the following entry to its existing `mounts` arr
 ```
 
 After provisioning the mount, the operator verifies its ownership and mode (`0700`, remote UID), uses a fresh child path for `--state`, and sets `state_storage: "persistent"` in the private policy. The App storage mode is an independent choice. Verify the mount from the host; a path under `/var/lib/agentic-dev` alone is not evidence of persistence. Never mount over existing journals or move them implicitly.
+
+### Restart and reconciliation
+
+Detached start requires a positive polling window (maximum 24h); expiry and task cap still apply. A previously stopped, expired, exhausted or unresolved session cannot be detached-started. Reconciliation of pending/uncertain work remains a foreground Owner-review operation; do not reset journals. A clean idle session may be started again explicitly while the same immutable policy remains valid. A prior STARTING, ACTIVE or HALTED snapshot (including an abrupt container exit with a stale snapshot) is not proof of clean shutdown; detached restart is refused. Inspect and reconcile explicitly in foreground when appropriate, then establish a fresh bounded policy for another detached session. Do not edit or reset retained lifecycle evidence.
 
 ## Detached startup and exclusion
 

@@ -38,11 +38,9 @@ agent-dispatcher stop --state /absolute/new-state
 
 ## State storageと再開
 
-Appの実設定に合うstorage modeを使用（例はpersistent）。stateはworkspace外の信頼済みprivate filesystemに置き、rebuildをまたぐ永続化は明示選択したstorageで行う。local policyの `state_storage` は `volatile`（container-local、rebuild前に保全）または `persistent`（operatorが別途用意した専用mount）を選ぶ。省略はlegacy/unknown。宣言自体はmountやrebuild後の残存証明ではない。agent credential volumeにstateを置かない。永続化する場合はconsumer所有の専用volumeをprivate state親directoryに明示mountし、remote UID・0700で準備してその配下の新規state pathを使用する。volume追加・移行・削除・restartの自動化は行わない。実mountとrebuild後journalの残存を確認する。
+Appの実設定に合うstorage modeを使用（例はpersistent）。
 
-### 再開と照合復旧
-
-detached起動は正のpolling window（最大24h）を必須とし、期限・task上限も適用する。STOP済み、期限切れ、上限到達、不明workありのsessionはdetached起動不可。保留・不明workの照合はforegroundのOwner確認とし、journalをresetしない。clean idle sessionは固定policyが有効な間のみ明示再起動できる。
+stateはworkspace外の信頼済みprivate filesystemに置き、rebuildをまたぐ永続化は明示選択したstorageで行う。local policyの `state_storage` は `volatile`（container-local、rebuild前に保全）または `persistent`（operatorが別途用意した専用mount）を選ぶ。省略はlegacy/unknown。宣言自体はmountやrebuild後の残存証明ではない。agent credential volumeにstateを置かない。永続化する場合はconsumer所有の専用volumeをprivate state親directoryに明示mountし、remote UID・0700で準備してその配下の新規state pathを使用する。volume追加・移行・削除・restartの自動化は行わない。実mountとrebuild後journalの残存を確認する。
 
 例えばconsumerの既存 `mounts` 配列に次のentryを明示追加できる（Toolkit Featureの既定値には追加しない）。
 
@@ -52,9 +50,15 @@ detached起動は正のpolling window（最大24h）を必須とし、期限・t
 
 mount準備後にoperatorが所有者・mode（remote UID・0700）を確認し、その配下の新規pathを `--state` に、private policyの `state_storage` を `"persistent"` に設定する。App storageとは独立した選択である。hostから実mountを確認すること。`/var/lib/agentic-dev` 配下というだけでは永続性の証拠にならない。既存journalへの上書きmountや暗黙移行は禁止。
 
+### 再開と照合復旧
+
+detached起動は正のpolling window（最大24h）を必須とし、期限・task上限も適用する。STOP済み、期限切れ、上限到達、不明workありのsessionはdetached起動不可。保留・不明workの照合はforegroundのOwner確認とし、journalをresetしない。clean idle sessionは固定policyが有効な間のみ明示再起動できる。既存STARTING/ACTIVE/HALTED snapshotはclean shutdownの証明ではなく、detached再開を拒否する。必要に応じforegroundで確認・reconcileし、新たなdetached sessionは新規限定policyで開始する。lifecycle証跡を編集/resetしない。
+
 ## Detached起動と排他
 
-launcherは既存App wrapperをterminal handleなしの独立Linux sessionで起動。childは既存journal排他lock取得・policy読込・不明work確認・App repository scope検証・任意live status初期化の後、継承pipeでreadinessを通知する。起動元からのack前にtaskを開始せず、EOF・timeout・認証失敗はtaskを許可しない。preflight中からack pipeを監視し、起動失敗時はowned subprocessをcancel、起動group強制終了前に制限付きgraceful cleanupを行う。強制終了時はcleanup不明であり、全子孫終了の証明ではない。launcherは常駐supervisorではない。systemd、cron、PID file、Docker socket、新service、自動restartなし。state lockに加え同一UID・container filesystemのsession間排他を行う（下記参照）。孤児processを回収するcontainer initを利用する。
+launcherは既存App wrapperをterminal handleなしの独立Linux sessionで起動。childは既存journal排他lock取得・policy読込・不明work確認・App repository scope検証・任意live status初期化の後、継承pipeでreadinessを通知する。起動元からのack前にtaskを開始せず、EOF・timeout・認証失敗はtaskを許可しない。preflight中からack pipeを監視し、起動失敗時はowned subprocessをcancel、起動group強制終了前に制限付きgraceful cleanupを行う。強制終了時はcleanup不明であり、全子孫終了の証明ではない。launcherは常駐supervisorではない。systemd、cron、PID file、Docker socket、新service、自動restartなし。孤児processを回収するcontainer initを利用する。
+
+state lockに加え、同一container filesystem・実効UIDの固定private `/tmp/agent-dispatcher-<effective-uid>/lock` を使用し、異なるstate directoryからのDispatcher同時実行も拒否する。実行中にlockを削除しない。異なるUID・別 `/tmp` mountは対象外のため、consumerは単一の非特権dispatcher identityを使用する。
 
 ## Inspectと終了証跡
 
@@ -68,7 +72,7 @@ Dev Container lifecycle hook・自動起動/再開は有効化しない。worker
 
 ### 追加の起動・再開安全条件
 
-state lockに加え、同一container filesystem・実効UIDの固定private `/tmp/agent-dispatcher-<effective-uid>/lock` を使用し、異なるstate directoryからのDispatcher同時実行も拒否する。実行中にlockを削除しない。異なるUID・別 `/tmp` mountは対象外のため、consumerは単一の非特権dispatcher identityを使用する。既存STARTING/ACTIVE/HALTED snapshotはclean shutdownの証明ではなく、detached再開を拒否する。必要に応じforegroundで確認・reconcileし、新たなdetached sessionは新規限定policyで開始する。lifecycle証跡を編集/resetしない。
+[Detached起動と排他](#detached起動と排他)、[再開と照合復旧](#再開と照合復旧)を参照。
 
 ## 稼働状態付き限定session
 

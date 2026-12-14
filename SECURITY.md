@@ -89,3 +89,7 @@ Do not paste credentials or confidential source into Issues. Share only the mini
 - Feature contract: [docs/dev-container-feature.md](docs/dev-container-feature.md)
 - GitHub Agent identity: [docs/github-agent-identity.md](docs/github-agent-identity.md)
 - Repository change rules: [AGENTS.md](AGENTS.md)
+
+### Repository security CI
+
+The existing `security` workflow checks the committed source snapshot using the same pinned Gitleaks installer and embedded rules as the Dispatcher. The scanner receives neutral filenames, a clean environment, and no repository-controlled config or inline allow override. Non-regular, non-text and files over 2 MiB fail closed. Scanner output is discarded; only fixed outcome categories are logged. The real-scanner canary and coupled-publication tests run with the actual executable. This is a source-content check, not a scan of Git history, filenames, consumer data or generated artifacts. Fixed-version govulncheck checks reachable vulnerabilities for the Linux amd64 and arm64 Go builds; errors and reachable findings fail CI. zizmor reports medium findings for review, fails on high findings or tool errors, and does not require workflow write permissions.

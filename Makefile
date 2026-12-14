@@ -14,6 +14,7 @@ SHELL_SCRIPTS := \
 	scripts/check-release-version.sh \
 	scripts/build-dispatcher.sh \
 	scripts/install-gitleaks.sh \
+	scripts/scan-source.sh \
 	test/agent-dev/test.sh \
 	test/release-version-check.sh
 

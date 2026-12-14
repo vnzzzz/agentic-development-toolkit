@@ -89,3 +89,7 @@ Issueへcredentialや機密sourceを貼り付けません。再現に必要な�
 - Feature contract: [docs/dev-container-feature.ja.md](docs/dev-container-feature.ja.md)
 - GitHub Agent identity: [docs/github-agent-identity.ja.md](docs/github-agent-identity.ja.md)
 - repository変更規則: [AGENTS.md](AGENTS.md)
+
+### Repository security CI
+
+既存の`security` workflowで、Dispatcherと同じ固定versionのGitleaks installer・内蔵ruleを用い、commit済みsource snapshotを検査する。中立file名・clean環境を使用し、repository側configやinline allowによる上書きを許さない。非通常file・非text・2 MiB超はfail closedとする。scanner出力を破棄し、固定の結果分類だけを記録する。実scannerのcanary・coupled-publication testも実行する。source内容の検査であり、Git履歴・file名・consumer data・生成artifactのscanではない。固定versionのgovulncheckでLinux amd64/arm64のGo buildにおける到達可能な脆弱性を検査し、検査失敗・到達可能な指摘をCI失敗とする。zizmorはMediumを報告してreview対象とし、Highまたはtool失敗で停止する。workflow書込権限は不要。

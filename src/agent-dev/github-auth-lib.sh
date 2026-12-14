@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# agent-github-scoped-transport/v1
 set -Eeuo pipefail
 
 # agent-dev currently supports GitHub.com only. Do not inherit an API endpoint
@@ -234,11 +233,6 @@ agent_github_installation_id() {
 
 # Explicit, finite purposes used by the Dispatcher transport only.
 # Empty purpose preserves the existing manual App wrapper contract.
-# The wrapper checks this literal capability before any scoped mint.
-agent_github_scoped_transport_contract() {
-  printf '%s\n' 'agent-github-scoped-transport/v1'
-}
-
 agent_github_permission_scope() {
   local profile=$1 purpose=$2
   [[ -n $purpose ]] || return 0
@@ -290,18 +284,21 @@ agent_github_mint_response() {
   printf '%s\n' "$response"
 }
 
-agent_github_mint_token() {
-  local response token purpose=${3-${AGENT_GITHUB_TOKEN_PURPOSE:-}}
-  response=$(agent_github_mint_response "$1" "$2" "$purpose") || return 1
+agent_github_operation_token() {
+  local profile=$1 repository=$2 purpose=$3 response token
+  if [[ $profile == dispatcher && -z $purpose ]]; then
+    agent_github_die 'Dispatcher operation requires explicit token purpose'
+  fi
+  response=$(agent_github_mint_response "$profile" "$repository" "$purpose") || return 1
   token=$(jq -er '.token | strings | select(length > 0)' <<<"$response" 2>/dev/null) || agent_github_die "GitHub token response did not contain a token"
   printf '%s\n' "$token"
 }
 
 # Only this fixed permission projection leaves the function; never the raw
 # response or token. Revoke before parsing/printing permission metadata.
-agent_github_token_permissions() {
+agent_github_probe_permissions() {
   local response token
-  response=$(agent_github_mint_response "$1" "$2" "${3:-}") || return 1
+  response=$(agent_github_mint_response "$1" "$2" "$3") || return 1
   token=$(jq -er '.token | strings | select(length > 0)' <<<"$response" 2>/dev/null) || agent_github_die "GitHub token response did not contain a token"
   agent_github_revoke_token "$token" >/dev/null 2>&1 || agent_github_die 'permission probe token revocation failed'
   jq -ce 'def access: if . == "read" or . == "write" then . else "" end;

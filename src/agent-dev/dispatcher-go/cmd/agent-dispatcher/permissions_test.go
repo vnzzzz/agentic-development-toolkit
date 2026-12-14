@@ -1,8 +1,6 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -53,32 +51,6 @@ func TestCommentPermissions(t *testing.T) {
 	} {
 		if err := validateCommentPermissions([]byte(body)); err == nil {
 			t.Fatal("invalid comment permissions accepted")
-		}
-	}
-}
-
-func TestScopedHelperCompatibility(t *testing.T) {
-	dir := t.TempDir()
-	var paths []string
-	for _, name := range []string{"activation", "library", "gh", "git"} {
-		path := filepath.Join(dir, name)
-		paths = append(paths, path)
-		if err := os.WriteFile(path, []byte("#!/bin/bash"+scopedHelperMarker+"exit 0\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := verifyScopedHelperFiles(paths); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range paths {
-		if err := os.WriteFile(path, []byte("#!/bin/bash\nexit 0\n"), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if err := verifyScopedHelperFiles(paths); err == nil {
-			t.Fatal("mixed helper accepted", filepath.Base(path))
-		}
-		if err := os.WriteFile(path, []byte("#!/bin/bash"+scopedHelperMarker+"exit 0\n"), 0600); err != nil {
-			t.Fatal(err)
 		}
 	}
 }

@@ -1,14 +1,8 @@
 #!/usr/bin/env bash
-# agent-github-scoped-transport/v1
 set -Eeuo pipefail
 
 # shellcheck source=/dev/null
 source /usr/local/lib/agent-dev/github-auth-lib.sh
-
-# Missing/old library must fail before any scoped credential operation.
-if [[ $(agent_github_scoped_transport_contract 2>/dev/null) != agent-github-scoped-transport/v1 ]]; then
-  agent_github_die 'scoped authentication helper contract mismatch'
-fi
 
 real_gh=/usr/local/lib/agent-dev/real-bin/gh
 [[ -x $real_gh ]] || agent_github_die "real gh binary is unavailable: $real_gh"
@@ -146,7 +140,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-token=$(agent_github_mint_token "$profile" "$repository" "$purpose")
+token=$(agent_github_operation_token "$profile" "$repository" "$purpose")
 set +e
 # Export inside a subshell rather than passing GH_TOKEN as an argument
 # to an external env process. The real gh still needs the token in its env.

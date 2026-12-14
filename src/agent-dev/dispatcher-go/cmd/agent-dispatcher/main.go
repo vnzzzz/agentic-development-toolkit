@@ -710,9 +710,6 @@ func start(dir string, wait time.Duration) error {
 	if err := os.Chdir(p.Workspace); err != nil {
 		return err
 	}
-	if err := verifyScopedHelpers(); err != nil {
-		return err
-	}
 	wrapper := "/usr/local/bin/agent-github-auth"
 	return syscall.Exec(wrapper, []string{wrapper, "dispatcher", "--", executable,
 		"run", "--state", dir, "--wait", wait.String()}, os.Environ())

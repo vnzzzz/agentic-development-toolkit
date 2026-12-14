@@ -1,14 +1,8 @@
 #!/usr/bin/env bash
-# agent-github-scoped-transport/v1
 set -Eeuo pipefail
 
 # shellcheck source=/dev/null
 source /usr/local/lib/agent-dev/github-auth-lib.sh
-
-# Missing/old library must fail before any scoped credential operation.
-if [[ $(agent_github_scoped_transport_contract 2>/dev/null) != agent-github-scoped-transport/v1 ]]; then
-  agent_github_die 'scoped authentication helper contract mismatch'
-fi
 
 usage() {
   cat <<'EOF'
@@ -72,7 +66,7 @@ status_profile() {
   agent_github_current_repo
   repository=$AGENT_GITHUB_REPO_FULL_NAME
   agent_github_bot_identity "$profile"
-  permissions=$(agent_github_token_permissions "$profile" "$repository") || exit 1
+  permissions=$(agent_github_probe_permissions "$profile" "$repository" "") || exit 1
 
   printf 'Profile: %s\n' "$profile"
   printf 'App: %s (ID %s)\n' "$AGENT_GITHUB_APP_SLUG" "$AGENT_GITHUB_APP_ID"
@@ -92,7 +86,7 @@ permissions_profile() {
     [[ $AGENT_GITHUB_PROFILE == "$profile" && ${AGENT_GITHUB_REPOSITORY:-} == "$AGENT_GITHUB_REPO_FULL_NAME" ]] ||
       agent_github_die 'permission probe outside active App scope'
   fi
-  agent_github_token_permissions "$profile" "$AGENT_GITHUB_REPO_FULL_NAME" "$purpose"
+  agent_github_probe_permissions "$profile" "$AGENT_GITHUB_REPO_FULL_NAME" "$purpose"
 }
 
 add_git_config() {
@@ -151,7 +145,7 @@ activate_profile() {
 
   # The dedicated Dispatcher activation does not need any write permission.
   [[ $profile != dispatcher ]] || purpose=activation
-  token=$(agent_github_mint_token "$profile" "$repository" "$purpose")
+  token=$(agent_github_operation_token "$profile" "$repository" "$purpose")
   if ! agent_github_revoke_token "$token" >/dev/null 2>&1; then
     agent_github_die 'preflight installation token was minted but could not be revoked'
   fi

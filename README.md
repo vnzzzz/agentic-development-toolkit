@@ -14,7 +14,7 @@ Add `agent-dev` to `features` in `.devcontainer/devcontainer.json`.
 {
   "image": "mcr.microsoft.com/devcontainers/base:bookworm",
   "features": {
-    "ghcr.io/vnzzzz/agentic-development-toolkit/agent-dev:1": {}
+    "ghcr.io/vnzzzz/agentic-development-toolkit/agent-dev:2": {}
   },
   "remoteUser": "vscode"
 }

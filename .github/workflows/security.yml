@@ -17,6 +17,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -24,4 +26,45 @@ jobs:
       - name: Install zizmor
         run: python -m pip install zizmor==1.29.0
       - name: Lint GitHub Actions
-        run: zizmor --min-severity high .github/workflows
+        run: |
+          rc=0
+          zizmor --min-severity medium .github/workflows || rc=$?
+          case "$rc" in
+            0) ;;
+            13) echo "::warning::zizmor medium findings require review" ;;
+            *) exit "$rc" ;;
+          esac
+
+  source-security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CGO_ENABLED: "0"
+      GOTOOLCHAIN: local
+      GOENV: "off"
+      GOSUMDB: sum.golang.org
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: src/agent-dev/dispatcher-go/go.mod
+          cache: false
+      - name: Install pinned security tools
+        run: |
+          bash scripts/install-gitleaks.sh "$RUNNER_TEMP/security-bin"
+          GOBIN="$RUNNER_TEMP/security-bin" go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - name: Real scanner positive and negative controls
+        working-directory: src/agent-dev/dispatcher-go
+        run: AGENT_DISPATCHER_GITLEAKS="$RUNNER_TEMP/security-bin/gitleaks" go test -run '^TestRealGitleaks' -count=1 -v ./cmd/agent-dispatcher
+      - name: Scan tracked source snapshot
+        run: bash scripts/scan-source.sh "$RUNNER_TEMP/security-bin/gitleaks"
+      - name: Check reachable Go vulnerabilities
+        working-directory: src/agent-dev/dispatcher-go
+        run: |
+          for arch in amd64 arm64; do
+            GOOS=linux GOARCH="$arch" "$RUNNER_TEMP/security-bin/govulncheck" ./...
+          done

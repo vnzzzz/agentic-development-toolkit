@@ -47,7 +47,7 @@ The Node Feature's nvm-managed npm prefix remains unchanged; do not set `NPM_CON
 
 ### What the lockfile pins
 
-`.devcontainer-lock.json` pins versions and digests for `agent-dev` and dependent Features. It does not pin tools resolved externally during Feature installation, `vnzzzz/agent-skills` fetched during post-create, or extensions from the VS Code Marketplace.[^6]
+`.devcontainer-lock.json` pins versions and digests for `agent-dev` and dependent Features. It does not pin tools resolved externally during Feature installation, `vnzzzz/agent-skills` fetched during post-create, or extensions from the VS Code Marketplace.[^6] Post-create records safe fields for each CLI: the actual CLI version, local marketplace checkout revision, installed plugin version, and plugin revision when the installed copy matches the clean Git checkout's `plugins/agent-skills` directory. Claude Code's observed empty root-level cache runtime directory `.in_use` may be excluded only if it is not a symlink, the installed record's `gitCommitSha` matches the checkout, and all other content matches. Regular files, nonempty directories, symlinks, and nested or source `.in_use` entries are not excluded. The marketplace revision is not the remote HEAD. Missing metadata, a non-Git/dirty source or an unmatched cache yields `unknown` for the unverified field; this is point-in-time installation evidence, not a lock or continuous integrity monitor. Raw source URLs, metadata and private paths are not printed. Latest defaults and the existing marketplace source override remain unchanged.
 
 `agent-dev:1` does not automatically move to `2.x`.
 
@@ -100,9 +100,11 @@ make validate
 make test
 ```
 
+The planned 2.0.0 release includes the new Dispatcher policy contract (required dedicated Claude configuration and scanner, explicit auth purposes, no `max_turns`). It is a breaking change for existing Dispatcher policies; the major version reflects that change. Existing `agent-dev:1` references remain on the published 1.x series; adopting 2.x requires an explicit consumer Feature reference change after publication.
+
 For release-bearing changes, update the Feature version and merge only after `feature-ci` and `security` succeed. Publishing is performed by manually running `.github/workflows/release-feature.yml` from `main`.
 
-The release workflow stops if it cannot confirm that the exact version is unpublished. Publishing uses the workflow-specific `GITHUB_TOKEN`.
+The release workflow uses pinned ORAS 1.3.0 and a successful complete tag listing from the existing GHCR package to establish that the exact version is unpublished. Missing/empty/malformed or failed listings stop release. Publishing uses the workflow-specific `GITHUB_TOKEN`. After publishing, it resolves the exact tag, checks manifest and Feature layer digests, reads back the packaged Feature metadata, both architecture binaries and SHA256SUMS, and compares them to the built files. The job summary records the verified source commit, exact Feature version, OCI digests and both checksums only after all checks pass. Readback failure does not undo publication; investigate the published version and never blindly rerun it. This is release evidence, not a signed attestation.
 
 This repository's own Dev Container uses the published `agent-dev:1` and does not point `.devcontainer-lock.json` at an unpublished version.
 

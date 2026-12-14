@@ -18,18 +18,29 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Dev Container CLI
         run: npm install --global @devcontainers/cli@0.88.0
-      - name: Verify Feature version is unpublished
-        env:
-          GHCR_USERNAME: ${{ github.actor }}
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash scripts/check-release-version.sh
       - name: Set up Go for Dispatcher builds
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: src/agent-dev/dispatcher-go/go.mod
           cache: false
+      - name: Install pinned ORAS CLI
+        env:
+          GOENV: "off"
+          GOTOOLCHAIN: local
+          GOSUMDB: sum.golang.org
+          CGO_ENABLED: "0"
+        run: |
+          GOBIN="$RUNNER_TEMP/release-bin" go install oras.land/oras/cmd/oras@v1.3.0
+          echo "$RUNNER_TEMP/release-bin" >> "$GITHUB_PATH"
+      - name: Verify Feature version is unpublished
+        env:
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/check-release-version.sh
       - name: Test and build Dispatcher
         run: |
           cd src/agent-dev/dispatcher-go
@@ -37,6 +48,9 @@ jobs:
           CGO_ENABLED=0 GOTOOLCHAIN=local go vet ./...
           cd ../../..
           make dispatcher-build
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --quiet HEAD -- src/agent-dev
+          (cd src/agent-dev/dispatcher-bin && sha256sum --check --strict SHA256SUMS)
       - name: Publish Dev Container Features
         uses: devcontainers/action@bef2cf2d1a019b00b45e184f83035e01bd1972f3 # v1
         with:
@@ -47,3 +61,8 @@ jobs:
           devcontainer-cli-version: "0.88.0"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify published Feature bytes and record release evidence
+        env:
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/check-release-version.sh verify

@@ -12,8 +12,9 @@ version=$(sed -n 's/^[[:space:]]*gitleaksVersion = "\([0-9][0-9]*\.[0-9][0-9]*\.
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Cannot determine the pinned Gitleaks version" >&2; exit 1; }
 (umask 077 && mkdir -p "$dest")
 env -u GOFLAGS -u GONOSUMDB -u GONOSUMCHECK -u GOINSECURE -u GOPRIVATE -u GONOPROXY \
-  GOBIN="$dest" GOSUMDB=sum.golang.org CGO_ENABLED=0 \
-  go install "github.com/gitleaks/gitleaks/v8@v$version"
+  GOENV=off GOTOOLCHAIN=local GOBIN="$dest" GOSUMDB=sum.golang.org CGO_ENABLED=0 \
+  go install -ldflags "-X=github.com/zricethezav/gitleaks/v8/version.Version=v$version" \
+    "github.com/zricethezav/gitleaks/v8@v$version"
 reported=$("$dest/gitleaks" version)
 [[ ${reported#v} == "$version" ]] || { echo "Installed Gitleaks does not report the pinned version" >&2; exit 1; }
 echo "Installed Gitleaks $version at $dest/gitleaks"

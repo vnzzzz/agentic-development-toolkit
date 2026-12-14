@@ -28,7 +28,7 @@ const (
 
 	scanInputLimit = 2 << 20  // equals the candidate per-file limit
 	scanTotalLimit = 16 << 20 // equals the candidate total limit
-	scanInputCount = 130      // 128 candidate files + commit object + path list
+	scanInputCount = 131      // report + 128 candidate files + commit object + path list
 )
 
 // Fixed vocabulary only. Scanner output, matches and file names are never
@@ -143,9 +143,9 @@ func scanInputs(ctx context.Context, scanner string, inputs [][]byte) error {
 			return scanUnavailable
 		}
 	}
-	out, _, err := runCommandExit(ctx, 20*time.Second, 4096, filepath.Join(root, "cwd"),
+	out, code, err := runCommandExit(ctx, 20*time.Second, 4096, filepath.Join(root, "cwd"),
 		scanEnv(root), nil, scanner, "version")
-	if got := strings.TrimPrefix(strings.TrimSpace(string(out)), "v"); err != nil || got != gitleaksVersion {
+	if got := strings.TrimPrefix(strings.TrimSpace(string(out)), "v"); err != nil || code != 0 || got != gitleaksVersion {
 		return scanUnavailable
 	}
 	canary, err := scanCanary()
@@ -184,6 +184,10 @@ func candidateScanInputs(ctx context.Context, p Policy, t Task, c Candidate) ([]
 		return nil, scanUninspectable
 	}
 	inputs := [][]byte{commit, nil}
+	total := int64(len(commit))
+	if total > scanInputLimit {
+		return nil, scanUninspectable
+	}
 	var paths []string
 	for i := 0; i < len(entries); i += 2 {
 		fields := strings.Fields(strings.TrimPrefix(entries[i], ":"))
@@ -199,13 +203,14 @@ func candidateScanInputs(ctx context.Context, p Policy, t Task, c Candidate) ([]
 		}
 		size, err := sessionGit(ctx, p.Workspace, "cat-file", "-s", fields[3])
 		n, parseErr := strconv.ParseInt(strings.TrimSpace(string(size)), 10, 64)
-		if err != nil || parseErr != nil || n < 0 || n > scanInputLimit {
+		if err != nil || parseErr != nil || n < 0 || n > scanInputLimit || total+n > scanTotalLimit {
 			return nil, scanUninspectable
 		}
 		blob, err := sessionGit(ctx, p.Workspace, "cat-file", "blob", fields[3])
 		if err != nil || int64(len(blob)) != n {
 			return nil, scanUnavailable
 		}
+		total += n
 		inputs = append(inputs, blob)
 	}
 	inputs[1] = []byte(strings.Join(paths, "\n") + "\n")

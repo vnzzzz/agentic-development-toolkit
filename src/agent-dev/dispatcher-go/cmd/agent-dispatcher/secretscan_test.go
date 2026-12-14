@@ -26,6 +26,7 @@ func fakeScanner(t *testing.T, root string) string {
 	script := `#!/bin/sh
 if [ "$1" = version ]; then
   if [ -f "$0.version" ]; then cat "$0.version"; else echo v8.30.0; fi
+  [ ! -f "$0.versionfail" ] || exit 1
   exit 0
 fi
 [ "$1" = dir ] || exit 1
@@ -125,6 +126,7 @@ func TestScanFailsClosed(t *testing.T) {
 		"scanner error":       func(s string) { _ = os.WriteFile(s+".fail", nil, 0600) },
 		"output flood":        func(s string) { _ = os.WriteFile(s+".flood", nil, 0600) },
 		"unexpected version":  func(s string) { _ = os.WriteFile(s+".version", []byte("v0.0.1\n"), 0600) },
+		"version exit error":  func(s string) { _ = os.WriteFile(s+".versionfail", nil, 0600) },
 		"missing executable":  func(s string) { _ = os.Remove(s) },
 		"not executable file": func(s string) { _ = os.Chmod(s, 0600) },
 	} {

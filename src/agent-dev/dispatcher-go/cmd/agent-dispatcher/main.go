@@ -606,6 +606,9 @@ func runWithContainerLock(dir string, wait time.Duration, handshake *startupHand
 			}
 		}
 	}()
+	if err = scannerPreflight(ctx, p); err != nil {
+		return err
+	}
 	api := github{p: p, stats: stats}
 	if err = api.verify(ctx); err != nil {
 		return err
@@ -732,10 +735,17 @@ func start(dir string, wait time.Duration) error {
 func policyExample(profile string) (Policy, error) {
 	p := Policy{Version: 2, Repo: "OWNER/REPO", Issue: 1, Author: 1, Publisher: 2,
 		After: 1, Workspace: "/absolute/worktree", Claude: "/absolute/claude",
-		ClaudeConfigDir: "/absolute/private-claude-config", SecretScanner: "/absolute/gitleaks",
+		ClaudeConfigDir: "/absolute/private-claude-config",
 		Expires: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), Profile: profile, MaxTasks: 1, CollaborationLanguage: "en"}
 	switch profile {
 	case "goal-readonly":
+	case "command":
+		p.Profile = ""
+		p.Claude, p.ClaudeConfigDir = "", ""
+		p.ApprovedHeads = []string{strings.Repeat("0", 40)}
+		p.Profiles = map[string]ExecutionProfile{
+			"check": {Mode: "command", MaxSeconds: 900, Argv: []string{"/absolute/validation-command"}},
+		}
 	case "catalog":
 		p.Profile = ""
 		p.ApprovedBranches = []string{"main"}
@@ -765,7 +775,7 @@ func cli(args []string) error {
 	}
 	if args[0] == "policy-example" {
 		if len(args) != 2 {
-			return errors.New("usage: agent-dispatcher policy-example goal-readonly|goal-validation|catalog")
+			return errors.New("usage: agent-dispatcher policy-example goal-readonly|goal-validation|command|catalog")
 		}
 		p, err := policyExample(args[1])
 		if err != nil {
@@ -801,6 +811,9 @@ func cli(args []string) error {
 		}
 		if args[0] == "check-policy" {
 			if err := checkPolicy(*dir, p); err != nil {
+				return err
+			}
+			if err := scannerPreflight(context.Background(), p); err != nil {
 				return err
 			}
 			fmt.Println("POLICY_VALID")

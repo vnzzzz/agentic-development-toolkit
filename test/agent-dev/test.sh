@@ -104,11 +104,11 @@ scanner_version=$("$scanner" version)
   probe=$(mktemp -d)
   trap 'rm -rf "$probe"' EXIT
   mkdir -m 0700 "$probe/work" "$probe/claude-config"
-  # Static policy/launcher fixture only: no scanner is invoked in this probe.
+  # The installed scanner is used by check-policy, without any App credentials.
   jq -n --arg workspace "$probe/work" --arg claude "$(command -v claude)" \
-    --arg claude_config_dir "$probe/claude-config" --arg secret_scanner "/usr/bin/false" \
+    --arg claude_config_dir "$probe/claude-config" \
     --arg expires "$(date -u -d "+1 hour" +%Y-%m-%dT%H:%M:%SZ)" \
-    '{version:2,repo:"example/repo",issue:1,author_id:1,publisher_id:2,after_comment_id:1,workspace:$workspace,claude:$claude,claude_config_dir:$claude_config_dir,secret_scanner:$secret_scanner,expires_at:$expires,publish_text:false}' > "$probe/policy.json"
+    '{version:2,repo:"example/repo",issue:1,author_id:1,publisher_id:2,after_comment_id:1,workspace:$workspace,claude:$claude,claude_config_dir:$claude_config_dir,expires_at:$expires,publish_text:false}' > "$probe/policy.json"
   agent-dispatcher policy-example goal-validation | jq -e '
     .version == 2 and .profile == "goal-validation" and .max_tasks == 1
     and .publish_text == false and .validation_commands == ["git status --short"]
@@ -116,6 +116,21 @@ scanner_version=$("$scanner" version)
   ' >/dev/null
   agent-dispatcher check-policy --state "$probe/state" --policy "$probe/policy.json"
   [[ ! -e "$probe/state" ]]
+  agent-dispatcher policy-example command | jq -e '
+    (.claude == null and .claude_config_dir == null and .secret_scanner == null)
+    and .max_tasks == 1 and .profiles.check.mode == "command"
+  ' >/dev/null
+  jq 'del(.claude, .claude_config_dir) | .approved_heads = ["0000000000000000000000000000000000000000"] | .max_tasks = 1 | .profiles = {"check":{"mode":"command","max_seconds":30,"argv":["/bin/true"]}}' "$probe/policy.json" > "$probe/command.json"
+  for _ in 1 2; do
+    agent-dispatcher check-policy --state "$probe/command-state" --policy "$probe/command.json"
+    [[ ! -e "$probe/command-state" ]]
+  done
+  jq '.secret_scanner = "/usr/bin/false"' "$probe/command.json" > "$probe/bad-scanner.json"
+  if agent-dispatcher check-policy --state "$probe/command-state" --policy "$probe/bad-scanner.json"; then
+    echo "ERROR: invalid scanner passed preflight" >&2
+    exit 1
+  fi
+  [[ ! -e "$probe/command-state" ]]
   agent-dispatcher init --state "$probe/state" --policy "$probe/policy.json"
   agent-dispatcher status --state "$probe/state" | jq -e '.version == 3 and .records == {}' >/dev/null
   [[ $(stat -c %a "$probe/state") == 700 ]]

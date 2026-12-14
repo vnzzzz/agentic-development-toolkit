@@ -91,7 +91,7 @@ func TestCommandOnlyPolicy(t *testing.T) {
 		{"invalid-command", func(p *Policy) {
 			p.Profiles = map[string]ExecutionProfile{"check": {Mode: "command", MaxSeconds: 30, Argv: []string{"relative"}}}
 		}},
-		{"missing-scanner", func(p *Policy) { p.SecretScanner = "" }},
+		{"missing-scanner", func(p *Policy) { p.SecretScanner = filepath.Join(t.TempDir(), "missing") }},
 		{"partial-claude", func(p *Policy) { p.Claude = original.Claude }},
 		{"partial-home", func(p *Policy) { p.ClaudeConfigDir = original.ClaudeConfigDir }},
 	}

@@ -26,6 +26,8 @@ const (
 	// Fixed, reviewed scanner version. Install with scripts/install-gitleaks.sh.
 	gitleaksVersion = "8.30.0"
 
+	bundledScannerPath = "/usr/local/lib/agent-dev/gitleaks"
+
 	scanInputLimit = 2 << 20  // equals the candidate per-file limit
 	scanTotalLimit = 16 << 20 // equals the candidate total limit
 	scanInputCount = 131      // report + 128 candidate files + commit object + path list
@@ -49,6 +51,21 @@ func validScanReason(reason string) bool {
 		return true
 	}
 	return false
+}
+
+func (p Policy) scannerPath() string {
+	if p.SecretScanner != "" {
+		return p.SecretScanner
+	}
+	return bundledScannerPath
+}
+
+// Check the actual fixed scanner and its rules before admitting work. Only
+// synthetic input is used; per-publication scanning remains mandatory.
+func scannerPreflight(parent context.Context, p Policy) error {
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	defer cancel()
+	return scanInputs(ctx, p.scannerPath(), [][]byte{[]byte("dispatcher preflight\n")})
 }
 
 func validateScanner(path string) error {
@@ -232,5 +249,5 @@ func scanOutbound(ctx context.Context, p Policy, t Task, r Record, c *Candidate)
 		}
 		inputs = append(inputs, more...)
 	}
-	return scanInputs(ctx, p.SecretScanner, inputs)
+	return scanInputs(ctx, p.scannerPath(), inputs)
 }

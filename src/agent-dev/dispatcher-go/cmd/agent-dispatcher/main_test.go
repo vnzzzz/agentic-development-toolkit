@@ -520,6 +520,10 @@ func TestPolicyCheckIsNonMutating(t *testing.T) {
 }
 
 func TestPolicyExamplesRequireExplicitConfiguration(t *testing.T) {
+	command, err := policyExample("command")
+	if err != nil || !commandOnly(command) || command.Claude != "" || command.ClaudeConfigDir != "" || command.SecretScanner != "" || command.MaxTasks != 1 || len(command.ApprovedHeads) != 1 || time.Now().Before(command.Expires) {
+		t.Fatal("unsafe command template", err)
+	}
 	for _, profile := range []string{"goal-readonly", "goal-validation"} {
 		p, err := policyExample(profile)
 		if err != nil || p.Profile != profile || p.MaxTasks != 1 || time.Now().Before(p.Expires) {

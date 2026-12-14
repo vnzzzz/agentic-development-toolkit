@@ -31,7 +31,7 @@ type Policy struct {
 	Publisher             int64                       `json:"publisher_id"`
 	After                 int64                       `json:"after_comment_id"`
 	Workspace             string                      `json:"workspace"`
-	Claude                string                      `json:"claude"`
+	Claude                string                      `json:"claude,omitempty"`
 	Expires               time.Time                   `json:"expires_at"`
 	CollaborationLanguage string                      `json:"collaboration_language,omitempty"`
 	Model                 string                      `json:"model,omitempty"`
@@ -49,9 +49,10 @@ type Policy struct {
 	PreparationSeconds    int64                       `json:"preparation_seconds,omitempty"`
 	// Dedicated, operator-provisioned Claude configuration directory for the
 	// Dispatcher worker. Never copied from the interactive home.
-	ClaudeConfigDir string `json:"claude_config_dir"`
-	// Absolute path to the fixed-version Gitleaks executable.
-	SecretScanner string `json:"secret_scanner"`
+	ClaudeConfigDir string `json:"claude_config_dir,omitempty"`
+	// Optional absolute path to a trusted fixed-version Gitleaks executable.
+	// Empty selects the bundled scanner; no PATH lookup or fallback.
+	SecretScanner string `json:"secret_scanner,omitempty"`
 }
 
 type Record struct {
@@ -221,7 +222,7 @@ func validatePolicy(p Policy, dir string) error {
 	if err != nil || (rel != ".." && !startsOutside(rel)) {
 		return errors.New("state must be outside workspace")
 	}
-	if err := validateScanner(p.SecretScanner); err != nil {
+	if err := validateScanner(p.scannerPath()); err != nil {
 		return err
 	}
 	// Only an already validated, nonempty command-only catalog can omit

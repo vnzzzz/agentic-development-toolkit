@@ -148,7 +148,7 @@ case "$subcommand" in
     cleanup() {
       unset AGENT_GITHUB_GIT_TOKEN
       if [[ -n $token ]]; then
-        agent_github_revoke_token "$token" >/dev/null 2>&1 || true
+        agent_github_revoke_after_use "$token"
         token=
       fi
     }

@@ -463,8 +463,30 @@ func TestDurableTaskLimit(t *testing.T) {
 	if err != nil || worked || api.posts != 1 {
 		t.Fatal(worked, err, api.posts)
 	}
-	if err := run(dir, time.Minute); err != nil {
+	// The validation suite may itself run inside an active Dispatcher task.
+	// Keep the real locking behavior but isolate this fixture from its lock.
+	lockDir := filepath.Join(t.TempDir(), "dispatcher-lock")
+	acquireLock := func() (*os.File, error) { return lockDispatcherAt(lockDir) }
+	held, err := acquireLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = runWithContainerLock(dir, time.Minute, nil, acquireLock)
+	if closeErr := held.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if err == nil || !strings.Contains(err.Error(), "dispatcher already active or lock unavailable") {
+		t.Fatal("restart must reject a held container lock", err)
+	}
+	if err := runWithContainerLock(dir, time.Minute, nil, acquireLock); err != nil {
 		t.Fatal("exhausted restart must exit without transport", err)
+	}
+	released, err := acquireLock()
+	if err != nil {
+		t.Fatal("restart did not release container lock", err)
+	}
+	if err := released.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

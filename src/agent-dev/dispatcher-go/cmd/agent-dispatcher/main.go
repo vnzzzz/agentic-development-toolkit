@@ -505,8 +505,14 @@ func run(dir string, wait time.Duration) error {
 	return runWithHandshake(dir, wait, nil)
 }
 
-func runWithHandshake(dir string, wait time.Duration, handshake *startupHandshake) (runErr error) {
-	containerLock, err := lockDispatcher()
+func runWithHandshake(dir string, wait time.Duration, handshake *startupHandshake) error {
+	return runWithContainerLock(dir, wait, handshake, lockDispatcher)
+}
+
+// Production entry points always use lockDispatcher. Tests use a private
+// lock directory through this internal seam, without weakening exclusion.
+func runWithContainerLock(dir string, wait time.Duration, handshake *startupHandshake, acquireLock func() (*os.File, error)) (runErr error) {
+	containerLock, err := acquireLock()
 	if err != nil {
 		return err
 	}

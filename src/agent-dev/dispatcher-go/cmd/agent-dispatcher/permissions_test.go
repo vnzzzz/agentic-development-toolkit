@@ -17,7 +17,7 @@ func TestPublicationPermissions(t *testing.T) {
 		{"no metadata", `{"contents":"write","pull_requests":"read","issues":"write"}`, "APP_PERMISSION_MISSING_METADATA"},
 		{"no issue write", `{"contents":"write","pull_requests":"read","metadata":"read","issues":"read"}`, "APP_PERMISSION_MISSING_ISSUES"},
 		{"least privilege", `{"contents":"write","pull_requests":"read","metadata":"read","issues":"write","actions":""}`, ""},
-		{"existing PR write", `{"contents":"write","pull_requests":"write","metadata":"read","issues":"write","actions":"write"}`, ""},
+		{"unexpected broad permissions", `{"contents":"write","pull_requests":"write","metadata":"read","issues":"write","actions":"write"}`, "APP_PERMISSIONS_UNAVAILABLE"},
 		{"invalid", `{"token":"not-a-token"}`, "APP_PERMISSIONS_UNAVAILABLE"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -36,5 +36,21 @@ func TestPublicationPermissions(t *testing.T) {
 				t.Fatal("invalid durable diagnostic", f)
 			}
 		})
+	}
+}
+
+func TestCommentPermissions(t *testing.T) {
+	if err := validateCommentPermissions([]byte(`{"contents":"","pull_requests":"","metadata":"read","issues":"write","actions":""}`)); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{
+		`{"metadata":"read","issues":"write","contents":"write"}`,
+		`{"metadata":"read","issues":"read"}`,
+		`{"metadata":"read","issues":"write","actions":"write"}`,
+		`{"metadata":"read","issues":"write","extra":"read"}`,
+	} {
+		if err := validateCommentPermissions([]byte(body)); err == nil {
+			t.Fatal("invalid comment permissions accepted")
+		}
 	}
 }

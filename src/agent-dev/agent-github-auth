@@ -9,7 +9,7 @@ usage() {
 Usage:
   agent-github-auth configure <profile> <app-id>
   agent-github-auth status <profile>
-  agent-github-auth permissions <profile> [publication-check]
+  agent-github-auth permissions <profile> [publication-check|api-comment]
   agent-github-auth <profile> [-- <command> [args...]]
 
 Examples:
@@ -79,7 +79,7 @@ status_profile() {
 
 permissions_profile() {
   local profile=$1 purpose=${2:-}
-  [[ -z $purpose || $purpose == publication-check ]] || agent_github_die 'invalid permission probe purpose'
+  [[ -z $purpose || $purpose == publication-check || $purpose == api-comment ]] || agent_github_die 'invalid permission probe purpose'
   assert_exclusive_app_credentials
   agent_github_current_repo
   if [[ -n ${AGENT_GITHUB_PROFILE:-} ]]; then

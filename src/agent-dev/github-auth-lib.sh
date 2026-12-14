@@ -262,9 +262,9 @@ agent_github_mint_response() {
   installation_id=$(agent_github_installation_id "$jwt" "$AGENT_GITHUB_REPO_OWNER" "$AGENT_GITHUB_REPO_NAME")
   if [[ -n $permissions ]]; then
     request=$(jq -cn --arg repo "$AGENT_GITHUB_REPO_NAME" --argjson permissions "$permissions" \
-      '{repositories:[$repo],permissions:$permissions}')
+      '{repositories:[$repo],permissions:$permissions}') || agent_github_die 'cannot construct scoped token request'
   else
-    request=$(jq -cn --arg repo "$AGENT_GITHUB_REPO_NAME" '{repositories:[$repo]}')
+    request=$(jq -cn --arg repo "$AGENT_GITHUB_REPO_NAME" '{repositories:[$repo]}') || agent_github_die 'cannot construct token request'
   fi
   response=$(agent_github_authorized_curl "$jwt" --fail-with-body --silent --show-error \
     -X POST \
@@ -285,8 +285,8 @@ agent_github_mint_response() {
 }
 
 agent_github_mint_token() {
-  local response token
-  response=$(agent_github_mint_response "$1" "$2" "${3:-}") || return 1
+  local response token purpose=${3-${AGENT_GITHUB_TOKEN_PURPOSE:-}}
+  response=$(agent_github_mint_response "$1" "$2" "$purpose") || return 1
   token=$(jq -er '.token | strings | select(length > 0)' <<<"$response" 2>/dev/null) || agent_github_die "GitHub token response did not contain a token"
   printf '%s\n' "$token"
 }

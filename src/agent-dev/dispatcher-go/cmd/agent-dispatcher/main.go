@@ -65,6 +65,15 @@ func (g github) verify(ctx context.Context) error {
 			return errors.New("ambient token denied")
 		}
 	}
+	// Require the scoped-helper contract even for validation-only sessions.
+	// Never fall back to an older helper or an unscoped token.
+	if p.PRPublication != nil {
+		if err := verifyPublicationPermissions(ctx, p); err != nil {
+			return err
+		}
+	} else if err := verifyCommentPermissions(ctx, p); err != nil {
+		return err
+	}
 	var scope struct {
 		Count int `json:"total_count"`
 		Repos []struct {
@@ -76,9 +85,6 @@ func (g github) verify(ctx context.Context) error {
 	}
 	if scope.Count != 1 || len(scope.Repos) != 1 || scope.Repos[0].Name != p.Repo {
 		return errors.New("installation scope mismatch")
-	}
-	if p.PRPublication != nil {
-		return verifyPublicationPermissions(ctx, p)
 	}
 	return nil
 }

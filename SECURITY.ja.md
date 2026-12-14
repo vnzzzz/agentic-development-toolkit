@@ -59,7 +59,7 @@ GitHub App private keyはcontainer-localな次のpathへ配置します。
 
 ## Dispatcher workerと送信内容
 
-- Claude workerは、operatorが用意した専用`CLAUDE_CONFIG_DIR`（対話用homeは使わず、認証情報はcopyしない）、`--setting-sources user,project`、hookとproject MCPを無効化するflag設定、明示的に空のstrict MCP設定、toolの許可listで実行する。CLIが報告する実効のtool/MCP/pluginは実行ごとに検証し、想定外はuncertainとする。これはこのCLI versionでの起動時強制または観測であり、OS sandboxではない。managed設定、導入済みplugin、信頼済みrepositoryのproject指示はoperator信頼のままである。Codexは専用`CODEX_HOME`、workspace-write sandbox、`approval_policy="never"`、無効なnetworkを維持する。
+- Claude workerは、operatorが用意した専用`CLAUDE_CONFIG_DIR`（対話用homeは使わず、認証情報はcopyしない）、`--setting-sources user,project`、hookとproject MCPを無効化するflag設定、明示的に空のstrict MCP設定、toolの許可listで実行する。CLIが報告する実効のtool/MCP/pluginは実行後に検査する（CLIがbuiltinと報告するpluginのみ許可）。想定外の証跡は公開を停止する。pluginの実行防止や独立した由来証明ではない。これはこのCLI versionでの起動時強制または観測であり、OS sandboxではない。managed設定、導入済みplugin、信頼済みrepositoryのproject指示はoperator信頼のままである。Codexは専用`CODEX_HOME`、workspace-write sandbox、`approval_policy="never"`、無効なnetworkを維持する。
 - remoteへの公開の前に、送信する結果本文と、候補をpushする場合は候補commit差分そのものを、固定versionのGitleaks（内蔵rule、隔離環境）でscanする。検出、scanner失敗、timeout、切り詰め、検査不能（非text、過大、非通常）な内容は、pushもcommentもfail closedでblockし、自動redactionやbypass、scanner生出力、再実行はない。偶発的露出を減らすが不在の証明ではなく、履歴や保護されたlocal storeはscanしない。
 
 範囲・制限・導入は[Dispatcher pilot](docs/dispatcher-pilot.ja.md#worker分離と送信前secret-scan)を参照。

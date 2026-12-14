@@ -452,8 +452,8 @@ var errClaudeConfig = errors.New("effective Claude configuration outside worker 
 
 // Observed, not assumed: the CLI's own init event reports the effective tool,
 // MCP and plugin set. Any surprise fails closed. This is evidence for this CLI
-// version's reporting, not a sandbox, and it cannot see hooks (those are
-// switched off by flag settings, not verified here).
+// version's reporting after the CLI returns, not a preventive sandbox. The
+// dedicated configuration is trusted; hooks are switched off by flags.
 func verifyClaudeInit(data []byte, tools []string) error {
 	allowed := map[string]bool{}
 	for _, tool := range tools {
@@ -466,7 +466,11 @@ func verifyClaudeInit(data []byte, tools []string) error {
 			Subtype string             `json:"subtype"`
 			Tools   *[]string          `json:"tools"`
 			MCP     *[]json.RawMessage `json:"mcp_servers"`
-			Plugins *[]json.RawMessage `json:"plugins"`
+			Plugins *[]struct {
+				Name   string `json:"name"`
+				Path   string `json:"path"`
+				Source string `json:"source"`
+			} `json:"plugins"`
 		}
 		if decodeJSON(line, &e) != nil {
 			return errClaudeConfig
@@ -475,8 +479,20 @@ func verifyClaudeInit(data []byte, tools []string) error {
 			continue
 		}
 		inits++
-		if e.Tools == nil || e.MCP == nil || len(*e.MCP) != 0 || (e.Plugins != nil && len(*e.Plugins) != 0) {
+		if e.Tools == nil || e.MCP == nil || len(*e.MCP) != 0 || e.Plugins == nil {
 			return errClaudeConfig
+		}
+		// Claude 2.1.346 reports CLI-bundled plugins with both origin
+		// markers. Do not pin the changing list of builtin names, accept
+		// a name alone, or treat this metadata as cryptographic provenance.
+		seen := map[string]bool{}
+		for _, plugin := range *e.Plugins {
+			if plugin.Name == "" || strings.TrimSpace(plugin.Name) != plugin.Name ||
+				strings.ContainsAny(plugin.Name, "@/\\\r\n\x00") ||
+				plugin.Path != "builtin" || plugin.Source != plugin.Name+"@builtin" || seen[plugin.Name] {
+				return errClaudeConfig
+			}
+			seen[plugin.Name] = true
 		}
 		for _, tool := range *e.Tools {
 			if !allowed[tool] {

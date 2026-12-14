@@ -87,17 +87,29 @@ func TestVerifyClaudeInit(t *testing.T) {
 	if err := verifyClaudeInit([]byte(good+"\n"+result), tools); err != nil {
 		t.Fatal(err)
 	}
+	// Reconstruct the safe plugin projection from the reported real
+	// Claude Code 2.1.346 init (not a retained full event).
+	builtin := `{"type":"system","subtype":"init","tools":["Read","Glob"],"mcp_servers":[],"plugins":[{"name":"cc-plugin-agents-md","path":"builtin","source":"cc-plugin-agents-md@builtin"},{"name":"cc-plugin-privacy","path":"builtin","source":"cc-plugin-privacy@builtin"},{"name":"cc-plugin-plugin-authoring","path":"builtin","source":"cc-plugin-plugin-authoring@builtin"},{"name":"cc-plugin-verbs","path":"builtin","source":"cc-plugin-verbs@builtin"}]}`
+	if err := verifyClaudeInit([]byte(builtin+"\n"+result), tools); err != nil {
+		t.Fatal("observed builtin projection rejected", err)
+	}
 	for name, stream := range map[string]string{
-		"mcp server":    `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[{"name":"x","status":"connected"}]}`,
-		"mcp tool":      claudeInit("Read", "mcp__synthetic__read"),
-		"extra tool":    claudeInit("Read", "WebFetch"),
-		"plugin":        `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[],"plugins":[{"name":"p"}]}`,
-		"no tools key":  `{"type":"system","subtype":"init","mcp_servers":[]}`,
-		"no mcp key":    `{"type":"system","subtype":"init","tools":["Read"]}`,
-		"no init":       result,
-		"duplicate":     good + "\n" + good,
-		"undecodable":   good + "\nnot json",
-		"mcp not empty": `{"type":"system","subtype":"init","tools":[],"mcp_servers":["x"]}`,
+		"mcp server":       `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[{"name":"x","status":"connected"}]}`,
+		"mcp tool":         claudeInit("Read", "mcp__synthetic__read"),
+		"extra tool":       claudeInit("Read", "WebFetch"),
+		"plugin":           `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[],"plugins":[{"name":"p"}]}`,
+		"external path":    strings.Replace(builtin, `"path":"builtin"`, `"path":"/external/plugin"`, 1),
+		"external source":  strings.Replace(builtin, "cc-plugin-agents-md@builtin", "cc-plugin-agents-md@marketplace", 1),
+		"wrong name":       strings.Replace(builtin, `"name":"cc-plugin-agents-md"`, `"name":"other"`, 1),
+		"duplicate plugin": strings.Replace(builtin, "cc-plugin-privacy", "cc-plugin-agents-md", 2),
+		"no plugins":       `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[]}`,
+		"null plugins":     `{"type":"system","subtype":"init","tools":["Read"],"mcp_servers":[],"plugins":null}`,
+		"no tools key":     `{"type":"system","subtype":"init","mcp_servers":[]}`,
+		"no mcp key":       `{"type":"system","subtype":"init","tools":["Read"]}`,
+		"no init":          result,
+		"duplicate":        good + "\n" + good,
+		"undecodable":      good + "\nnot json",
+		"mcp not empty":    `{"type":"system","subtype":"init","tools":[],"mcp_servers":["x"]}`,
 	} {
 		if err := verifyClaudeInit([]byte(stream), tools); !errors.Is(err, errClaudeConfig) {
 			t.Fatal("accepted", name)

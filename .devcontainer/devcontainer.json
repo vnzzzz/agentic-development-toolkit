@@ -27,6 +27,9 @@
       ]
     }
   },
+  "containerEnv": {
+    "AGENT_GITHUB_APP_STORAGE": "persistent"
+  },
   "remoteEnv": {
     "PATH": "/home/vscode/.local/share/toolkit-go/current/bin:${containerEnv:PATH}",
     "GOTOOLCHAIN": "local"

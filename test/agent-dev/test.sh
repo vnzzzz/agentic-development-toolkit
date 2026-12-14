@@ -94,6 +94,12 @@ agent-github-auth --help >/dev/null
 command -v agent-dispatcher >/dev/null
 [[ $(command -v agent-dispatcher) == /usr/local/bin/agent-dispatcher ]]
 [[ $(agent-dispatcher --version) =~ ^agent-dispatcher\ [0-9]+\.[0-9]+\.[0-9]+$ ]]
+scanner=/usr/local/lib/agent-dev/gitleaks
+[[ -x $scanner && ! -w $scanner ]]
+[[ $(stat -c %u "$scanner") == 0 ]]
+scanner_version=$("$scanner" version)
+[[ ${scanner_version#v} == "$(cat /usr/local/share/agentic-dev/GITLEAKS_VERSION)" ]]
+[[ -s /usr/local/share/agentic-dev/GITLEAKS_LICENSE ]]
 (
   probe=$(mktemp -d)
   trap 'rm -rf "$probe"' EXIT

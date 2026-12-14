@@ -11,7 +11,11 @@ cat > src/agent-dev/devcontainer-feature.json <<'JSON'
 JSON
 printf 'synthetic amd64\n' > src/agent-dev/dispatcher-bin/agent-dispatcher-amd64
 printf 'synthetic arm64\n' > src/agent-dev/dispatcher-bin/agent-dispatcher-arm64
-(cd src/agent-dev/dispatcher-bin && sha256sum agent-dispatcher-amd64 agent-dispatcher-arm64 > SHA256SUMS)
+printf 'synthetic scanner amd64\n' > src/agent-dev/dispatcher-bin/gitleaks-amd64
+printf 'synthetic scanner arm64\n' > src/agent-dev/dispatcher-bin/gitleaks-arm64
+printf 'synthetic license\n' > src/agent-dev/dispatcher-bin/GITLEAKS_LICENSE
+printf '8.30.0\n' > src/agent-dev/dispatcher-bin/GITLEAKS_VERSION
+(cd src/agent-dev/dispatcher-bin && sha256sum agent-dispatcher-amd64 agent-dispatcher-arm64 gitleaks-amd64 gitleaks-arm64 GITLEAKS_LICENSE GITLEAKS_VERSION > SHA256SUMS)
 git init -q
 git add src
 git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm fixture
@@ -93,8 +97,8 @@ for result in manifest-mismatch layer-mismatch readback-error; do
     exit 1
   fi
 done
-# Valid registry digest but wrong binary content must still fail.
-printf 'different synthetic bytes\n' > "$TMP_DIR/repo/src/agent-dev/dispatcher-bin/agent-dispatcher-arm64"
+# Valid registry digest but wrong scanner content must still fail.
+printf 'different synthetic bytes\n' > "$TMP_DIR/repo/src/agent-dev/dispatcher-bin/gitleaks-arm64"
 tar -cf "$TMP_DIR/layer.tar" -C src/agent-dev .
 layer="sha256:$(sha256sum "$TMP_DIR/layer.tar" | cut -d ' ' -f 1)"
 jq --arg layer "$layer" '.layers[0].digest=$layer' "$TMP_DIR/manifest.json" > "$TMP_DIR/new-manifest"

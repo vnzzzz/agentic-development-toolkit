@@ -102,7 +102,7 @@ make test
 
 リリース対象の変更ではFeatureのバージョンを更新し、`feature-ci`と`security`が成功してからマージします。公開は`main`から`.github/workflows/release-feature.yml`を手動実行します。
 
-リリースworkflowは、同一バージョンが未公開と確認できない場合は停止します。公開にはworkflow固有の`GITHUB_TOKEN`を使用します。
+release workflowでは固定版ORAS 1.3.0で既存GHCR packageのtag一覧を完全取得し、exact versionの未公開を確認する。取得不能・空・不正・照会失敗は停止する。公開はworkflow固有の`GITHUB_TOKEN`を使う。公開後はexact tagを解決しmanifest・Feature layer digestを確認し、同梱Feature metadata・両architecture binary・SHA256SUMSをreadbackしてbuild済みfileと照合する。すべて一致した場合のみ元commit・exact Feature version・OCI digest・両checksumをjob summaryに記録する。readback失敗は公開を取り消さないため、公開済みversionを調査し無条件に再実行しない。署名付きattestationではなくrelease証跡である。
 
 このリポジトリ自身のDev Containerは公開済み`agent-dev:1`を利用し、未公開バージョンを`.devcontainer-lock.json`へ先行反映しません。
 

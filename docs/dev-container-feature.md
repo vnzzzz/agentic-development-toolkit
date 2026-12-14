@@ -102,7 +102,7 @@ make test
 
 For release-bearing changes, update the Feature version and merge only after `feature-ci` and `security` succeed. Publishing is performed by manually running `.github/workflows/release-feature.yml` from `main`.
 
-The release workflow stops if it cannot confirm that the exact version is unpublished. Publishing uses the workflow-specific `GITHUB_TOKEN`.
+The release workflow uses pinned ORAS 1.3.0 and a successful complete tag listing from the existing GHCR package to establish that the exact version is unpublished. Missing/empty/malformed or failed listings stop release. Publishing uses the workflow-specific `GITHUB_TOKEN`. After publishing, it resolves the exact tag, checks manifest and Feature layer digests, reads back the packaged Feature metadata, both architecture binaries and SHA256SUMS, and compares them to the built files. The job summary records the verified source commit, exact Feature version, OCI digests and both checksums only after all checks pass. Readback failure does not undo publication; investigate the published version and never blindly rerun it. This is release evidence, not a signed attestation.
 
 This repository's own Dev Container uses the published `agent-dev:1` and does not point `.devcontainer-lock.json` at an unpublished version.
 

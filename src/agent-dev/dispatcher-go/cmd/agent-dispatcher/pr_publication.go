@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"time"
 )
@@ -297,7 +296,7 @@ func (g github) pushAdvance(ctx context.Context, p Policy, a PRAdvance) error {
 	}
 	// Refuse URL rewrites except the two harmless SSH-only mappings installed
 	// by the App wrapper, and refuse all configured push options.
-	env := append(os.Environ(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=https",
+	env := append(dispatcherTransportEnv("git-push"), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=https",
 		"GIT_NO_REPLACE_OBJECTS=1", "GIT_TERMINAL_PROMPT=0")
 	prefix := []string{"--no-optional-locks", "-C", p.Workspace,
 		"-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false",

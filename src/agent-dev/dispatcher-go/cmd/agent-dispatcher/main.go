@@ -32,11 +32,15 @@ func (g github) call(ctx context.Context, input []byte, out any, args ...string)
 		return errors.New("unsupported API method")
 	}
 	method := args[1]
+	purpose := "api-read"
+	if method != "GET" {
+		purpose = "api-comment"
+	}
 	return withReadRetry(ctx, method, g.stats, func(parent context.Context) error {
 		callCtx, cancel := context.WithTimeout(parent, apiCallBudget)
 		defer cancel()
 		start := time.Now()
-		data, code, err := runCommandExitWithNotice(callCtx, apiCallBudget, 16<<20, g.p.Workspace, os.Environ(), input, ghPath, g.stats.recordRevocation,
+		data, code, err := runCommandExitWithNotice(callCtx, apiCallBudget, 16<<20, g.p.Workspace, dispatcherTransportEnv(purpose), input, ghPath, g.stats.recordRevocation,
 			append([]string{"api", "--hostname", "github.com"}, args...)...)
 		if err != nil || code != 0 {
 			return transportCallFailure(method, err, code, callCtx.Err(), time.Since(start))

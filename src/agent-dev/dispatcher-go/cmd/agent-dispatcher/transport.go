@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -17,7 +19,7 @@ type transportFailure struct {
 	Method    string `json:"method"`
 	Reason    string `json:"reason"`
 	ExitCode  int    `json:"exit_code,omitempty"`
-	ElapsedMS         int64  `json:"elapsed_ms"`
+	ElapsedMS int64  `json:"elapsed_ms"`
 }
 
 func (f *transportFailure) Error() string { return f.Method + "_" + f.Reason }
@@ -36,6 +38,29 @@ type transportSummary struct {
 type transportStats struct {
 	mu sync.Mutex
 	s  transportSummary
+}
+
+// Fixed authenticated transport only. Preserve trusted proxy and Git auth
+// configuration but suppress diagnostic paths that may record credentials.
+// Trace2 destinations can also come from Git config, so override them.
+func dispatcherTransportEnv(purpose string) []string {
+	var env []string
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(key, "GIT_TRACE") {
+			continue
+		}
+		switch key {
+		case "AGENT_GITHUB_TOKEN_PURPOSE", "GIT_CURL_VERBOSE", "GH_DEBUG", "DEBUG", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS":
+			continue
+		}
+		env = append(env, entry)
+	}
+	env = append(env, "GIT_TRACE2=0", "GIT_TRACE2_EVENT=0", "GIT_TRACE2_PERF=0")
+	if purpose != "" {
+		env = append(env, "AGENT_GITHUB_TOKEN_PURPOSE="+purpose)
+	}
+	return env
 }
 
 func (s *transportStats) snapshot() *transportSummary {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 )
 
@@ -35,5 +36,25 @@ func TestRevocationNoticeWriterIgnoresNonNotice(t *testing.T) {
 	_, _ = w.Write([]byte(revocationNotice + " suffix\n"))
 	if output.Len() != 0 {
 		t.Fatal("unexpected notice")
+	}
+}
+
+func TestDispatcherTransportEnv(t *testing.T) {
+	t.Setenv("AGENT_GITHUB_TOKEN_PURPOSE", "untrusted")
+	t.Setenv("GIT_TRACE_CURL", "/fixture/trace")
+	t.Setenv("GH_DEBUG", "api")
+	t.Setenv("BASH_ENV", "/fixture/bash-env")
+	t.Setenv("GIT_TRACE2_EVENT", "/fixture/event")
+	t.Setenv("HTTPS_PROXY", "http://example.invalid")
+	env := strings.Join(dispatcherTransportEnv("api-read"), "\n")
+	for _, bad := range []string{"untrusted", "/fixture/", "GH_DEBUG="} {
+		if strings.Contains(env, bad) {
+			t.Fatal("unsafe inherited transport setting")
+		}
+	}
+	for _, expected := range []string{"AGENT_GITHUB_TOKEN_PURPOSE=api-read", "GIT_TRACE2_EVENT=0", "HTTPS_PROXY=http://example.invalid"} {
+		if !strings.Contains(env, expected) {
+			t.Fatal("missing expected transport setting")
+		}
 	}
 }

@@ -180,12 +180,12 @@ source /usr/local/lib/agent-dev/github-auth-lib.sh
         shift
       fi
     done
-    jq -e '.repositories == ["repo"] and .permissions == {metadata:"read",issues:"write"}' <<<"$request" >/dev/null
+    jq -e '.repositories == ["repo"] and .permissions == {metadata:"read",issues:"write"}' <<<"$request" >/dev/null || return 1
     printf '%s\n' '{"token":"fixture-secret","permissions":{"metadata":"read","issues":"write"}}'
   }
   [[ $(agent_github_mint_token dispatcher example/repo api-comment) == fixture-secret ]]
   [[ -z $(agent_github_permission_scope claude '') ]]
-  if agent_github_permission_scope claude api-comment >/dev/null 2>&1; then
+  if (agent_github_permission_scope claude api-comment) >/dev/null 2>&1; then
     echo 'ERROR: non-Dispatcher scope accepted' >&2
     exit 1
   fi

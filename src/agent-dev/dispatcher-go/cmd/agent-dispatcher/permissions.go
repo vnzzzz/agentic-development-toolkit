@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"os"
 	"time"
 )
 
@@ -38,8 +37,8 @@ func validatePublicationPermissions(data []byte) error {
 }
 
 func verifyPublicationPermissions(ctx context.Context, p Policy) error {
-	data, code, err := runCommandExit(ctx, 45*time.Second, 4096, p.Workspace, os.Environ(), nil,
-		"/usr/local/bin/agent-github-auth", "permissions", "dispatcher")
+	data, code, err := runCommandExit(ctx, 45*time.Second, 4096, p.Workspace, dispatcherTransportEnv(""), nil,
+		"/usr/local/bin/agent-github-auth", "permissions", "dispatcher", "publication-check")
 	if err != nil || code != 0 {
 		return advanceFailure("APP_PERMISSIONS_UNAVAILABLE")
 	}

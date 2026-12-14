@@ -10,7 +10,7 @@
 
 Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。現行は設定済み1 repository/Issueとexact workspace HEADに対応する。限定worktree sessionは固定local commit catalogまたは明示承認branch scopeを利用できる。限定worktree sessionでnamed execution profileを利用できる。Claude実装・同一PR公開は実機pilot証跡あり。新Codex実装と協働設定は新たな実機検証が必要。旧試作のjournalを再利用・resetしない。
 
-実行ファイルはLinux単一processで既存Git・Claude・GitHub App wrapperを利用する。導入・build・releaseは[Feature contract](dev-container-feature.ja.md)、credential範囲・trust boundaryは[GitHub App認証](github-agent-identity.ja.md)と[Security](../SECURITY.ja.md)を正本とする。同一UID実行・CLI permissionはOS sandboxではない。別sessionの子孫停止は保証しない。
+実行ファイルはLinux単一processで既存Git・Claude・GitHub App wrapperを利用する。導入・build・releaseは[Feature contract](dev-container-feature.ja.md)、credential範囲・trust boundaryは[GitHub App認証](github-agent-identity.ja.md)と[Security](../SECURITY.ja.md)を正本とする。同一UID実行・CLI permissionはOS sandboxではない。別sessionの子孫停止は保証しない。Toolkit DevContainerでCodex 0.177.4のworkspace-write sandbox基本probeを実施し、workspace書込成功、workspace外と`.git`配下への書込拒否、network拒否を確認した。これは当該version・環境での証跡であり、他環境や実効Codex設定を保証しない。
 
 ### 承認・失敗時の扱い
 
@@ -59,7 +59,7 @@ AGENT_GITHUB_APP_STORAGE=persistent agent-dispatcher start --state /absolute/new
 agent-dispatcher inspect --state /absolute/new-state
 ```
 
-checkは非変更検査で、credential・CLI実効設定監査の代替ではない。startは設定workspaceで既存App wrapperをforeground実行し、fetch・worktree生成は行わない。1.3.0ではpolicyを手動作成し、設定workspaceで `agent-github-auth dispatcher -- agent-dispatcher run --state ABS --wait 30m` を実行する。必須policy fieldは `version` (2)、`repo`、`issue`、`author_id`、`publisher_id`、`after_comment_id`、`workspace` (絶対canonical root)、`claude` (絶対executable)、`expires_at` (RFC3339)、`publish_text` (boolean)。任意profile・上限は上記。
+checkは非変更検査で、credential・CLI実効設定監査の代替ではない。`start` は設定workspaceで既存App wrapper経由で実行し、fetch・worktree生成は行わない。既定はforeground実行。開発中候補の `start --detach` はbounded worktree session限定の明示detached起動で、readiness handshakeを行い、`status`/`inspect` 用のdetached lifecycle metadataを記録する。`stop` はlocalの永続STOP latchを設定する。remote cancelは未実装であり、detached descendantの停止も保証しない。release済み1.3.0ではpolicyを手動作成し、設定workspaceで `agent-github-auth dispatcher -- agent-dispatcher run --state ABS --wait 30m` を実行する。新しい `start` と `--detach` lifecycleは開発中候補。必須policy fieldは `version` (2)、`repo`、`issue`、`author_id`、`publisher_id`、`after_comment_id`、`workspace` (絶対canonical root)、`claude` (絶対executable)、`expires_at` (RFC3339)、`publish_text` (boolean)。任意profile・上限は上記。
 
 任意の `max_tasks` (1〜1000、0/省略は従来動作)で再起動をまたぐ永続reserve数を制限する。上限までPUBLISHEDでpolling終了。不明workは従来どおり停止または照合する。waitはpolling windowであり末尾で開始したtaskの強制終了期限ではない。policy期限は別途適用。waitなしのrunは1 taskまたは保留投稿1件まで。
 
@@ -100,7 +100,7 @@ Execute the locally authorized fixed command. No remote arguments.
 
 ### 稼働状態付き限定session
 
-限定worktree sessionでのみ `live_status: true` を設定できる（catalog例では有効）。private journalにrandom session IDと単一のbot作成・更新可能な `agent-dispatch-status/v2` commentを結び付ける。POST前に作成intentを永続化し、応答喪失はGETで照合し再POSTしない。人間可読な見出し・進捗表・次actionとhidden metadataを同じcommentに保持する。immutable task/resultとは別にphase、session/policy identity、heartbeat、最終queue poll成功時刻、その時点の候補数（検証済みqueue件数ではない）、取得可能な実行task/SHA、件数、最終結果comment IDを保持する。prompt・command・report本文は含めない。同じcommentを遷移時と5分間隔（長時間task中も）で更新する。task実行中は最終pollが古くてもよい。heartbeatが10分を超えたらstale/unknownとし、稼働や成功の証明としない。STOP/期限後はmetadataのみの最終状態更新を1回行えるが、新task権限は付与しない。状態更新失敗で新規実行を停止し、reserve済みの不明実行はuncertain、永続化済み結果は既存journal規則で復旧する。crash時はstaleになり得る。更新前にcomment identityを確認し、不一致・欠損・作成不明は再作成せず停止。remote cancel・自動detached起動は未実装。
+限定worktree sessionでのみ `live_status: true` を設定できる（catalog例では有効）。private journalにrandom session IDと単一のbot作成・更新可能な `agent-dispatch-status/v2` commentを結び付ける。POST前に作成intentを永続化し、応答喪失はGETで照合し再POSTしない。人間可読な見出し・進捗表・次actionとhidden metadataを同じcommentに保持する。immutable task/resultとは別にphase、session/policy identity、heartbeat、最終queue poll成功時刻、その時点の候補数（検証済みqueue件数ではない）、取得可能な実行task/SHA、件数、最終結果comment IDを保持する。prompt・command・report本文は含めない。同じcommentを遷移時と5分間隔（長時間task中も）で更新する。task実行中は最終pollが古くてもよい。heartbeatが10分を超えたらstale/unknownとし、稼働や成功の証明としない。STOP/期限後はmetadataのみの最終状態更新を1回行えるが、新task権限は付与しない。状態更新失敗で新規実行を停止し、reserve済みの不明実行はuncertain、永続化済み結果は既存journal規則で復旧する。crash時はstaleになり得る。更新前にcomment identityを確認し、不一致・欠損・作成不明は再作成せず停止。remote cancel・自動detached起動は未実装（明示 `start --detach` の開発中候補を除く）。
 
 idle pollも全comment snapshotと公開済みimmutable task/result証跡を照合するが、未処理task候補がある場合だけGit workspaceを検査する。待機間隔は30〜35秒、60〜65秒、以降120秒、実行後にreset。reserve前の読取失敗のみ制限付きbackoff、連続3回で停止。不明実行・result POSTの再試行なし。常駐採用前にconsumerでAPI token発行頻度・idle/active resourceを実測する。目標は明示opt-inのDevContainer内軽量daemonであり、新規server・DB service・Docker socketを追加しない。ChatGPTのactive turnによる証跡確認と任意の定期通知は受入判定とは別とする。
 
@@ -140,7 +140,7 @@ Codex実装は時間上限・明示write paths・信頼済み絶対実行ファ�
 
 ### Local development candidate profile（opt-in）
 
-限定named catalogで `mode: "goal-development"` を明示し、`max_seconds` (1〜14400)、`max_turns` (1〜200)、`write_paths` (1〜64、exact相対file pathまたは末尾slash付きdirectory prefix)、任意のlocal literal `validation_commands` (0〜32) を設定する。Claudeは既存print/permission contractにEdit/Writeを追加。Codexは上記の別上限を適用する。scopeは実行後のexport検査であり予防filesystem sandboxではない。operatorが実効設定・信頼済みcommand、Git filter、codeを監査する。legacy top-level development modeなし。保護data・本番権限を使わない。workerはtask worktreeを受理SHAのdetached状態、実index不変で保持し、commit/push/ref変更しない。
+限定named catalogで `mode: "goal-development"` を明示する。Claudeは `max_seconds` (1〜14400)、`max_turns` (1〜200)、`write_paths` (1〜64、exact相対file pathまたは末尾slash付きdirectory prefix)、任意のlocal literal `validation_commands` (0〜32) を許可し、`agent` は省略または `claude`、`model` と `effort` は任意。Codexは `max_seconds` (1〜14400)、`write_paths` (1〜64)、任意の `model` と `effort` を許可し、`agent: "codex"`、`codex_executable`、private `codex_home` が必須。Codexでは `max_turns`、`validation_commands`、`argv`、`source_path` は不可。named catalogはtop-level `profile`、`max_seconds`、`max_turns`、`validation_commands`、`model`、`effort` と併用不可。Claudeは既存print/permission contractにEdit/Writeを追加し、Codexには別上限を適用する。scopeは実行後のexport検査であり予防filesystem sandboxではない。operatorが実効設定・信頼済みcommand、Git filter、codeを監査する。legacy top-level development modeなし。保護data・本番権限を使わない。workerはtask worktreeを受理SHAのdetached状態、実index不変で保持し、commit/push/ref変更しない。
 
 CLI正常完了後、Dispatcherが観測したtracked/untracked変更をlocal scopeと照合（ignored untrackedはexport対象外）、regular fileに限定（128 file、各2 MiB、合計16 MiB、diff上限）、別temporary indexで対象pathのみstageし実delta検査、exact inputを唯一のparentとするcandidate commitを生成、`refs/agent-dispatcher/candidates/<task_id>` にcreate-only update-refとreadbackで保持する。固定local candidate identityはOwner/GitHub App identityではない。capture自体は元HEAD/index・anchor workspaceを意図的に変更しない。不明時もlocal object/worktree/refを保全、reset/replayしない。信頼済みGit設定・同一UID実行のため他副作用なしの証明ではない。[git commit-tree](https://git-scm.com/docs/git-commit-tree)・[git read-tree](https://git-scm.com/docs/git-read-tree)参照。
 
@@ -160,11 +160,11 @@ coordinatorが意図したinput SHAに通常の作業branchを1本だけ作成�
 
 ### 準備予算と失敗診断
 
-既定では従来通りtask timeoutは準備と実行を含む。限定worktree policyで `preparation_seconds`（1–300、未指定/0は従来挙動）を明示可能。PREPARING/RUNNING通知・branch取得・checkoutを別予算で行い、準備成功後に元の実行timeoutを開始する。絶対task/session期限・STOPは双方に適用しpublication/acceptance規則は変えない。不明実行時にprivate journalへ固定stage/reasonと経過msを保持（stderr、raw設定、任意error textなし）。観測した失敗段階であり根本原因の証明ではない。最終metadata通知は独立90秒（API 1試行45秒）。transport-only status失敗後も同一bound commentを再確認して最終通知を1回試行できるが、sticky admission failureを解除しない。identity conflictは上書きしない。remote障害ではstale statusが残り得るためlocal証跡を正本とし、不明sessionのreset/replayは禁止。
+既定では従来通りtask timeoutは準備と実行を含む。限定worktree policyで `preparation_seconds`（1–300、未指定/0は従来挙動）を明示可能。PREPARING/RUNNING通知・branch取得・checkoutを別予算で行い、準備成功後に元の実行timeoutを開始する。絶対task/session期限・STOPは双方に適用しpublication/acceptance規則は変えない。不明実行時にprivate journalへ固定stage/reasonと経過msを保持（stderr、raw設定、任意error textなし）。観測した失敗段階であり根本原因の証明ではない。最終metadata通知全体の期限は独立90秒で、API一試行は最大45秒。transport-only status失敗後も同一bound commentを再確認して最終通知を1回試行できるが、sticky admission failureを解除しない。identity conflictは上書きしない。remote障害ではstale statusが残り得るためlocal証跡を正本とし、不明sessionのreset/replayは禁止。
 
 ### 通信の信頼性と照合復旧
 
-APIは1試行45秒上限。GETのみtimeout・CLI非ゼロ終了・不明process後に1回再試行できる。不正応答・identity conflictは停止し、POST/PATCH/pushを無条件に反復しない。結果投稿は独立240秒上限でsession期限・STOPを維持し、永続化した単一POST intentの後最大3回GETで正確な結果を確認する。結果未観測は未送信の証明ではない。元taskと既存published historyも照合する。PATCH応答消失は完全一致GETでのみ確認し、最終通知は独立90秒。detached lifecycleにwrapper呼出回数・経過時間・固定分類の直近失敗・最終通知成否、journalに結果投稿失敗段階を保存する。wrapper回数はtoken発行・失効やHTTP回数の実測ではなく、CLI_EXITもHTTP status/認証原因の証明ではない。crash時には古いlifecycle/集計が残り得る。raw stderrは保存しない。Ownerが既存App wrapperで明示的に `agent-github-auth dispatcher -- /absolute/candidate reconcile --state /absolute/private-state` を実行すると、既存PUBLISHING intentのみGET照合し、task受付や書込再試行をせず、有効policy内の完全一致時のみjournal更新する。過去HALTED lifecycleは履歴として保持する。長いClaude read-only調査ではmax_seconds（1–14400）とmax_turns（1–200）を両方ローカル指定可能、未指定は120秒/6turnsのまま。tool追加やvalidation commandの許可はしない。
+API一試行は45秒上限。GETのみtimeout・CLI非ゼロ終了・不明process後に1回再試行できる。不正応答・identity conflictは停止し、POST/PATCH/pushを無条件に反復しない。結果投稿は独立240秒上限でsession期限・STOPを維持し、永続化した単一POST intentの後最大3回GETで正確な結果を確認する。結果未観測は未送信の証明ではない。元taskと既存published historyも照合する。PATCH応答消失は完全一致GETでのみ確認し、最終通知全体の独立期限は90秒（1試行45秒）。detached lifecycleにwrapper呼出回数・経過時間・固定分類の直近失敗・最終通知成否、journalに結果投稿失敗段階を保存する。wrapper回数はtoken発行・失効やHTTP回数の実測ではなく、CLI_EXITもHTTP status/認証原因の証明ではない。crash時には古いlifecycle/集計が残り得る。raw stderrは保存しない。Ownerが既存App wrapperで明示的に `agent-github-auth dispatcher -- /absolute/candidate reconcile --state /absolute/private-state` を実行すると、既存PUBLISHING intentのみGET照合し、task受付や書込再試行をせず、有効policy内の完全一致時のみjournal更新する。過去HALTED lifecycleは履歴として保持する。長いClaude read-only調査ではmax_seconds（1–14400）とmax_turns（1–200）を両方ローカル指定可能、未指定は120秒/6turnsのまま。tool追加やvalidation commandの許可はしない。
 
 ### 公開権限の事前検証
 

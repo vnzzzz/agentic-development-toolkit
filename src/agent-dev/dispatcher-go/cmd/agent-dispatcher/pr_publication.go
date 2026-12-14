@@ -309,7 +309,7 @@ func (g github) pushAdvance(ctx context.Context, p Policy, a PRAdvance) error {
 	// Explicit old SHA lease is CAS, not permission to rewrite ancestry.
 	// The candidate raw-parent check happened before durable intent.
 	args := append(prefix, advancePushArgs("https://github.com/"+p.Repo+".git", a)...)
-	_, code, err := runCommandExit(ctx, 120*time.Second, 16<<20, p.Workspace, env, nil, appGit, args...)
+	_, code, err := runCommandExitWithNotice(ctx, 120*time.Second, 16<<20, p.Workspace, env, nil, appGit, g.stats.recordRevocation, args...)
 	if err != nil {
 		return advanceFailure("PUSH_PROCESS_UNCERTAIN")
 	}

@@ -140,7 +140,7 @@ func (g github) acquireBranch(ctx context.Context, p Policy, t Task) error {
 		prefix := []string{"--no-optional-locks", "-C", p.Workspace,
 			"-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false",
 			"-c", "http.followRedirects=false", "-c", "http.sslVerify=true"}
-		return runCommand(ctx, 120*time.Second, 16<<20, p.Workspace, env, nil, path, append(prefix, args...)...)
+		return runCommandWithNotice(ctx, 120*time.Second, 16<<20, p.Workspace, env, nil, path, g.stats.recordRevocation, append(prefix, args...)...)
 	}
 	return fetchBranch(ctx, p, t, ref, git)
 }

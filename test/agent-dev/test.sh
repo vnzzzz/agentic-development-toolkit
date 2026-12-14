@@ -159,6 +159,49 @@ source /usr/local/lib/agent-dev/github-auth-lib.sh
   [[ -z $(agent_github_revoke_after_use fixture-value 2>&1) ]]
 )
 
+# Offline scoped-token request and response verification. No real token.
+(
+  # shellcheck disable=SC2317,SC2329
+  agent_github_load_profile() { AGENT_GITHUB_APP_ID=1; AGENT_GITHUB_KEY_PATH=/fixture; }
+  # shellcheck disable=SC2317,SC2329
+  agent_github_validate_private_key() { :; }
+  # shellcheck disable=SC2317,SC2329
+  agent_github_jwt() { printf '%s\n' fixture-jwt; }
+  # shellcheck disable=SC2317,SC2329
+  agent_github_installation_id() { printf '%s\n' 123; }
+  # shellcheck disable=SC2317,SC2329
+  agent_github_authorized_curl() {
+    local arg request=
+    while (($#)); do
+      arg=$1
+      shift
+      if [[ $arg == --data ]]; then
+        request=$1
+        shift
+      fi
+    done
+    jq -e '.repositories == ["repo"] and .permissions == {metadata:"read",issues:"write"}' <<<"$request" >/dev/null
+    printf '%s\n' '{"token":"fixture-secret","permissions":{"metadata":"read","issues":"write"}}'
+  }
+  [[ $(agent_github_mint_token dispatcher example/repo api-comment) == fixture-secret ]]
+  [[ -z $(agent_github_permission_scope claude '') ]]
+  if agent_github_permission_scope claude api-comment >/dev/null 2>&1; then
+    echo 'ERROR: non-Dispatcher scope accepted' >&2
+    exit 1
+  fi
+  # shellcheck disable=SC2317,SC2329
+  agent_github_authorized_curl() {
+    printf '%s\n' '{"token":"fixture-secret","permissions":{"metadata":"read","issues":"write","contents":"write"}}'
+  }
+  # shellcheck disable=SC2317,SC2329
+  agent_github_revoke_token() { [[ $1 == fixture-secret ]]; }
+  if scoped=$(agent_github_mint_token dispatcher example/repo api-comment 2>/dev/null); then
+    echo 'ERROR: unexpectedly broad token accepted' >&2
+    exit 1
+  fi
+  [[ -z $scoped ]]
+)
+
 # Offline effective permission projection: no raw token or unexpected fields.
 (
   # Called indirectly by the installed library's permission probe.

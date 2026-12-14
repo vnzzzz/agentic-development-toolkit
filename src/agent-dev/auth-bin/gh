@@ -118,6 +118,16 @@ assert_github_com_command_target() {
 # before the Installation Token exists.
 assert_github_com_command_target "$@"
 
+purpose=${AGENT_GITHUB_TOKEN_PURPOSE:-}
+if [[ -n $purpose ]]; then
+  [[ $profile == dispatcher && ${1:-} == api && ${2:-} == --hostname &&
+    ${3:-} == github.com && ${4:-} == --method ]] || agent_github_die 'scoped API command mismatch'
+  case "$purpose:${5:-}" in
+    api-read:GET|api-comment:POST|api-comment:PATCH) ;;
+    *) agent_github_die 'scoped API method mismatch' ;;
+  esac
+fi
+
 config_dir=$(mktemp -d "${TMPDIR:-/tmp}/agent-github-gh.XXXXXX")
 chmod 0700 "$config_dir"
 token=
@@ -130,7 +140,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-token=$(agent_github_mint_token "$profile" "$repository")
+token=$(agent_github_mint_token "$profile" "$repository" "$purpose")
 set +e
 # Export inside a subshell rather than passing GH_TOKEN as an argument
 # to an external env process. The real gh still needs the token in its env.

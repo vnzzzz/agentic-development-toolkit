@@ -231,9 +231,27 @@ agent_github_installation_id() {
   printf '%s\n' "$installation_id"
 }
 
+# Explicit, finite purposes used by the Dispatcher transport only.
+# Empty purpose preserves the existing manual App wrapper contract.
+agent_github_permission_scope() {
+  local profile=$1 purpose=$2
+  [[ -n $purpose ]] || return 0
+  [[ $profile == dispatcher ]] || agent_github_die 'scoped transport requires dispatcher profile'
+  case "$purpose" in
+    activation) printf '%s\n' '{"metadata":"read"}' ;;
+    api-read) printf '%s\n' '{"metadata":"read","contents":"read","issues":"read","pull_requests":"read"}' ;;
+    api-comment) printf '%s\n' '{"metadata":"read","issues":"write"}' ;;
+    git-fetch) printf '%s\n' '{"metadata":"read","contents":"read"}' ;;
+    git-push) printf '%s\n' '{"metadata":"read","contents":"write"}' ;;
+    publication-check) printf '%s\n' '{"metadata":"read","contents":"write","issues":"write","pull_requests":"read"}' ;;
+    *) agent_github_die 'unknown Dispatcher token purpose' ;;
+  esac
+}
+
 agent_github_mint_response() {
-  local profile=$1 repo_full_name=$2
-  local jwt installation_id request response
+  local profile=$1 repo_full_name=$2 purpose=${3:-}
+  local jwt installation_id request response permissions token
+  permissions=$(agent_github_permission_scope "$profile" "$purpose") || return 1
 
   [[ -n $repo_full_name ]] || agent_github_die 'repository is required when minting a GitHub App token'
   agent_github_load_profile "$profile"
@@ -242,7 +260,12 @@ agent_github_mint_response() {
 
   jwt=$(agent_github_jwt "$AGENT_GITHUB_APP_ID" "$AGENT_GITHUB_KEY_PATH")
   installation_id=$(agent_github_installation_id "$jwt" "$AGENT_GITHUB_REPO_OWNER" "$AGENT_GITHUB_REPO_NAME")
-  request=$(jq -cn --arg repo "$AGENT_GITHUB_REPO_NAME" '{repositories:[$repo]}')
+  if [[ -n $permissions ]]; then
+    request=$(jq -cn --arg repo "$AGENT_GITHUB_REPO_NAME" --argjson permissions "$permissions" \
+      '{repositories:[$repo],permissions:$permissions}')
+  else
+    request=$(jq -cn --arg repo "$AGENT_GITHUB_REPO_NAME" '{repositories:[$repo]}')
+  fi
   response=$(agent_github_authorized_curl "$jwt" --fail-with-body --silent --show-error \
     -X POST \
     -H 'Accept: application/vnd.github+json' \
@@ -251,12 +274,19 @@ agent_github_mint_response() {
     --data "$request" \
     "$AGENT_GITHUB_API_URL/app/installations/$installation_id/access_tokens") || \
     agent_github_die "failed to mint a repository-scoped GitHub App installation token for $AGENT_GITHUB_REPO_FULL_NAME"
+  if [[ -n $permissions ]] && ! jq -e --argjson wanted "$permissions" '.permissions == $wanted' <<<"$response" >/dev/null 2>&1; then
+    # Never return or use an unexpectedly scoped token; best-effort revoke it.
+    if token=$(jq -er '.token | strings | select(length > 0)' <<<"$response" 2>/dev/null); then
+      agent_github_revoke_after_use "$token"
+    fi
+    agent_github_die 'Dispatcher token permissions do not match requested scope'
+  fi
   printf '%s\n' "$response"
 }
 
 agent_github_mint_token() {
   local response token
-  response=$(agent_github_mint_response "$1" "$2") || return 1
+  response=$(agent_github_mint_response "$1" "$2" "${3:-}") || return 1
   token=$(jq -er '.token | strings | select(length > 0)' <<<"$response" 2>/dev/null) || agent_github_die "GitHub token response did not contain a token"
   printf '%s\n' "$token"
 }
@@ -265,7 +295,7 @@ agent_github_mint_token() {
 # response or token. Revoke before parsing/printing permission metadata.
 agent_github_token_permissions() {
   local response token
-  response=$(agent_github_mint_response "$1" "$2") || return 1
+  response=$(agent_github_mint_response "$1" "$2" "${3:-}") || return 1
   token=$(jq -er '.token | strings | select(length > 0)' <<<"$response" 2>/dev/null) || agent_github_die "GitHub token response did not contain a token"
   agent_github_revoke_token "$token" >/dev/null 2>&1 || agent_github_die 'permission probe token revocation failed'
   jq -ce 'def access: if . == "read" or . == "write" then . else "" end;

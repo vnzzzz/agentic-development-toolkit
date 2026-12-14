@@ -231,6 +231,9 @@ func startDetached(dir string, wait time.Duration) error {
 	if err != nil {
 		return err
 	}
+	if err := verifyScopedHelpers(); err != nil {
+		return err
+	}
 	wrapper := "/usr/local/bin/agent-github-auth"
 	cmd := exec.Command(wrapper, "dispatcher", "--", executable, "run", "--state", dir, "--wait", wait.String(), "--detached-child")
 	cmd.Dir = p.Workspace

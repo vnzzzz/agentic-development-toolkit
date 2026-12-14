@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# agent-github-scoped-transport/v1
 set -Eeuo pipefail
 
 # agent-dev currently supports GitHub.com only. Do not inherit an API endpoint
@@ -233,6 +234,11 @@ agent_github_installation_id() {
 
 # Explicit, finite purposes used by the Dispatcher transport only.
 # Empty purpose preserves the existing manual App wrapper contract.
+# The wrapper checks this literal capability before any scoped mint.
+agent_github_scoped_transport_contract() {
+  printf '%s\n' 'agent-github-scoped-transport/v1'
+}
+
 agent_github_permission_scope() {
   local profile=$1 purpose=$2
   [[ -n $purpose ]] || return 0

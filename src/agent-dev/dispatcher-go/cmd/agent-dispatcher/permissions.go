@@ -1,9 +1,39 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"os"
 	"time"
 )
+
+// A compatibility marker, not a cryptographic integrity or same-UID
+// security boundary. Check all installed helper components without executing
+// old wrappers: invoking an old wrapper as a probe could itself mint broadly.
+const scopedHelperMarker = "\n# agent-github-scoped-transport/v1\n"
+
+func verifyScopedHelperFiles(paths []string) error {
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 128<<10 {
+			return advanceFailure("APP_PERMISSIONS_UNAVAILABLE")
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || !bytes.Contains(data, []byte(scopedHelperMarker)) {
+			return advanceFailure("APP_PERMISSIONS_UNAVAILABLE")
+		}
+	}
+	return nil
+}
+
+func verifyScopedHelpers() error {
+	return verifyScopedHelperFiles([]string{
+		"/usr/local/bin/agent-github-auth",
+		"/usr/local/lib/agent-dev/github-auth-lib.sh",
+		ghPath,
+		appGit,
+	})
+}
 
 // A public repository's successful GET/fetch does not establish write access.
 // Verify the effective repository-scoped installation token's permissions,
@@ -40,6 +70,9 @@ func validatePublicationPermissions(data []byte) error {
 }
 
 func scopedPermissionProbe(ctx context.Context, p Policy, purpose string) ([]byte, error) {
+	if err := verifyScopedHelpers(); err != nil {
+		return nil, err
+	}
 	data, code, err := runCommandExit(ctx, 45*time.Second, 4096, p.Workspace, dispatcherTransportEnv(""), nil,
 		"/usr/local/bin/agent-github-auth", "permissions", "dispatcher", purpose)
 	if err != nil || code != 0 {

@@ -83,6 +83,11 @@ func runCommandExit(parent context.Context, timeout time.Duration, limit int, di
 }
 
 func runCommandExitWithNotice(parent context.Context, timeout time.Duration, limit int, dir string, env []string, input []byte, path string, onNotice func(), args ...string) ([]byte, int, error) {
+	if path == ghPath || path == appGit {
+		if err := verifyScopedHelpers(); err != nil {
+			return nil, -1, err
+		}
+	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, args...)

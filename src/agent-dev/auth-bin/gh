@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
+# agent-github-scoped-transport/v1
 set -Eeuo pipefail
 
 # shellcheck source=/dev/null
 source /usr/local/lib/agent-dev/github-auth-lib.sh
+
+# Missing/old library must fail before any scoped credential operation.
+if [[ $(agent_github_scoped_transport_contract 2>/dev/null) != agent-github-scoped-transport/v1 ]]; then
+  agent_github_die 'scoped authentication helper contract mismatch'
+fi
 
 real_gh=/usr/local/lib/agent-dev/real-bin/gh
 [[ -x $real_gh ]] || agent_github_die "real gh binary is unavailable: $real_gh"

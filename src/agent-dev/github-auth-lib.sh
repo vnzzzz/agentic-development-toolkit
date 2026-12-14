@@ -238,10 +238,11 @@ agent_github_permission_scope() {
   [[ -n $purpose ]] || return 0
   [[ $profile == dispatcher ]] || agent_github_die 'scoped transport requires dispatcher profile'
   case "$purpose" in
-    activation) printf '%s\n' '{"metadata":"read"}' ;;
-    api-read) printf '%s\n' '{"metadata":"read","contents":"read","issues":"read","pull_requests":"read"}' ;;
+    metadata-read) printf '%s\n' '{"metadata":"read"}' ;;
+    issues-read) printf '%s\n' '{"metadata":"read","issues":"read"}' ;;
+    contents-read|git-fetch) printf '%s\n' '{"metadata":"read","contents":"read"}' ;;
+    pull-requests-read) printf '%s\n' '{"metadata":"read","pull_requests":"read"}' ;;
     api-comment) printf '%s\n' '{"metadata":"read","issues":"write"}' ;;
-    git-fetch) printf '%s\n' '{"metadata":"read","contents":"read"}' ;;
     git-push) printf '%s\n' '{"metadata":"read","contents":"write"}' ;;
     publication-check) printf '%s\n' '{"metadata":"read","contents":"write","issues":"write","pull_requests":"read"}' ;;
     *) agent_github_die 'unknown Dispatcher token purpose' ;;

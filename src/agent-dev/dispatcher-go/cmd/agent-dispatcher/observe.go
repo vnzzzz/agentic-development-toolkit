@@ -80,7 +80,7 @@ func (g github) patchStatus(ctx context.Context, id int64, body string) (Comment
 	if err != nil {
 		return c, err
 	}
-	err = g.call(ctx, data, &c, "--method", "PATCH", "repos/"+g.p.Repo+"/issues/comments/"+decimal(id), "--input", "-")
+	err = g.call(ctx, "api-comment", data, &c, "--method", "PATCH", "repos/"+g.p.Repo+"/issues/comments/"+decimal(id), "--input", "-")
 	return c, err
 }
 

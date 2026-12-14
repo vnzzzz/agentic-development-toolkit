@@ -27,15 +27,13 @@ type github struct {
 	stats *transportStats
 }
 
-func (g github) call(ctx context.Context, input []byte, out any, args ...string) error {
+func (g github) call(ctx context.Context, purpose string, input []byte, out any, args ...string) error {
 	if len(args) < 3 || args[0] != "--method" || (args[1] != "GET" && args[1] != "POST" && args[1] != "PATCH") {
 		return errors.New("unsupported API method")
 	}
 	method := args[1]
-	purpose := "api-read"
-	if method != "GET" {
-		purpose = "api-comment"
-	}
+	// Each fixed callsite selects its least-privilege scope explicitly.
+	// The auth wrapper rejects incompatible purpose/method combinations.
 	return withReadRetry(ctx, method, g.stats, func(parent context.Context) error {
 		callCtx, cancel := context.WithTimeout(parent, apiCallBudget)
 		defer cancel()
@@ -80,7 +78,7 @@ func (g github) verify(ctx context.Context) error {
 			Name string `json:"full_name"`
 		} `json:"repositories"`
 	}
-	if err := g.call(ctx, nil, &scope, "--method", "GET", "installation/repositories?per_page=100"); err != nil {
+	if err := g.call(ctx, "metadata-read", nil, &scope, "--method", "GET", "installation/repositories?per_page=100"); err != nil {
 		return err
 	}
 	if scope.Count != 1 || len(scope.Repos) != 1 || scope.Repos[0].Name != p.Repo {
@@ -91,7 +89,7 @@ func (g github) verify(ctx context.Context) error {
 
 func (g github) comments(ctx context.Context) ([]Comment, error) {
 	var pages [][]Comment
-	if err := g.call(ctx, nil, &pages, "--method", "GET", "--paginate", "--slurp",
+	if err := g.call(ctx, "issues-read", nil, &pages, "--method", "GET", "--paginate", "--slurp",
 		"repos/"+g.p.Repo+"/issues/"+decimal(g.p.Issue)+"/comments?per_page=100"); err != nil {
 		return nil, err
 	}
@@ -107,7 +105,7 @@ func (g github) comments(ctx context.Context) ([]Comment, error) {
 
 func (g github) fetch(ctx context.Context, id int64) (Comment, error) {
 	var c Comment
-	err := g.call(ctx, nil, &c, "--method", "GET", "repos/"+g.p.Repo+"/issues/comments/"+decimal(id))
+	err := g.call(ctx, "issues-read", nil, &c, "--method", "GET", "repos/"+g.p.Repo+"/issues/comments/"+decimal(id))
 	return c, err
 }
 
@@ -117,7 +115,7 @@ func (g github) post(ctx context.Context, body string) (Comment, error) {
 	if err != nil {
 		return c, err
 	}
-	err = g.call(ctx, data, &c, "--method", "POST", "repos/"+g.p.Repo+"/issues/"+decimal(g.p.Issue)+"/comments", "--input", "-")
+	err = g.call(ctx, "api-comment", data, &c, "--method", "POST", "repos/"+g.p.Repo+"/issues/"+decimal(g.p.Issue)+"/comments", "--input", "-")
 	return c, err
 }
 

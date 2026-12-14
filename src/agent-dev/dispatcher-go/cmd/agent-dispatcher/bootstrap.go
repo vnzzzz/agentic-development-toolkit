@@ -148,7 +148,7 @@ func (g github) discoverPR(ctx context.Context, p Policy, expected string) (int6
 	owner, _, _ := strings.Cut(p.Repo, "/")
 	query := url.Values{"state": {"open"}, "head": {owner + ":" + p.PRPublication.Branch}, "per_page": {"2"}}
 	var prs []prInfo
-	if err := g.call(ctx, nil, &prs, "--method", "GET", "repos/"+p.Repo+"/pulls?"+query.Encode()); err != nil {
+	if err := g.call(ctx, "pull-requests-read", nil, &prs, "--method", "GET", "repos/"+p.Repo+"/pulls?"+query.Encode()); err != nil {
 		return 0, err
 	}
 	if prs == nil || len(prs) > 1 {

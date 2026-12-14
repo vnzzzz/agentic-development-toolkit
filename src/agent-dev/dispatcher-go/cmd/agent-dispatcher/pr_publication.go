@@ -238,11 +238,11 @@ func (g github) prHead(ctx context.Context, p Policy) (string, error) {
 	var repo struct {
 		DefaultBranch string `json:"default_branch"`
 	}
-	if err := g.call(ctx, nil, &repo, "--method", "GET", "repos/"+p.Repo); err != nil {
+	if err := g.call(ctx, "metadata-read", nil, &repo, "--method", "GET", "repos/"+p.Repo); err != nil {
 		return "", err
 	}
 	var ref branchReference
-	if err := g.call(ctx, nil, &ref, "--method", "GET", "repos/"+p.Repo+"/git/ref/heads/"+q.Branch); err != nil {
+	if err := g.call(ctx, "contents-read", nil, &ref, "--method", "GET", "repos/"+p.Repo+"/git/ref/heads/"+q.Branch); err != nil {
 		return "", err
 	}
 	if q.PR == 0 {
@@ -253,7 +253,7 @@ func (g github) prHead(ctx context.Context, p Policy) (string, error) {
 		return ref.Object.SHA, nil
 	}
 	var pr prInfo
-	if err := g.call(ctx, nil, &pr, "--method", "GET", "repos/"+p.Repo+"/pulls/"+decimal(q.PR)); err != nil {
+	if err := g.call(ctx, "pull-requests-read", nil, &pr, "--method", "GET", "repos/"+p.Repo+"/pulls/"+decimal(q.PR)); err != nil {
 		return "", err
 	}
 	return validatePRHead(p, pr, ref, repo.DefaultBranch)

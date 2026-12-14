@@ -36,7 +36,7 @@ func (g github) react(ctx context.Context, id int64, content string) error {
 			ID int64 `json:"id"`
 		} `json:"user"`
 	}
-	if err := g.call(ctx, data, &out, "--method", "POST",
+	if err := g.call(ctx, "api-comment", data, &out, "--method", "POST",
 		"repos/"+g.p.Repo+"/issues/comments/"+decimal(id)+"/reactions", "--input", "-"); err != nil {
 		return err
 	}

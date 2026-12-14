@@ -121,7 +121,7 @@ func (g github) acquireBranch(ctx context.Context, p Policy, t Task) error {
 		return branchFailure("BRANCH_VERIFY")
 	}
 	var ref branchReference
-	if err := g.call(ctx, nil, &ref, "--method", "GET", "repos/"+p.Repo+"/git/ref/heads/"+t.Branch); err != nil {
+	if err := g.call(ctx, "contents-read", nil, &ref, "--method", "GET", "repos/"+p.Repo+"/git/ref/heads/"+t.Branch); err != nil {
 		return branchFailure("BRANCH_READ_REF")
 	}
 	// Reuse the existing App Git wrapper for the single explicit network

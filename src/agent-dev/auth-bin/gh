@@ -123,7 +123,7 @@ if [[ -n $purpose ]]; then
   [[ $profile == dispatcher && ${1:-} == api && ${2:-} == --hostname &&
     ${3:-} == github.com && ${4:-} == --method ]] || agent_github_die 'scoped API command mismatch'
   case "$purpose:${5:-}" in
-    api-read:GET|api-comment:POST|api-comment:PATCH) ;;
+    metadata-read:GET|issues-read:GET|contents-read:GET|pull-requests-read:GET|api-comment:POST|api-comment:PATCH) ;;
     *) agent_github_die 'scoped API method mismatch' ;;
   esac
 fi

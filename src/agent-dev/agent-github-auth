@@ -144,7 +144,7 @@ activate_profile() {
   export AGENT_GITHUB_REPOSITORY=$repository
 
   # The dedicated Dispatcher activation does not need any write permission.
-  [[ $profile != dispatcher ]] || purpose=activation
+  [[ $profile != dispatcher ]] || purpose=metadata-read
   token=$(agent_github_operation_token "$profile" "$repository" "$purpose")
   if ! agent_github_revoke_token "$token" >/dev/null 2>&1; then
     agent_github_die 'preflight installation token was minted but could not be revoked'

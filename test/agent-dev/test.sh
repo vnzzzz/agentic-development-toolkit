@@ -189,6 +189,13 @@ source /usr/local/lib/agent-dev/github-auth-lib.sh
     exit 1
   fi
   [[ -z $unscoped ]]
+  # Each read purpose has only the permission needed by that operation.
+  [[ $(agent_github_permission_scope dispatcher metadata-read) == '{"metadata":"read"}' ]]
+  [[ $(agent_github_permission_scope dispatcher issues-read) == '{"metadata":"read","issues":"read"}' ]]
+  [[ $(agent_github_permission_scope dispatcher contents-read) == '{"metadata":"read","contents":"read"}' ]]
+  [[ $(agent_github_permission_scope dispatcher pull-requests-read) == '{"metadata":"read","pull_requests":"read"}' ]]
+  [[ $(agent_github_permission_scope dispatcher git-fetch) == '{"metadata":"read","contents":"read"}' ]]
+  [[ $(agent_github_permission_scope dispatcher git-push) == '{"metadata":"read","contents":"write"}' ]]
   [[ -z $(agent_github_permission_scope claude '') ]]
   if (agent_github_permission_scope claude api-comment) >/dev/null 2>&1; then
     echo 'ERROR: non-Dispatcher scope accepted' >&2

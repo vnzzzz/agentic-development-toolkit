@@ -351,6 +351,76 @@ func TestCoupledScanBeforeFirstPush(t *testing.T) {
 	}
 }
 
+// Optional end-to-end check of the coupled candidate+report scan with the real
+// pinned scanner, through runCycle/execute and the fake PR remote only (no
+// network). Skipped unless AGENT_DISPATCHER_GITLEAKS names the executable.
+// Canaries are generated per run and never logged.
+func TestRealGitleaksCoupledPublication(t *testing.T) {
+	scanner := os.Getenv("AGENT_DISPATCHER_GITLEAKS")
+	if scanner == "" {
+		t.Skip("residual gap: real Gitleaks " + gitleaksVersion + " not provided")
+	}
+	for name, tc := range map[string]struct{ candidate, report bool }{
+		"clean both sides": {false, false},
+		"candidate blob":   {true, false},
+		"report only":      {false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			canary, err := scanCanary()
+			if err != nil {
+				t.Fatal(err)
+			}
+			secret := strings.TrimSpace(string(canary)) // letters, digits, " " and "=" only: JSON/shell safe
+			readme, result := "edit", "candidate report"
+			if tc.candidate {
+				readme = secret
+			}
+			if tc.report {
+				result = "report " + secret
+			}
+			dir, p, _, head := publicationFixture(t)
+			p.SecretScanner = scanner
+			p.Claude = leakingWorker(t, dir, readme, result)
+			p.PublishText = true
+			dir += "-real"
+			if err := initState(dir, p); err != nil {
+				t.Fatal(err)
+			}
+			_, j, err := loadState(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			api := &fakePRRemote{fakeRemote: fakeRemote{p: p}, head: head, commit: true}
+			api.list = append(api.list, prTaskComment(p, head, taskID, "develop", 101))
+			worked, err := runCycle(context.Background(), dir, p, j, api, execute)
+			_, j, lerr := loadState(dir)
+			if lerr != nil {
+				t.Fatal(lerr)
+			}
+			if strings.Contains(rawJournal(t, dir), secret) {
+				t.Fatal("finding retained in journal")
+			}
+			if !tc.candidate && !tc.report {
+				if err != nil || !worked || api.pushes != 1 || api.posts != 1 {
+					t.Fatal("clean candidate was not published exactly once", worked, err, api.pushes, api.posts)
+				}
+				return
+			}
+			r := j.Records[taskID]
+			if err == nil || worked || api.pushes != 0 || api.posts != 0 || api.head != head {
+				t.Fatal("unsafe push or comment occurred", api.pushes, api.posts)
+			}
+			if r.State != "UNCERTAIN" || r.Advance != nil || r.Failure == nil || r.Failure.Stage != "SECRET_SCAN" ||
+				r.Failure.Reason != "SECRET_SCAN_FINDING" || r.Body != "" || r.Result != "" {
+				t.Fatal("unexpected durable record", r.State, r.Failure)
+			}
+			if out, gerr := exec.Command("git", "-C", p.Workspace, "rev-parse", "--verify", "refs/agent-dispatcher/candidates/"+taskID).Output(); gerr != nil || len(out) == 0 {
+				t.Fatal("candidate evidence not preserved", gerr)
+			}
+		})
+	}
+}
+
 func TestCandidateScanRefusesNonRegularAndMismatchedInput(t *testing.T) {
 	dir, p, _, head := publicationFixture(t)
 	git := func(args ...string) string {

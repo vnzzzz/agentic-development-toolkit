@@ -73,7 +73,7 @@ checkは非変更検査で、credential・CLI実効設定監査の代替では�
 
 ### ローカル実行カタログ
 
-限定worktree sessionでは任意の `profiles` に1〜32件のローカル名と明示 `mode`（`goal-readonly`、`goal-validation`、`goal-development`、`command`）およびmode別上限を定義できる。トップレベルの `profile`、`max_seconds`、`max_turns`、`validation_commands` との併用不可。既存taskの `profile` で名前を厳密に指定し、`inspect` は名前のみ表示する。`command` は `max_seconds` と信頼済み絶対実行ファイルを先頭とする固定 `argv` が必須で、可視本文は下記の固定validation形式のみ。Dispatcherによるremote引数置換・shell解釈なし。実行ファイルおよび呼び出すcheckout内コードはoperatorが信頼する必要がある。非zeroを含む通常終了は `COMMAND_EXITED` と明示 `exit_code`（成功判定ではない）。timeout・signal・出力上限超過・worktree driftはuncertain。argv/標準出力のdigest、byte数、標準出力末尾1024byteを記録し、stderr・全stdoutは保存しない。`publish_text` は安全な技術出力のみに明示許可する。任意 `source_path` は実task worktree内のcanonical directoryにPYTHONPATHを固定し、ambient PYTHONPATHの継承・変更を行わない。依存関係は自動導入せず、locked環境実行等の具体的コマンドをローカル承認する。任意env map・credential拡張なし。
+限定worktree sessionでは任意の `profiles` に1〜32件のローカル名と明示 `mode`（`goal-readonly`、`goal-validation`、`goal-development`、`command`）およびmode別上限を定義できる。トップレベルの `profile`、`max_seconds`、`max_turns`、`validation_commands`、`model`、`effort` との併用不可。既存taskの `profile` で名前を厳密に指定し、`inspect` は名前のみ表示する。`command` は `max_seconds` と信頼済み絶対実行ファイルを先頭とする固定 `argv` が必須で、可視本文は下記の固定validation形式のみ。Dispatcherによるremote引数置換・shell解釈なし。実行ファイルおよび呼び出すcheckout内コードはoperatorが信頼する必要がある。非zeroを含む通常終了は `COMMAND_EXITED` と明示 `exit_code`（成功判定ではない）。timeout・signal・出力上限超過・worktree driftはuncertain。argv/標準出力のdigest、byte数、標準出力末尾1024byteを記録し、stderr・全stdoutは保存しない。`publish_text` は安全な技術出力のみに明示許可する。任意 `source_path` は実task worktree内のcanonical directoryにPYTHONPATHを固定し、ambient PYTHONPATHの継承・変更を行わない。依存関係は自動導入せず、locked環境実行等の具体的コマンドをローカル承認する。任意env map・credential拡張なし。
 
 ```markdown
 ## ▶️ Run validation
@@ -97,6 +97,10 @@ Execute the locally authorized fixed command. No remote arguments.
 ローカルで許可された固定コマンドを実行する。リモート引数は指定しない。
 ```
 
+
+### タスクコメントのリアクション
+
+正式受理したtaskの元commentへDispatcher Appが `eyes`（永続reserve）、`rocket`（起動試行直前）、`hooray`（結果公開の確認済み。品質受入とは別）を付与する。非zero command結果、または受理後の不明な失敗で停止した場合は、sessionの権限が有効な範囲で成功の代わりに `confused` を付与する。リアクションは累積する補助的な履歴であり、欠落する場合がある。実行の承認・再実行には使用しない。通常comment・未受理commentには付与しない。各POSTは5秒上限、best effort、再試行なし。journal fieldや権限を追加せず、明示GET-only照合中およびSTOP/session期限後は書き込まない。失敗時はraw応答を出さずログに記録し、journal・live status・結果を正本とする。リアクションの時間は絶対期限に含む。実装goalには可視のtask見出しを使用し、固定command本文の厳密な形式は変更しない。
 
 ### 稼働状態付き限定session
 

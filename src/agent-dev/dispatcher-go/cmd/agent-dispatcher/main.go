@@ -250,7 +250,7 @@ func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote,
 	return runObservedCycle(ctx, dir, p, j, api, launch, nil)
 }
 
-func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote, launch func(context.Context, Policy, Task) (Terminal, error), obs *liveObserver) (bool, error) {
+func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote, launch func(context.Context, Policy, Task) (Terminal, error), obs *liveObserver) (worked bool, runErr error) {
 	if ctx.Err() != nil || !allowed(dir, p) {
 		return false, errStopped
 	}
@@ -270,6 +270,9 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 			r = j.Records[r.TaskID]
 			fallthrough
 		case "READY", "PUBLISHING":
+			defer func() {
+				notifyTaskFinished(ctx, dir, p, api, j.Records[r.TaskID], runErr)
+			}()
 			started := time.Now()
 			if err := obs.phase(ctx, j, "PUBLISHING", &Task{ID: r.TaskID}, ""); err != nil {
 				return false, recordFailure(dir, j, r.TaskID, "PUBLISHING_STATUS", err, ctx.Err(), time.Since(started))
@@ -352,6 +355,10 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 	}
 	taskDeadlineCtx, cancel := context.WithDeadline(ctx, t.Expires)
 	defer cancel()
+	defer func() {
+		notifyTaskFinished(ctx, dir, p, api, j.Records[t.ID], runErr)
+	}()
+	notifyTaskReaction(taskDeadlineCtx, dir, p, api, t.CommentID, "eyes")
 	taskCtx := taskDeadlineCtx
 	workerPolicy := p
 	var terminal Terminal
@@ -394,6 +401,7 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 		err = obs.phase(taskCtx, j, "RUNNING", t, "")
 	}
 	if err == nil && taskCtx.Err() == nil && allowed(dir, p) {
+		notifyTaskReaction(taskDeadlineCtx, dir, p, api, t.CommentID, "rocket")
 		if p.PreparationSeconds > 0 {
 			// The explicit local preparation budget does not extend absolute
 			// task/session expiry. Execution still has its original bound.
@@ -402,7 +410,11 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 			defer cancelExecution()
 		}
 		stage = "EXECUTE"
-		terminal, err = launch(taskCtx, workerPolicy, *t)
+		if taskCtx.Err() == nil && allowed(dir, p) {
+			terminal, err = launch(taskCtx, workerPolicy, *t)
+		} else {
+			err = errStopped
+		}
 	} else if err == nil {
 		err = errStopped
 	}

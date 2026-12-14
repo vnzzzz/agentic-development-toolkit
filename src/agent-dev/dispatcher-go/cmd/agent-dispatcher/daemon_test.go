@@ -298,7 +298,12 @@ func TestDispatcherContainerLockRejectsUnsafePath(t *testing.T) {
 		t.Fatal("symlink lock directory accepted")
 	}
 	unsafe := filepath.Join(root, "unsafe")
-	if err := os.Mkdir(unsafe, 0755); err != nil {
+	if err := os.Mkdir(unsafe, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Mkdir's mode is filtered by the caller's umask (including 0077).
+	// Construct the intended negative fixture independently of that mask.
+	if err := os.Chmod(unsafe, 0755); err != nil {
 		t.Fatal(err)
 	}
 	if lock, err := lockDispatcherAt(unsafe); err == nil {

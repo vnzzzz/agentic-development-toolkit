@@ -18,16 +18,16 @@ Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。�
 
 指定authorの未編集structured commentのみ、localのcomment ID下限以後かつpolicy/task期限内で受理する。repository、profile、exact HEAD、task identityを検査。priority 0〜100の降順、同値FIFO。stale・期限切れ・不正taskはreserve前に永続rejectし、再提出には新UUIDとcommentが必要。衝突・replayはjournalを迂回せず停止する。GitHub actorだけをOwner承認としない。
 
-task markerは `agent-dispatch/v2` に改行し、`version` (2)、`task_id` (UUID)、`repo`、`profile`、`base_sha`、`prompt`、`timeout_seconds`、`priority`、`expires_at` のみのflat JSONを続ける。最終結果とdigestは非公開で保持し、既定のremote resultはdigest・statusのみ。信頼済みrepositoryの通常技術報告は `publish_text` を明示有効化できる。秘密・保護dataは投稿禁止。secret scannerではない。
+task markerは `agent-dispatch/v2` に改行し、`version` (2)、`task_id` (UUID)、`repo`、`profile`、`base_sha`、`prompt`、`timeout_seconds`、`priority`、`expires_at` のみのflat JSONを続ける。最終結果とdigestは非公開で保持する。既定のremote resultはstatus/outcomeと `result_sha256` を含む実行metadataのみで、報告本文を含まない。localで `publish_text: true` を明示した場合のみ本文を `result` として追加する。信頼済みrepositoryの通常技術報告に限り有効化する。秘密・保護dataは投稿禁止。secret scannerではない。
 
 ### Profile
 
 | Profile | 動作 | Local上限 |
 |---|---|---|
-| `goal-readonly`（既定） | Claude Goal、Read | 120秒、6 turn |
+| `goal-readonly`（既定） | Claude Goal、Read | 120秒、6 turn。または `max_seconds` 1〜14400と `max_turns` 1〜200を両方指定 |
 | `goal-validation` | 通常の制限付きprint、Read/Glob/Grepとlocal literal許可rule付きBash | `max_seconds` 1〜14400、`max_turns` 1〜200、`validation_commands` 1〜32 |
 
-両profileでexact origin/HEAD、tracked/index差分・untracked pathを確認するが、ignored scratch・既存untracked内容は対象外。validationはEdit/Writeなし、許可commandをwrapperやredirectなしで個別実行する。CLIのuser/project/managed設定・hookの実効監査は別途必要。readonlyはvalidation command・上限拡張不可。permission denialは `UNCERTAIN` / `PERMISSION_DENIED` と記録し、先行副作用なしとは見なさない。結果投稿・自動再試行なし。
+両profileでexact origin/HEAD、tracked/index差分・untracked pathを確認するが、ignored scratch・既存untracked内容は対象外。validationはEdit/Writeなし、許可commandをwrapperやredirectなしで個別実行する。CLIのuser/project/managed設定・hookの実効監査は別途必要。readonlyはtool・validation commandを追加せず、上限拡張は `max_seconds` と `max_turns` の両方をlocal指定した場合のみ。CLIが報告したpermission denial（Claude/Codex）は `UNCERTAIN` / `PERMISSION_DENIED` と記録し、先行副作用なしとは見なさない。`publish_text` に関係なく結果投稿せず、後続はOwner確認まで停止し、自動再試行しない。
 
 ## Operator workflow
 
@@ -103,4 +103,4 @@ coordinatorが意図したinput SHAに通常の作業branchを1本だけ作成�
 
 ### 通信の信頼性と照合復旧
 
-APIは1試行45秒上限。GETのみtimeout・CLI非ゼロ終了・不明process後に1回再試行できる。不正応答・identity conflictは停止し、POST/PATCH/pushを無条件に反復しない。結果投稿は独立240秒上限でsession期限・STOPを維持し、永続化した単一POST intentの後最大3回GETで正確な結果を確認する。結果未観測は未送信の証明ではない。元taskと既存published historyも照合する。PATCH応答消失は完全一致GETでのみ確認し、最終通知は独立90秒。detached lifecycleにwrapper呼出回数・経過時間・固定分類の直近失敗・最終通知成否、journalに結果投稿失敗段階を保存する。wrapper回数はtoken発行・失効やHTTP回数の実測ではなく、CLI_EXITもHTTP status/認証原因の証明ではない。crash時には古いlifecycle/集計が残り得る。raw stderrは保存しない。Ownerが既存App wrapperで明示的に `agent-github-auth dispatcher -- /absolute/candidate reconcile --state /absolute/private-state` を実行すると、既存PUBLISHING intentのみGET照合し、task受付や書込再試行をせず、有効policy内の完全一致時のみjournal更新する。過去HALTED lifecycleは履歴として保持する。長いClaude read-only調査ではmax_seconds（1–14400）とmax_turns（1–200）を両方ローカル指定可能、未指定は120秒/6turnsのまま。tool追加やvalidation commandの許可はしない。
+APIは1試行45秒上限。GETのみtimeout・CLI非ゼロ終了・不明process後に1回再試行できる。不正応答・identity conflictは停止し、POST/PATCH/pushを無条件に反復しない。結果投稿は独立240秒上限でsession期限・STOPを維持し、永続化した単一POST intentの後最大3回GETで正確な結果を確認する。結果未観測は未送信の証明ではない。元taskと既存published historyも照合する。PATCH応答消失は完全一致GETでのみ確認し、最終通知は独立90秒。detached lifecycleにwrapper呼出回数・経過時間・固定分類の直近失敗・最終通知成否、journalに結果投稿失敗段階を保存する。wrapper回数はtoken発行・失効やHTTP回数の実測ではなく、CLI_EXITもHTTP status/認証原因の証明ではない。crash時には古いlifecycle/集計が残り得る。raw stderrは保存しない。Ownerが既存App wrapperで明示的に `agent-github-auth dispatcher -- /absolute/candidate reconcile --state /absolute/private-state` を実行すると、既存PUBLISHING intentのみGET照合し、task受付や書込再試行をせず、有効policy内の完全一致時のみjournal更新する。過去HALTED lifecycleは履歴として保持する。

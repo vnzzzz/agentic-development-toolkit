@@ -40,10 +40,10 @@ Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。�
 
 | Profile | 動作 | Local上限 |
 |---|---|---|
-| `goal-readonly`（既定） | Claude Goal、Read | 120秒、6 turn |
-| `goal-validation` | 通常の制限付きprint、Read/Glob/Grepとlocal literal許可rule付きBash | `max_seconds` 1〜14400、`max_turns` 1〜200、`validation_commands` 1〜32 |
+| `goal-readonly`（既定） | Claude Goal、Read | 120秒 |
+| `goal-validation` | 通常の制限付きprint、Read/Glob/Grepとlocal literal許可rule付きBash | `max_seconds` 1〜14400、`validation_commands` 1〜32 |
 
-両profileでexact origin/HEAD、tracked/index差分・untracked pathを確認するが、ignored scratch・既存untracked内容は対象外。validationはEdit/Writeなし、許可commandをwrapperやredirectなしで個別実行する。CLIのuser/project/managed設定・hookの実効監査は別途必要。readonlyはvalidation command不可。時間・turn上限は明示local設定で変更可能。permission denialは `UNCERTAIN` / `PERMISSION_DENIED` と記録し、先行副作用なしとは見なさない。結果投稿・自動再試行なし。
+両profileでexact origin/HEAD、tracked/index差分・untracked pathを確認するが、ignored scratch・既存untracked内容は対象外。validationはEdit/Writeなし、許可validation commandをwrapperやredirectなしで個別実行する。Bashを公開する場合、Claude Codeは`dontAsk`でも組込み読み取り系commandを自動許可する。`--allowedTools`は排他的なshell command allowlistではない。Read/Glob/Grepを優先し、組込み読み取りはtask worktree内に限定するようagentへ指示するがOSによる強制ではない。[Claude Code read-only commands](https://code.claude.com/docs/en/permissions#read-only-commands)参照。信頼済み設定とvalidation commandが呼び出すcodeも信頼境界に含む。agent選択のshell呼出なしで固定commandを実行する場合は`command` profileを用いる。CLIのuser/project/managed設定・hookの実効監査は別途必要。readonlyはvalidation command不可。時間上限は明示local設定で変更可能。turn数は証跡として記録し、Dispatcherで制限しない。permission denialは `UNCERTAIN` / `PERMISSION_DENIED` と記録し、先行副作用なしとは見なさない。結果投稿・自動再試行なし。
 
 ## Operator workflow
 
@@ -59,7 +59,7 @@ AGENT_GITHUB_APP_STORAGE=persistent agent-dispatcher start --state /absolute/new
 agent-dispatcher inspect --state /absolute/new-state
 ```
 
-checkは非変更検査で、credential・CLI実効設定監査の代替ではない。`start` は設定workspaceで既存App wrapper経由で実行し、fetch・worktree生成は行わない。既定はforeground実行。開発中候補の `start --detach` はbounded worktree session限定の明示detached起動で、readiness handshakeを行い、`status`/`inspect` 用のdetached lifecycle metadataを記録する。`stop` はlocalの永続STOP latchを設定する。remote cancelは未実装であり、detached descendantの停止も保証しない。release済み1.3.0ではpolicyを手動作成し、設定workspaceで `agent-github-auth dispatcher -- agent-dispatcher run --state ABS --wait 30m` を実行する。新しい `start` と `--detach` lifecycleは開発中候補。必須policy fieldは `version` (2)、`repo`、`issue`、`author_id`、`publisher_id`、`after_comment_id`、`workspace` (絶対canonical root)、`claude` (絶対executable)、`expires_at` (RFC3339)、`publish_text` (boolean)。任意profile・上限は上記。
+checkは非変更検査で、credential・CLI実効設定監査の代替ではない。`start` は設定workspaceで既存App wrapper経由で実行し、fetch・worktree生成は行わない。既定はforeground実行。開発中候補の `start --detach` はbounded worktree session限定の明示detached起動で、readiness handshakeを行い、`status`/`inspect` 用のdetached lifecycle metadataを記録する。`stop` はlocalの永続STOP latchを設定する。remote cancelは未実装であり、detached descendantの停止も保証しない。release済み1.3.0ではpolicyを手動作成し、設定workspaceで `agent-github-auth dispatcher -- agent-dispatcher run --state ABS --wait 30m` を実行する。新しい `start` と `--detach` lifecycleは開発中候補。必須policy fieldは `version` (2)、`repo`、`issue`、`author_id`、`publisher_id`、`after_comment_id`、`workspace` (絶対canonical root)、`claude` (絶対executable)、`expires_at` (RFC3339)、`publish_text` (boolean)、`claude_config_dir` (workspace外のcanonical private 0700 directory)、`secret_scanner` (固定versionのGitleaks絶対executable。[Worker分離と送信前secret scan](#worker分離と送信前secret-scan)参照)。任意profile・上限は上記。
 
 任意の `max_tasks` (1〜1000、0/省略は従来動作)で再起動をまたぐ永続reserve数を制限する。上限までPUBLISHEDでpolling終了。不明workは従来どおり停止または照合する。waitはpolling windowであり末尾で開始したtaskの強制終了期限ではない。policy期限は別途適用。waitなしのrunは1 taskまたは保留投稿1件まで。
 
@@ -73,7 +73,7 @@ checkは非変更検査で、credential・CLI実効設定監査の代替では�
 
 ### ローカル実行カタログ
 
-限定worktree sessionでは任意の `profiles` に1〜32件のローカル名と明示 `mode`（`goal-readonly`、`goal-validation`、`goal-development`、`command`）およびmode別上限を定義できる。トップレベルの `profile`、`max_seconds`、`max_turns`、`validation_commands`、`model`、`effort` との併用不可。既存taskの `profile` で名前を厳密に指定し、`inspect` は名前のみ表示する。`command` は `max_seconds` と信頼済み絶対実行ファイルを先頭とする固定 `argv` が必須で、可視本文は下記の固定validation形式のみ。Dispatcherによるremote引数置換・shell解釈なし。実行ファイルおよび呼び出すcheckout内コードはoperatorが信頼する必要がある。非zeroを含む通常終了は `COMMAND_EXITED` と明示 `exit_code`（成功判定ではない）。timeout・signal・出力上限超過・worktree driftはuncertain。argv/標準出力のdigest、byte数、標準出力末尾1024byteを記録し、stderr・全stdoutは保存しない。`publish_text` は安全な技術出力のみに明示許可する。任意 `source_path` は実task worktree内のcanonical directoryにPYTHONPATHを固定し、ambient PYTHONPATHの継承・変更を行わない。依存関係は自動導入せず、locked環境実行等の具体的コマンドをローカル承認する。任意env map・credential拡張なし。
+限定worktree sessionでは任意の `profiles` に1〜32件のローカル名と明示 `mode`（`goal-readonly`、`goal-validation`、`goal-development`、`command`）およびmode別上限を定義できる。トップレベルの `profile`、`max_seconds`、`validation_commands`、`model`、`effort` との併用不可。既存taskの `profile` で名前を厳密に指定し、`inspect` は名前のみ表示する。`command` は `max_seconds` と信頼済み絶対実行ファイルを先頭とする固定 `argv` が必須で、可視本文は下記の固定validation形式のみ。Dispatcherによるremote引数置換・shell解釈なし。実行ファイルおよび呼び出すcheckout内コードはoperatorが信頼する必要がある。非zeroを含む通常終了は `COMMAND_EXITED` と明示 `exit_code`（成功判定ではない）。timeout・signal・出力上限超過・worktree driftはuncertain。argv/標準出力のdigest、byte数、標準出力末尾1024byteを記録し、stderr・全stdoutは保存しない。`publish_text` は安全な技術出力のみに明示許可する。任意 `source_path` は実task worktree内のcanonical directoryにPYTHONPATHを固定し、ambient PYTHONPATHの継承・変更を行わない。依存関係は自動導入せず、locked環境実行等の具体的コマンドをローカル承認する。任意env map・credential拡張なし。
 
 ```markdown
 ## ▶️ Run validation
@@ -110,9 +110,32 @@ idle pollも全comment snapshotと公開済みimmutable task/result証跡を照�
 
 status writerはcancel可能なgateで直列化し、metadata accessはnetwork I/Oを待たない。task期限はstatus writer待機とstatus requestの双方に適用する。
 
+### Worker分離と送信前secret scan
+
+**Claude worker (S05)。** 各Claude起動はCLIのnative機構だけを使う。設定merge engineは持たず、blanket `--bare`も使わない（信頼済みrepositoryの指示とSkillも失われるため）。
+
+| 制御 | 機構 | 種別 |
+|---|---|---|
+| 専用設定・認証 | `CLAUDE_CONFIG_DIR`をlocal `claude_config_dir`へ置換（ambient値は使わない）。operatorがそこで一度loginし、何もcopyしない | 起動で強制。内容はoperator信頼 |
+| 設定source | `--setting-sources user,project`（`local`なし）。信頼済みcheckoutのCLAUDE.mdとSkillは維持 | 起動で強制 |
+| Hookとproject MCP | `--settings`のinline `disableAllHooks: true`、`enableAllProjectMcpServers: false`（managed設定に従う） | 起動で強制 |
+| MCP connector | `--mcp-config '{"mcpServers":{}}'`と`--strict-mcp-config`、inline `disableClaudeAiConnectors: true` | 起動で強制 |
+| Tool | `--tools`許可list、`--allowedTools`、`--permission-mode dontAsk` | CLIが強制 |
+| 実効結果 | CLIの`system`/`init`eventが`mcp_servers: []`、CLIがbuiltinと報告するpluginのみの配列、要求したtoolのみを1回だけ報告すること。違えば`CLAUDE_CONFIG_UNEXPECTED`でuncertain | 実行ごとの観測。version依存 |
+
+専用homeには外部pluginを導入しない。init検査は空でない一意のname、`path: "builtin"`、`source`が`name + "@builtin"`と一致することを要求する。Claude Code 2.1.346の観測形式に基づき、builtin名を固定しない。検査はCLI終了後に行い、想定外の証跡では公開を停止するが、pluginの実行防止や外部pluginによるmarker偽装が不可能であることの証明ではない。CLIのplugin優先順位は独立に証明していない。Managed（policy階層）設定、`claude_config_dir`へ導入した内容、信頼済みproject指示はoperator信頼のままである。追加の組込みtoolを報告する、または`tools`/`mcp_servers`/`plugins`を省くCLI versionは、契約を意図して更新するまでfail closedする。Codexは変更なし: 専用`CODEX_HOME`、`--sandbox workspace-write`、`approval_policy="never"`、network無し。`CODEX_HOME`内のMCP/hook/plugin設定はoperator信頼。Claude Code 2.1.346で観測: 上記flagと設定keyはbinary内に存在する。旧flag構成の実print probeでは両markerを持つbuiltin 4件とMCP 0件を観測した。PR #72ではstrict MCP/settings flag構成の実workerが正常完了し、許可候補を公開した。保存記録にはraw init/terminal eventがなく、adapter gateの成功は独立したtranscriptではない。cloud connectorの明示無効化はその後追加したため、最終flagの実機確認は要確認。
+
+**送信前secret scan (S06)。** 検出はGitleaks内蔵の既定ruleへ委譲し、Dispatcherは検出patternを持たない。固定versionは定数`gitleaksVersion`。`bash scripts/install-gitleaks.sh /absolute/private/bin`で導入（Go module機構、Go checksum databaseで検証）し、`secret_scanner`へそのpathを設定する。scannerは中立なfile名のprivate一時directoryに対して`gitleaks dir`を実行し、作業directoryは空、環境は最小（`GITLEAKS_*`なし）、`--config`なし、検出は`--exit-code 2`（Gitleaksのerror=exit 1と区別）、`--redact`と`--ignore-gitleaks-allow`を指定する。したがってrepositoryの`.gitleaks.toml`、baseline、ignore file、path allowlist、inline `gitleaks:allow`は検出を抑止できない。scanごとにversionが固定値と一致し、実行時に新規生成したcanaryを検出することを要求するため、不在・version不一致・rule無し・盲目のscannerはfail closedする。
+
+対応する最初のremote変更の直前に検査する対象: (1) POSTされる結果/comment本文そのもの（`publish`でPOST前に再検査、recoveryを含む）、(2) 同じtaskが候補をpushする場合、そのcommit object、変更path一覧、単一commit差分（`base..candidate`、push対象SHAに束縛）の新規・変更blob全て。pushは結果POSTより前に起きるため、両方をpush前にscanする。対象外: 履歴、削除内容、local DB/CAS/PDF store、credential path、固定語彙のstatus comment、reaction。
+
+実scannerを使う任意テスト（`TestRealGitleaksCanary`、`TestRealGitleaksCoupledPublication`）は、`AGENT_DISPATCHER_GITLEAKS`にpin済み実行ファイルを指定しない限りskipされる。例: `src/agent-dev/dispatcher-go`で`AGENT_DISPATCHER_GITLEAKS=/absolute/private/bin/gitleaks go test -run 'TestRealGitleaks' -v ./cmd/agent-dispatcher`。skipは合格ではなく残存ギャップとして扱う。coupledテストは、実scannerとlocalのfake PR remote、実行時生成のcanary（ログ出力もcommitもしない）で`runCycle`/`execute`を通す。cleanな候補とreportはpush・POSTがそれぞれ1回、候補blobのみ、またはreportのみにcanaryがある場合はpushもPOSTも行われず、候補refを保持し、固定の`SECRET_SCAN_FINDING`を記録し、journalにcanaryを残さないことを確認する。GitHubには接続せず、生成canary以外のrule網羅は対象外。
+
+制限: 各入力は2 MiB以下（合計16 MiB、131入力）。有効なUTF-8 textでない、NULを含む、上限超過、symlink/submodule/非通常fileの内容は検査不能としてblockする（binaryやoversizeのbypassなし。そのような候補はOwner reviewが必要）。Scannerの失敗・timeout・出力超過・不完全実行もblockする。blockは永続化され（`UNCERTAIN`、`SECRET_SCAN_BLOCKED`、stage `SECRET_SCAN`、reason `SECRET_SCAN_FINDING|UNAVAILABLE|UNINSPECTABLE`）、commentもpushも行われず、報告本文はjournalに保存されず、local候補refは保持され、taskは再実行されない。Scannerの出力・一致内容・file名は取得も表示もしない。自動redaction、allowlist、bypassはない。このscanは偶発的露出を減らすが、secret不在の証明ではない。
+
 ### 実行証跡と受入
 
-結果は `agent-dispatch-result/v3` の単一hidden metadataと可視Markdown。実行outcome、profile、入力SHA、exit/turn、candidate・PR、元task link、次の対応を表示し、実行と受入を区別する。既定はdigest・実行証跡のみ。 `publish_text` を明示有効化した場合だけ技術報告をMarkdownで表示する。raw resultのdigest (`result_sha256`) と可視本文全体のdigest (`display_sha256`) は別。HTML・mention・画像構文を無害化し、表示上限を超える部分は省略する。秘密/保護dataは投稿禁止（secret scannerではない）。metadataに報告本文は複製しない。immutable全commentとexact readbackを維持する。調整側のcontractは[受入・差し戻し](dispatcher-acceptance.ja.md)。
+結果は `agent-dispatch-result/v3` の単一hidden metadataと可視Markdown。実行outcome、profile、入力SHA、exit/turn、candidate・PR、元task link、次の対応を表示し、実行と受入を区別する。既定はdigest・実行証跡のみ。 `publish_text` を明示有効化した場合だけ技術報告をMarkdownで表示する。raw resultのdigest (`result_sha256`) と可視本文全体のdigest (`display_sha256`) は別。HTML・mention・画像構文を無害化し、表示上限を超える部分は省略する。秘密/保護dataは投稿禁止（後述の範囲限定の送信前scanは偶発的露出を減らすが、不在の証明ではない）。metadataに報告本文は複製しない。immutable全commentとexact readbackを維持する。調整側のcontractは[受入・差し戻し](dispatcher-acceptance.ja.md)。
 
 ### 協働言語・実装担当
 
@@ -127,7 +150,7 @@ named development profileの `agent` で `claude`（既定）または `codex` �
     "develop-claude": {
       "mode": "goal-development", "agent": "claude",
       "model": "sonnet", "effort": "medium",
-      "max_seconds": 900, "max_turns": 40, "write_paths": ["src/"]
+      "max_seconds": 900, "write_paths": ["src/"]
     },
     "develop-codex": {
       "mode": "goal-development", "agent": "codex",
@@ -140,11 +163,11 @@ named development profileの `agent` で `claude`（既定）または `codex` �
 }
 ```
 
-Codex実装は時間上限・明示write paths・信頼済み絶対実行ファイル・anchor外canonical private (0700) CODEX_HOME必須。max_turns・validation_commands・argv・source_path不可。認証・設定・rules・plugin・hook・MCPを別途準備・監査しcredentialを複製しない。`codex exec --json --sandbox workspace-write --ephemeral -c 'approval_policy="never"' -c sandbox_workspace_write.network_access=false` に任意のliteral model/effort flagを追加し、stdinでtask promptを渡す。sandbox bypass・fallbackなし。未知/外部tool event・permission denialは停止し、完結terminal streamと成功workspace操作証跡を要求する。candidate captureは実delta・scopeを独立検査し、操作成功だけを編集成功・品質受入としない。local Codexは実装担当、独立reviewは公開PRのexact headをGitHub Codexで行う。Toolkit自身のDevContainerではbubblewrapのため外側Docker seccompを明示的に無効化するが、配布Featureの既定にはしない。リスクは[Security](../SECURITY.ja.md#authoring-boundary)参照。この構成での実sandbox動作は要検証。内部sandboxを維持し、起動できなければ停止する。
+Codex実装は時間上限・明示write paths・信頼済み絶対実行ファイル・anchor外canonical private (0700) CODEX_HOME必須。validation_commands・argv・source_path不可。認証・設定・rules・plugin・hook・MCPを別途準備・監査しcredentialを複製しない。`codex exec --json --sandbox workspace-write --ephemeral -c 'approval_policy="never"' -c sandbox_workspace_write.network_access=false` に任意のliteral model/effort flagを追加し、stdinでtask promptを渡す。sandbox bypass・fallbackなし。未知/外部tool event・permission denialは停止し、完結terminal streamと成功workspace操作証跡を要求する。candidate captureは実delta・scopeを独立検査し、操作成功だけを編集成功・品質受入としない。local Codexは実装担当、独立reviewは公開PRのexact headをGitHub Codexで行う。Toolkit自身のDevContainerではbubblewrapのため外側Docker seccompを明示的に無効化するが、配布Featureの既定にはしない。リスクは[Security](../SECURITY.ja.md#authoring-boundary)参照。この構成での実sandbox動作は要検証。内部sandboxを維持し、起動できなければ停止する。
 
 ### Local development candidate profile（opt-in）
 
-限定named catalogで `mode: "goal-development"` を明示する。Claudeは `max_seconds` (1〜14400)、`max_turns` (1〜200)、`write_paths` (1〜64、exact相対file pathまたは末尾slash付きdirectory prefix)、任意のlocal literal `validation_commands` (0〜32) を許可し、`agent` は省略または `claude`、`model` と `effort` は任意。Codexは `max_seconds` (1〜14400)、`write_paths` (1〜64)、任意の `model` と `effort` を許可し、`agent: "codex"`、`codex_executable`、private `codex_home` が必須。Codexでは `max_turns`、`validation_commands`、`argv`、`source_path` は不可。named catalogはtop-level `profile`、`max_seconds`、`max_turns`、`validation_commands`、`model`、`effort` と併用不可。Claudeは既存print/permission contractにEdit/Writeを追加し、Codexには別上限を適用する。scopeは実行後のexport検査であり予防filesystem sandboxではない。operatorが実効設定・信頼済みcommand、Git filter、codeを監査する。legacy top-level development modeなし。保護data・本番権限を使わない。workerはtask worktreeを受理SHAのdetached状態、実index不変で保持し、commit/push/ref変更しない。
+限定named catalogで `mode: "goal-development"` を明示する。Claudeは `max_seconds` (1〜14400)、`write_paths` (1〜64、exact相対file pathまたは末尾slash付きdirectory prefix)、任意のlocal literal `validation_commands` (0〜32) を許可し、`agent` は省略または `claude`、`model` と `effort` は任意。Codexは `max_seconds` (1〜14400)、`write_paths` (1〜64)、任意の `model` と `effort` を許可し、`agent: "codex"`、`codex_executable`、private `codex_home` が必須。Codexでは `validation_commands`、`argv`、`source_path` は不可。named catalogはtop-level `profile`、`max_seconds`、`validation_commands`、`model`、`effort` と併用不可。Claudeは既存print/permission contractにEdit/Writeを追加し、Codexには別上限を適用する。scopeは実行後のexport検査であり予防filesystem sandboxではない。operatorが実効設定・信頼済みcommand、Git filter、codeを監査する。legacy top-level development modeなし。保護data・本番権限を使わない。workerはtask worktreeを受理SHAのdetached状態、実index不変で保持し、commit/push/ref変更しない。
 
 CLI正常完了後、Dispatcherが観測したtracked/untracked変更をlocal scopeと照合（ignored untrackedはexport対象外）、regular fileに限定（128 file、各2 MiB、合計16 MiB、diff上限）、別temporary indexで対象pathのみstageし実delta検査、exact inputを唯一のparentとするcandidate commitを生成、`refs/agent-dispatcher/candidates/<task_id>` にcreate-only update-refとreadbackで保持する。固定local candidate identityはOwner/GitHub App identityではない。capture自体は元HEAD/index・anchor workspaceを意図的に変更しない。不明時もlocal object/worktree/refを保全、reset/replayしない。信頼済みGit設定・同一UID実行のため他副作用なしの証明ではない。[git commit-tree](https://git-scm.com/docs/git-commit-tree)・[git read-tree](https://git-scm.com/docs/git-read-tree)参照。
 
@@ -156,7 +179,7 @@ candidate captureは特殊index flag・intent-to-addを拒否し、clean filter�
 
 原則1 Issue/work item・1 PR・1 remote作業branch。複数task UUID・local worktree/candidate refは内部証跡でありremote branchではない。coordinatorがbranch/PRを初回のみ作成または再利用する。承認済みbranch sessionでlocal `pr_publication` に `pr`、`branch`、`base`、named development `profiles` のallowlist を明示する。例: `{ "pr": 101, "branch": "feat/work", "base": "main", "profiles": ["develop-claude", "develop-codex"] }`。他のdevelopment taskはこのsessionで拒否。validationは通常の承認済みinput scopeを利用。default公開なし、Dispatcherによるremote branch/PR新規作成なし。Ownerは限定sessionを初回承認し、各advanceの承認を要求しない。
 
-実行前・mutation前に既存open同一repository PR、exact head/base ref、default branch除外、server head SHAを確認する。candidate raw commitの唯一のparentがold SHAであることを検査。単一認証push前にold/new SHAの `ADVANCING` intentを永続化し、exact candidate SHAをbound branchへpush。Gitの明示 `--force-with-lease=<ref>:<old>` はold SHA preconditionに使用し、独立した唯一parent検査でfast-forwardのみ許容、履歴書換えは許可しない。設定済みpush optionと、既存App wrapperが付加する2つのexact SSH-only mapping（固定HTTPS公開URLにはmatchしない）以外のURL rewriteを拒否しhook/tag/recursive submodule/redirectを無効化。成功/応答消失時にexact PR/refをreadbackし意図したnew SHAのみ確認、その後 `pr_advance` 付きresultを投稿。不明/衝突/old状態では停止、復旧はGETのみでpush再試行なし。fallback branch・自動mergeなし。PR状態とref CASは単一atomic transactionではなくrepository ruleset・信頼済み排他的調整（同時close/retarget/mergeなし）が必要。opt-in前にApp Contents write/PR read・Git設定監査・実認証E2E確認が必要。導入による権限変更なし。既存PRの各exact new headをreviewし、独立変更は別work itemの明示判断とする。[Git push](https://git-scm.com/docs/git-push)参照。
+実行前・mutation前に既存open同一repository PR、exact head/base ref、default branch除外、server head SHAを確認する。candidate raw commitの唯一のparentがold SHAであることを検査。単一認証push前にold/new SHAの `ADVANCING` intentを永続化し、exact candidate SHAをbound branchへpush。Gitの明示 `--force-with-lease=<ref>:<old>` はold SHA preconditionに使用し、独立した唯一parent検査でfast-forwardのみ許容、履歴書換えは許可しない。設定済みpush optionと、既存App wrapperが付加する2つのexact SSH-only mapping（固定HTTPS公開URLにはmatchしない）以外のURL rewriteを拒否しhook/tag/recursive submodule/redirectを無効化。成功/応答消失時にexact PR/refをreadbackし意図したnew SHAのみ確認、その後 `pr_advance` 付きresultを投稿。不明/衝突/old状態では停止、復旧はGETのみでpush再試行なし。fallback branch・自動mergeなし。PR状態とref CASは単一atomic transactionではなくrepository ruleset・信頼済み排他的調整（同時close/retarget/mergeなし）が必要。opt-in前にApp Contents write / Issues write / Pull requests write / Metadata read・Git設定監査・実認証E2E確認が必要。導入による権限変更なし。既存PRの各exact new headをreviewし、独立変更は別work itemの明示判断とする。[Git push](https://git-scm.com/docs/git-push)参照。
 
 ### 既存PRのない新規開発（opt-in）
 
@@ -168,7 +191,7 @@ coordinatorが意図したinput SHAに通常の作業branchを1本だけ作成�
 
 ### 通信の信頼性と照合復旧
 
-API一試行は45秒上限。GETのみtimeout・CLI非ゼロ終了・不明process後に1回再試行できる。不正応答・identity conflictは停止し、POST/PATCH/pushを無条件に反復しない。結果投稿は独立240秒上限でsession期限・STOPを維持し、永続化した単一POST intentの後最大3回GETで正確な結果を確認する。結果未観測は未送信の証明ではない。元taskと既存published historyも照合する。PATCH応答消失は完全一致GETでのみ確認し、最終通知全体の独立期限は90秒（1試行45秒）。detached lifecycleにwrapper呼出回数・経過時間・固定分類の直近失敗・最終通知成否、journalに結果投稿失敗段階を保存する。wrapper回数はtoken発行・失効やHTTP回数の実測ではなく、CLI_EXITもHTTP status/認証原因の証明ではない。crash時には古いlifecycle/集計が残り得る。raw stderrは保存しない。Ownerが既存App wrapperで明示的に `agent-github-auth dispatcher -- /absolute/candidate reconcile --state /absolute/private-state` を実行すると、既存PUBLISHING intentのみGET照合し、task受付や書込再試行をせず、有効policy内の完全一致時のみjournal更新する。過去HALTED lifecycleは履歴として保持する。長いClaude read-only調査ではmax_seconds（1–14400）とmax_turns（1–200）を両方ローカル指定可能、未指定は120秒/6turnsのまま。tool追加やvalidation commandの許可はしない。
+API一試行は45秒上限。GETのみtimeout・CLI非ゼロ終了・不明process後に1回再試行できる。不正応答・identity conflictは停止し、POST/PATCH/pushを無条件に反復しない。結果投稿は独立240秒上限でsession期限・STOPを維持し、永続化した単一POST intentの後最大3回GETで正確な結果を確認する。結果未観測は未送信の証明ではない。元taskと既存published historyも照合する。PATCH応答消失は完全一致GETでのみ確認し、最終通知全体の独立期限は90秒（1試行45秒）。detached lifecycleにwrapper呼出回数・経過時間・固定分類の直近失敗・最終通知成否、journalに結果投稿失敗段階を保存する。wrapper回数はtoken発行・失効やHTTP回数の実測ではなく、CLI_EXITもHTTP status/認証原因の証明ではない。crash時には古いlifecycle/集計が残り得る。raw stderrは保存しない。Ownerが既存App wrapperで明示的に `agent-github-auth dispatcher -- /absolute/candidate reconcile --state /absolute/private-state` を実行すると、既存PUBLISHING intentのみGET照合し、task受付や書込再試行をせず、有効policy内の完全一致時のみjournal更新する。過去HALTED lifecycleは履歴として保持する。長いClaude read-only調査ではmax_seconds（1–14400）をローカル指定可能、未指定は120秒。tool追加やvalidation commandの許可はしない。全agent taskは時間・session期限・出力・認可で制限し、Dispatcherのturn上限は設けない。
 
 ### 公開権限の事前検証
 

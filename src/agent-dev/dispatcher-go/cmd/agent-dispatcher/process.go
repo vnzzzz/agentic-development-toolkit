@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -263,9 +262,12 @@ func execute(ctx context.Context, p Policy, t Task) (Terminal, error) {
 		args, err = claudeArgs(worker, t)
 		if err == nil {
 			var data []byte
-			data, err = runCommand(ctx, time.Duration(t.Timeout)*time.Second, 16<<20, p.Workspace, env, nil, p.Claude, args...)
+			data, err = runCommand(ctx, time.Duration(t.Timeout)*time.Second, 16<<20, p.Workspace, claudeEnv(env, p.ClaudeConfigDir), nil, p.Claude, args...)
 			if err == nil {
-				result, err = parseTerminalBound(data, profileTurns(worker))
+				err = verifyClaudeInit(data, claudeToolList(args))
+			}
+			if err == nil {
+				result, err = parseTerminal(data)
 			}
 		}
 	}
@@ -288,9 +290,7 @@ func execute(ctx context.Context, p Policy, t Task) (Terminal, error) {
 	return result, nil
 }
 
-func parseTerminal(data []byte) (Terminal, error) { return parseTerminalBound(data, 6) }
-
-func parseTerminalBound(data []byte, maxTurns int) (Terminal, error) {
+func parseTerminal(data []byte) (Terminal, error) {
 	var terminal Terminal
 	count := 0
 	lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
@@ -311,7 +311,7 @@ func parseTerminalBound(data []byte, maxTurns int) (Terminal, error) {
 		return terminal, errPermissionDenied
 	}
 	if count != 1 || terminal.Subtype != "success" || terminal.Error == nil || *terminal.Error ||
-		terminal.Turns < 1 || terminal.Turns > maxTurns ||
+		terminal.Turns < 1 ||
 		len(terminal.Result) > 16384 || strings.TrimSpace(terminal.Result) == "" {
 		return terminal, fmt.Errorf("invalid CLI result")
 	}
@@ -332,13 +332,6 @@ func profileSeconds(p Policy) int64 {
 	return 120
 }
 
-func profileTurns(p Policy) int {
-	if p.MaxTurns != 0 {
-		return p.MaxTurns
-	}
-	return 6
-}
-
 func validateProfile(p Policy) error {
 	if !validAgentSelection(p.Model, p.Effort) {
 		return errors.New("invalid agent model or effort")
@@ -348,12 +341,11 @@ func validateProfile(p Policy) error {
 		if len(p.ValidationCommands) != 0 {
 			return errors.New("read-only profile cannot authorize validation commands")
 		}
-		if (p.MaxSeconds != 0 || p.MaxTurns != 0) &&
-			(p.MaxSeconds < 1 || p.MaxSeconds > 14400 || p.MaxTurns < 1 || p.MaxTurns > 200) {
+		if p.MaxSeconds < 0 || p.MaxSeconds > 14400 {
 			return errors.New("invalid read-only bounds")
 		}
 	case "goal-validation", "goal-development":
-		if p.MaxSeconds < 1 || p.MaxSeconds > 14400 || p.MaxTurns < 1 || p.MaxTurns > 200 ||
+		if p.MaxSeconds < 1 || p.MaxSeconds > 14400 ||
 			(policyProfile(p) == "goal-validation" && len(p.ValidationCommands) < 1) || len(p.ValidationCommands) > 32 {
 			return errors.New("invalid validation bounds")
 		}
@@ -399,9 +391,10 @@ func claudeArgs(p Policy, t Task) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		prompt = "Local validation policy: permitted Bash commands are " + string(commands) +
+		prompt = "Local validation policy: explicitly approved validation commands are " + string(commands) +
 			". Issue each requested command verbatim and alone in a separate Bash call. " +
-			"Do not add redirects, pipes, semicolons, &&, echo, wrappers, or other commands. " +
+			"Do not add redirects, pipes, semicolons, &&, echo, wrappers, or other commands to validation invocations. " +
+			"Prefer Read/Glob/Grep for inspection. If Bash is available, use only CLI-native read-only inspection within this worktree or the explicitly approved validation commands. " +
 			"Use tool results to report success or failure; do not retry a denied command or claim unperformed work. " +
 			"Finish with a bounded report, including any blockers.\n\nTask:\n" + t.Prompt
 	}
@@ -418,8 +411,99 @@ func claudeArgs(p Policy, t Task) ([]string, error) {
 	if p.CollaborationLanguage != "" {
 		args = append(args, "--append-system-prompt", reportLanguage(p.CollaborationLanguage))
 	}
+	// Native controls only. User settings come from the dedicated
+	// CLAUDE_CONFIG_DIR; project settings, CLAUDE.md and skills of the trusted
+	// repository stay loaded; local settings are not. The inline flag settings
+	// request hook/project MCP disabling and explicitly disable cloud connectors.
+	// Managed settings still take precedence where the CLI specifies.
+	args = append(args, "--setting-sources", "user,project", "--settings", claudeWorkerSettings)
 	args = append(args, "--allowedTools")
 	args = append(args, allowed...)
-	return append(args, "--strict-mcp-config", "--max-turns", strconv.Itoa(profileTurns(p)),
+	return append(args, "--mcp-config", claudeNoMCP, "--strict-mcp-config",
 		"--output-format", "stream-json", "--verbose", prompt), nil
+}
+
+const (
+	claudeWorkerSettings = `{"disableAllHooks":true,"enableAllProjectMcpServers":false,"disableClaudeAiConnectors":true}`
+	// Explicitly empty: with --strict-mcp-config no MCP server is configured.
+	claudeNoMCP = `{"mcpServers":{}}`
+)
+
+// The worker uses the dedicated Claude home from local policy, never the
+// ambient or interactive CLAUDE_CONFIG_DIR, and no credential is copied.
+func claudeEnv(env []string, home string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, v := range env {
+		if !strings.HasPrefix(v, "CLAUDE_CONFIG_DIR=") {
+			out = append(out, v)
+		}
+	}
+	return append(out, "CLAUDE_CONFIG_DIR="+home)
+}
+
+func claudeToolList(args []string) []string {
+	for i, a := range args {
+		if a == "--tools" && i+1 < len(args) {
+			return strings.Split(args[i+1], ",")
+		}
+	}
+	return nil
+}
+
+var errClaudeConfig = errors.New("effective Claude configuration outside worker contract")
+
+// Observed, not assumed: the CLI's own init event reports the effective tool,
+// MCP and plugin set. Any surprise fails closed. This is evidence for this CLI
+// version's reporting after the CLI returns, not a preventive sandbox. The
+// dedicated configuration is trusted; hooks are switched off by flags.
+func verifyClaudeInit(data []byte, tools []string) error {
+	allowed := map[string]bool{}
+	for _, tool := range tools {
+		allowed[tool] = true
+	}
+	inits := 0
+	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+		var e struct {
+			Type    string             `json:"type"`
+			Subtype string             `json:"subtype"`
+			Tools   *[]string          `json:"tools"`
+			MCP     *[]json.RawMessage `json:"mcp_servers"`
+			Plugins *[]struct {
+				Name   string `json:"name"`
+				Path   string `json:"path"`
+				Source string `json:"source"`
+			} `json:"plugins"`
+		}
+		if decodeJSON(line, &e) != nil {
+			return errClaudeConfig
+		}
+		if e.Type != "system" || e.Subtype != "init" {
+			continue
+		}
+		inits++
+		if e.Tools == nil || e.MCP == nil || len(*e.MCP) != 0 || e.Plugins == nil {
+			return errClaudeConfig
+		}
+		// Claude 2.1.346 reports CLI-bundled plugins with both origin
+		// markers. Do not pin the changing list of builtin names, accept
+		// a name alone, or treat this metadata as cryptographic provenance.
+		seen := map[string]bool{}
+		for _, plugin := range *e.Plugins {
+			if plugin.Name == "" || strings.TrimSpace(plugin.Name) != plugin.Name ||
+				strings.ContainsAny(plugin.Name, "@/\\\r\n\x00") ||
+				plugin.Path != "builtin" || plugin.Source != plugin.Name+"@builtin" || seen[plugin.Name] {
+				return errClaudeConfig
+			}
+			seen[plugin.Name] = true
+		}
+		for _, tool := range *e.Tools {
+			if !allowed[tool] {
+				return errClaudeConfig
+			}
+		}
+	}
+	if inits != 1 {
+		return errClaudeConfig
+	}
+	return nil
 }

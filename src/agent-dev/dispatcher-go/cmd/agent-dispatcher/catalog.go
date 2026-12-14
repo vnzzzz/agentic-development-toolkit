@@ -20,7 +20,6 @@ type ExecutionProfile struct {
 	Model              string   `json:"model,omitempty"`
 	Effort             string   `json:"effort,omitempty"`
 	MaxSeconds         int64    `json:"max_seconds,omitempty"`
-	MaxTurns           int      `json:"max_turns,omitempty"`
 	ValidationCommands []string `json:"validation_commands,omitempty"`
 	Argv               []string `json:"argv,omitempty"`
 	SourcePath         string   `json:"source_path,omitempty"`
@@ -36,7 +35,6 @@ func (s ExecutionProfile) legacy(p Policy) Policy {
 	p.Profile = s.Mode
 	p.Model, p.Effort = s.Model, s.Effort
 	p.MaxSeconds = s.MaxSeconds
-	p.MaxTurns = s.MaxTurns
 	p.ValidationCommands = s.ValidationCommands
 	return p
 }
@@ -64,7 +62,7 @@ func resolveProfile(p Policy, name string) (ExecutionProfile, error) {
 			return ExecutionProfile{}, errors.New("unknown profile")
 		}
 		return ExecutionProfile{Mode: policyProfile(p), MaxSeconds: p.MaxSeconds,
-			MaxTurns: p.MaxTurns, ValidationCommands: p.ValidationCommands, Model: p.Model, Effort: p.Effort}, nil
+			ValidationCommands: p.ValidationCommands, Model: p.Model, Effort: p.Effort}, nil
 	}
 	s, ok := p.Profiles[name]
 	if !ok {
@@ -103,7 +101,7 @@ func validateCatalog(p Policy) error {
 		return errors.New("empty execution catalog")
 	}
 	if !sessionMode(p) || len(p.Profiles) > 32 || p.Profile != "" ||
-		p.MaxSeconds != 0 || p.MaxTurns != 0 || len(p.ValidationCommands) != 0 || p.Model != "" || p.Effort != "" {
+		p.MaxSeconds != 0 || len(p.ValidationCommands) != 0 || p.Model != "" || p.Effort != "" {
 		return errors.New("catalog requires bounded worktree session and no legacy profile")
 	}
 	for name, s := range p.Profiles {
@@ -150,7 +148,7 @@ func validateCatalog(p Policy) error {
 		if s.Model != "" || s.Effort != "" || s.Agent != "" {
 			return errors.New("agent, model and effort require an agent profile")
 		}
-		if s.MaxSeconds < 1 || s.MaxSeconds > 14400 || s.MaxTurns != 0 ||
+		if s.MaxSeconds < 1 || s.MaxSeconds > 14400 ||
 			len(s.ValidationCommands) != 0 || len(s.Argv) < 1 || len(s.Argv) > 32 ||
 			!filepath.IsAbs(s.Argv[0]) || filepath.Clean(s.Argv[0]) != s.Argv[0] {
 			return errors.New("invalid direct command bounds")

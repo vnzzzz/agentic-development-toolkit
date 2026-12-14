@@ -13,6 +13,7 @@ SHELL_SCRIPTS := \
 	src/agent-dev/auth-bin/git \
 	scripts/check-release-version.sh \
 	scripts/build-dispatcher.sh \
+	scripts/install-gitleaks.sh \
 	test/agent-dev/test.sh \
 	test/release-version-check.sh
 

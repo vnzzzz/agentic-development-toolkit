@@ -33,7 +33,7 @@ func candidateFixture(t *testing.T) (string, Policy, *Journal, string) {
 	p.MaxTasks = 1
 	p.PublishText = false
 	p.Profiles = map[string]ExecutionProfile{
-		"develop": {Mode: "goal-development", MaxSeconds: 30, MaxTurns: 3, WritePaths: []string{"README.md", "src/"}},
+		"develop": {Mode: "goal-development", MaxSeconds: 30, WritePaths: []string{"README.md", "src/"}},
 	}
 	dir := old + "-candidate"
 	if err := initState(dir, p); err != nil {
@@ -52,6 +52,7 @@ func TestDevelopmentLocalCandidateRoundTrip(t *testing.T) {
 	// tests Dispatcher capture and CLI shape, not model permissions.
 	worker := filepath.Join(filepath.Dir(dir), "claude-fixture")
 	script := "#!/bin/sh\nset -eu\nprintf 'new\\n' > README.md\nmkdir src\nprintf 'created\\n' > src/new.txt\n" +
+		"printf '%s\\n' '" + claudeInit("Read", "Glob", "Grep", "Edit", "Write") + "'\n" +
 		"printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1,\"result\":\"candidate report\"}'\n"
 	if err := os.WriteFile(worker, []byte(script), 0700); err != nil {
 		t.Fatal(err)

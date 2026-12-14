@@ -157,12 +157,12 @@ func TestLostStatusPatchExactReadback(t *testing.T) {
 
 func TestReadOnlyExplicitBounds(t *testing.T) {
 	p := Policy{Profile: "goal-readonly"}
-	if profileSeconds(p) != 120 || profileTurns(p) != 6 {
+	if profileSeconds(p) != 120 {
 		t.Fatal("legacy defaults changed")
 	}
-	p.MaxSeconds, p.MaxTurns = 3600, 40
+	p.MaxSeconds = 3600
 	args, err := claudeArgs(p, Task{Profile: p.Profile, Timeout: 1800, Prompt: "Inspect"})
-	if err != nil || !strings.Contains(strings.Join(args, " "), "--max-turns 40") {
+	if err != nil || strings.Contains(strings.Join(args, " "), "--max-turns") {
 		t.Fatal("explicit bounds rejected", err)
 	}
 	p.ValidationCommands = []string{"git status"}
@@ -170,8 +170,10 @@ func TestReadOnlyExplicitBounds(t *testing.T) {
 		t.Fatal("read-only command escalation")
 	}
 	p.ValidationCommands = nil
-	p.MaxTurns = 0
-	if validateProfile(p) == nil {
-		t.Fatal("partial bounds accepted")
+	for _, seconds := range []int64{-1, 14401} {
+		p.MaxSeconds = seconds
+		if validateProfile(p) == nil {
+			t.Fatal("invalid time bound accepted", seconds)
+		}
 	}
 }

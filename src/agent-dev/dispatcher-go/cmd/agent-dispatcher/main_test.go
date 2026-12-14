@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,8 +34,13 @@ func fixture(t *testing.T) (string, Policy, *Journal, string) {
 	git("remote", "add", "origin", "https://github.com/example/repo")
 	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "test")
 	head := git("rev-parse", "HEAD")
+	claudeHome := filepath.Join(root, "claude-config")
+	if err := os.Mkdir(claudeHome, 0700); err != nil {
+		t.Fatal(err)
+	}
 	p := Policy{Version: 2, Repo: "example/repo", Issue: 50, Author: 1, Publisher: 2, After: 100,
-		Workspace: work, Claude: "/bin/true", Expires: time.Now().Add(time.Hour), PublishText: true}
+		Workspace: work, Claude: "/bin/true", Expires: time.Now().Add(time.Hour), PublishText: true,
+		ClaudeConfigDir: claudeHome, SecretScanner: fakeScanner(t, root)}
 	dir := filepath.Join(root, "state")
 	if err := initState(dir, p); err != nil {
 		t.Fatal(err)
@@ -222,7 +228,6 @@ func TestValidationPolicyAndArgs(t *testing.T) {
 	_, p, _, head := fixture(t)
 	p.Profile = "goal-validation"
 	p.MaxSeconds = 3600
-	p.MaxTurns = 40
 	p.ValidationCommands = []string{"make dispatcher-check", "git status --short"}
 	if err := validateProfile(p); err != nil {
 		t.Fatal(err)
@@ -238,7 +243,7 @@ func TestValidationPolicyAndArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := strings.Join(args, "\n")
-	for _, want := range []string{"Read,Glob,Grep,Bash", "Bash(make dispatcher-check)", "Bash(git status --short)", "40", "verbatim and alone", "Do not add redirects", "\n\nTask:\n" + task.Prompt} {
+	for _, want := range []string{"Read,Glob,Grep,Bash", "Bash(make dispatcher-check)", "Bash(git status --short)", "verbatim and alone", "Do not add redirects", "\n\nTask:\n" + task.Prompt} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %s", want)
 		}
@@ -264,13 +269,19 @@ func TestValidationPolicyAndArgs(t *testing.T) {
 	}
 }
 
-func TestValidationBoundedResult(t *testing.T) {
-	data := []byte("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":25,\"result\":\"ok\"}")
-	if _, err := parseTerminal(data); err == nil {
-		t.Fatal("read-only turn limit ignored")
+func TestTerminalTurnsAreEvidenceNotBudget(t *testing.T) {
+	for _, turns := range []int{1, 25, 201, 1000} {
+		data := []byte(fmt.Sprintf(`{"type":"result","subtype":"success","is_error":false,"num_turns":%d,"result":"ok"}`, turns))
+		got, err := parseTerminal(data)
+		if err != nil || got.Turns != turns {
+			t.Fatal("valid terminal rejected or turn evidence lost", turns, err)
+		}
 	}
-	if _, err := parseTerminalBound(data, 40); err != nil {
-		t.Fatal(err)
+	for _, turns := range []int{0, -1} {
+		data := []byte(fmt.Sprintf(`{"type":"result","subtype":"success","is_error":false,"num_turns":%d,"result":"ok"}`, turns))
+		if _, err := parseTerminal(data); err == nil {
+			t.Fatal("invalid turn evidence accepted", turns)
+		}
 	}
 }
 
@@ -278,11 +289,11 @@ func TestValidationSubprocessAndWorkspaceDrift(t *testing.T) {
 	dir, p, _, head := fixture(t)
 	p.Profile = "goal-validation"
 	p.MaxSeconds = 30
-	p.MaxTurns = 40
 	p.ValidationCommands = []string{"git status --short"}
 	p.Claude = filepath.Join(dir, "fake-claude")
 	task := Task{Profile: p.Profile, BaseSHA: head, Timeout: 10, Prompt: "Validate"}
-	script := "#!/bin/sh\nset -eu\nprintf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":25,\"result\":\"ok\"}'\n"
+	script := "#!/bin/sh\nset -eu\nprintf '%s\\n' '" + claudeInit("Read", "Glob", "Grep", "Bash") + "'\n" +
+		"printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":25,\"result\":\"ok\"}'\n"
 	if err := os.WriteFile(p.Claude, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}

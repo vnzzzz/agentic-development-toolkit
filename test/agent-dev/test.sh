@@ -97,13 +97,16 @@ command -v agent-dispatcher >/dev/null
 (
   probe=$(mktemp -d)
   trap 'rm -rf "$probe"' EXIT
-  mkdir -m 0700 "$probe/work"
+  mkdir -m 0700 "$probe/work" "$probe/claude-config"
+  # Static policy/launcher fixture only: no scanner is invoked in this probe.
   jq -n --arg workspace "$probe/work" --arg claude "$(command -v claude)" \
+    --arg claude_config_dir "$probe/claude-config" --arg secret_scanner "/usr/bin/false" \
     --arg expires "$(date -u -d "+1 hour" +%Y-%m-%dT%H:%M:%SZ)" \
-    '{version:2,repo:"example/repo",issue:1,author_id:1,publisher_id:2,after_comment_id:1,workspace:$workspace,claude:$claude,expires_at:$expires,publish_text:false}' > "$probe/policy.json"
+    '{version:2,repo:"example/repo",issue:1,author_id:1,publisher_id:2,after_comment_id:1,workspace:$workspace,claude:$claude,claude_config_dir:$claude_config_dir,secret_scanner:$secret_scanner,expires_at:$expires,publish_text:false}' > "$probe/policy.json"
   agent-dispatcher policy-example goal-validation | jq -e '
     .version == 2 and .profile == "goal-validation" and .max_tasks == 1
     and .publish_text == false and .validation_commands == ["git status --short"]
+    and (has("max_turns") | not)
   ' >/dev/null
   agent-dispatcher check-policy --state "$probe/state" --policy "$probe/policy.json"
   [[ ! -e "$probe/state" ]]

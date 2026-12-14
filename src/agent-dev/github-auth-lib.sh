@@ -207,13 +207,18 @@ agent_github_curl() {
   command curl -q --proto '=https' --proto-redir '=https' "$@"
 }
 
-agent_github_installation_id() {
+# Keep bearer material out of the external curl argv. The only stdin
+# consumer in these requests is the header reader (request JSON uses --data).
+# This reduces incidental exposure, not same-UID access to process memory.
+agent_github_authorized_curl() {
+  local bearer=$1
+  shift
+  [[ -n $bearer && $bearer != *
   local jwt=$1 owner=$2 repo=$3
   local response installation_id
 
-  response=$(agent_github_curl --fail-with-body --silent --show-error \
+  response=$(agent_github_authorized_curl "$jwt" --fail-with-body --silent --show-error \
     -H 'Accept: application/vnd.github+json' \
-    -H "Authorization: Bearer $jwt" \
     -H "X-GitHub-Api-Version: $AGENT_GITHUB_API_VERSION" \
     "$AGENT_GITHUB_API_URL/repos/$owner/$repo/installation") || \
     agent_github_die "GitHub App is not installed for $owner/$repo or the App JWT was rejected"
@@ -233,10 +238,9 @@ agent_github_mint_response() {
   jwt=$(agent_github_jwt "$AGENT_GITHUB_APP_ID" "$AGENT_GITHUB_KEY_PATH")
   installation_id=$(agent_github_installation_id "$jwt" "$AGENT_GITHUB_REPO_OWNER" "$AGENT_GITHUB_REPO_NAME")
   request=$(jq -cn --arg repo "$AGENT_GITHUB_REPO_NAME" '{repositories:[$repo]}')
-  response=$(agent_github_curl --fail-with-body --silent --show-error \
+  response=$(agent_github_authorized_curl "$jwt" --fail-with-body --silent --show-error \
     -X POST \
     -H 'Accept: application/vnd.github+json' \
-    -H "Authorization: Bearer $jwt" \
     -H "X-GitHub-Api-Version: $AGENT_GITHUB_API_VERSION" \
     -H 'Content-Type: application/json' \
     --data "$request" \
@@ -268,10 +272,119 @@ agent_github_token_permissions() {
 
 agent_github_revoke_token() {
   local token=$1
-  agent_github_curl --fail --silent --show-error \
+  agent_github_authorized_curl "$token" --fail --silent --show-error \
     -X DELETE \
     -H 'Accept: application/vnd.github+json' \
-    -H "Authorization: Bearer $token" \
+    -H "X-GitHub-Api-Version: $AGENT_GITHUB_API_VERSION" \
+    "$AGENT_GITHUB_API_URL/installation/token" >/dev/null
+}
+
+# Do not turn a completed remote operation into a retryable failure merely
+# because revocation could not be confirmed. Never print token or raw errors.
+agent_github_revoke_after_use() {
+  if ! agent_github_revoke_token "$1" >/dev/null 2>&1; then
+    printf '%s\n' 'AGENT_GITHUB_TOKEN_REVOCATION_UNCONFIRMED' >&2
+  fi
+  return 0
+}
+
+agent_github_bot_identity() {
+  local profile=$1 jwt app_response app_id app_slug user_response bot_id bot_login expected_login
+
+  agent_github_load_profile "$profile"
+  agent_github_validate_private_key "$AGENT_GITHUB_KEY_PATH"
+
+  jwt=$(agent_github_jwt "$AGENT_GITHUB_APP_ID" "$AGENT_GITHUB_KEY_PATH")
+  app_response=$(agent_github_authorized_curl "$jwt" --fail-with-body --silent --show-error \
+    -H 'Accept: application/vnd.github+json' \
+    -H "X-GitHub-Api-Version: $AGENT_GITHUB_API_VERSION" \
+    "$AGENT_GITHUB_API_URL/app") || \
+    agent_github_die "cannot resolve metadata for authenticated GitHub App ID $AGENT_GITHUB_APP_ID"
+  app_id=$(jq -er '.id | tostring | select(test("^[0-9]+$"))' <<<"$app_response") || \
+    agent_github_die 'authenticated App response did not contain a numeric id'
+  [[ $app_id == "$AGENT_GITHUB_APP_ID" ]] || \
+    agent_github_die "authenticated App ID mismatch: configured $AGENT_GITHUB_APP_ID, returned $app_id"
+  app_slug=$(jq -er '.slug | strings | select(test("^[A-Za-z0-9-]+$"))' <<<"$app_response") || \
+    agent_github_die 'authenticated App response did not contain a valid slug'
+
+  user_response=$(agent_github_curl --fail-with-body --silent --show-error \
+    -H 'Accept: application/vnd.github+json' \
+    -H "X-GitHub-Api-Version: $AGENT_GITHUB_API_VERSION" \
+    "$AGENT_GITHUB_API_URL/users/${app_slug}%5Bbot%5D") || \
+    agent_github_die "cannot resolve GitHub App bot user for authenticated App slug: $app_slug"
+  bot_id=$(jq -er '.id' <<<"$user_response") || agent_github_die "bot user response did not contain an id"
+  bot_login=$(jq -er '.login' <<<"$user_response") || agent_github_die "bot user response did not contain a login"
+  expected_login="${app_slug}[bot]"
+  [[ $bot_login == "$expected_login" ]] || \
+    agent_github_die "bot login mismatch for authenticated App: expected $expected_login, returned $bot_login"
+
+  export AGENT_GITHUB_APP_SLUG=$app_slug
+  export AGENT_GITHUB_BOT_ID=$bot_id
+  export AGENT_GITHUB_BOT_LOGIN=$bot_login
+  export AGENT_GITHUB_BOT_EMAIL=${bot_id}+${bot_login}@users.noreply.github.com
+}
+\r'* && $bearer != *
+  local jwt=$1 owner=$2 repo=$3
+  local response installation_id
+
+  response=$(agent_github_authorized_curl "$jwt" --fail-with-body --silent --show-error \
+    -H 'Accept: application/vnd.github+json' \
+    -H "X-GitHub-Api-Version: $AGENT_GITHUB_API_VERSION" \
+    "$AGENT_GITHUB_API_URL/repos/$owner/$repo/installation") || \
+    agent_github_die "GitHub App is not installed for $owner/$repo or the App JWT was rejected"
+  installation_id=$(jq -er '.id' <<<"$response") || agent_github_die "GitHub installation response did not contain an id"
+  printf '%s\n' "$installation_id"
+}
+
+agent_github_mint_response() {
+  local profile=$1 repo_full_name=$2
+  local jwt installation_id request response
+
+  [[ -n $repo_full_name ]] || agent_github_die 'repository is required when minting a GitHub App token'
+  agent_github_load_profile "$profile"
+  agent_github_validate_private_key "$AGENT_GITHUB_KEY_PATH"
+  agent_github_set_repo_full_name "$repo_full_name"
+
+  jwt=$(agent_github_jwt "$AGENT_GITHUB_APP_ID" "$AGENT_GITHUB_KEY_PATH")
+  installation_id=$(agent_github_installation_id "$jwt" "$AGENT_GITHUB_REPO_OWNER" "$AGENT_GITHUB_REPO_NAME")
+  request=$(jq -cn --arg repo "$AGENT_GITHUB_REPO_NAME" '{repositories:[$repo]}')
+  response=$(agent_github_authorized_curl "$jwt" --fail-with-body --silent --show-error \
+    -X POST \
+    -H 'Accept: application/vnd.github+json' \
+    -H "X-GitHub-Api-Version: $AGENT_GITHUB_API_VERSION" \
+    -H 'Content-Type: application/json' \
+    --data "$request" \
+    "$AGENT_GITHUB_API_URL/app/installations/$installation_id/access_tokens") || \
+    agent_github_die "failed to mint a repository-scoped GitHub App installation token for $AGENT_GITHUB_REPO_FULL_NAME"
+  printf '%s\n' "$response"
+}
+
+agent_github_mint_token() {
+  local response token
+  response=$(agent_github_mint_response "$1" "$2") || return 1
+  token=$(jq -er '.token | strings | select(length > 0)' <<<"$response" 2>/dev/null) || agent_github_die "GitHub token response did not contain a token"
+  printf '%s\n' "$token"
+}
+
+# Only this fixed permission projection leaves the function; never the raw
+# response or token. Revoke before parsing/printing permission metadata.
+agent_github_token_permissions() {
+  local response token
+  response=$(agent_github_mint_response "$1" "$2") || return 1
+  token=$(jq -er '.token | strings | select(length > 0)' <<<"$response" 2>/dev/null) || agent_github_die "GitHub token response did not contain a token"
+  agent_github_revoke_token "$token" >/dev/null 2>&1 || agent_github_die 'permission probe token revocation failed'
+  jq -ce 'def access: if . == "read" or . == "write" then . else "" end;
+    .permissions | select(type == "object") |
+    {contents: (.contents | access), pull_requests: (.pull_requests | access),
+     metadata: (.metadata | access), issues: (.issues | access), actions: (.actions | access)}' <<<"$response" 2>/dev/null ||
+    agent_github_die 'installation token permissions unavailable'
+}
+
+agent_github_revoke_token() {
+  local token=$1
+  agent_github_authorized_curl "$token" --fail --silent --show-error \
+    -X DELETE \
+    -H 'Accept: application/vnd.github+json' \
     -H "X-GitHub-Api-Version: $AGENT_GITHUB_API_VERSION" \
     "$AGENT_GITHUB_API_URL/installation/token" >/dev/null
 }
@@ -283,9 +396,114 @@ agent_github_bot_identity() {
   agent_github_validate_private_key "$AGENT_GITHUB_KEY_PATH"
 
   jwt=$(agent_github_jwt "$AGENT_GITHUB_APP_ID" "$AGENT_GITHUB_KEY_PATH")
-  app_response=$(agent_github_curl --fail-with-body --silent --show-error \
+  app_response=$(agent_github_authorized_curl "$jwt" --fail-with-body --silent --show-error \
     -H 'Accept: application/vnd.github+json' \
-    -H "Authorization: Bearer $jwt" \
+    -H "X-GitHub-Api-Version: $AGENT_GITHUB_API_VERSION" \
+    "$AGENT_GITHUB_API_URL/app") || \
+    agent_github_die "cannot resolve metadata for authenticated GitHub App ID $AGENT_GITHUB_APP_ID"
+  app_id=$(jq -er '.id | tostring | select(test("^[0-9]+$"))' <<<"$app_response") || \
+    agent_github_die 'authenticated App response did not contain a numeric id'
+  [[ $app_id == "$AGENT_GITHUB_APP_ID" ]] || \
+    agent_github_die "authenticated App ID mismatch: configured $AGENT_GITHUB_APP_ID, returned $app_id"
+  app_slug=$(jq -er '.slug | strings | select(test("^[A-Za-z0-9-]+$"))' <<<"$app_response") || \
+    agent_github_die 'authenticated App response did not contain a valid slug'
+
+  user_response=$(agent_github_curl --fail-with-body --silent --show-error \
+    -H 'Accept: application/vnd.github+json' \
+    -H "X-GitHub-Api-Version: $AGENT_GITHUB_API_VERSION" \
+    "$AGENT_GITHUB_API_URL/users/${app_slug}%5Bbot%5D") || \
+    agent_github_die "cannot resolve GitHub App bot user for authenticated App slug: $app_slug"
+  bot_id=$(jq -er '.id' <<<"$user_response") || agent_github_die "bot user response did not contain an id"
+  bot_login=$(jq -er '.login' <<<"$user_response") || agent_github_die "bot user response did not contain a login"
+  expected_login="${app_slug}[bot]"
+  [[ $bot_login == "$expected_login" ]] || \
+    agent_github_die "bot login mismatch for authenticated App: expected $expected_login, returned $bot_login"
+
+  export AGENT_GITHUB_APP_SLUG=$app_slug
+  export AGENT_GITHUB_BOT_ID=$bot_id
+  export AGENT_GITHUB_BOT_LOGIN=$bot_login
+  export AGENT_GITHUB_BOT_EMAIL=${bot_id}+${bot_login}@users.noreply.github.com
+}
+\n'* ]] || \
+    agent_github_die 'invalid authorization material'
+  printf 'Authorization: Bearer %s\n' "$bearer" | agent_github_curl --header @- "$@"
+}
+
+agent_github_installation_id() {
+  local jwt=$1 owner=$2 repo=$3
+  local response installation_id
+
+  response=$(agent_github_authorized_curl "$jwt" --fail-with-body --silent --show-error \
+    -H 'Accept: application/vnd.github+json' \
+    -H "X-GitHub-Api-Version: $AGENT_GITHUB_API_VERSION" \
+    "$AGENT_GITHUB_API_URL/repos/$owner/$repo/installation") || \
+    agent_github_die "GitHub App is not installed for $owner/$repo or the App JWT was rejected"
+  installation_id=$(jq -er '.id' <<<"$response") || agent_github_die "GitHub installation response did not contain an id"
+  printf '%s\n' "$installation_id"
+}
+
+agent_github_mint_response() {
+  local profile=$1 repo_full_name=$2
+  local jwt installation_id request response
+
+  [[ -n $repo_full_name ]] || agent_github_die 'repository is required when minting a GitHub App token'
+  agent_github_load_profile "$profile"
+  agent_github_validate_private_key "$AGENT_GITHUB_KEY_PATH"
+  agent_github_set_repo_full_name "$repo_full_name"
+
+  jwt=$(agent_github_jwt "$AGENT_GITHUB_APP_ID" "$AGENT_GITHUB_KEY_PATH")
+  installation_id=$(agent_github_installation_id "$jwt" "$AGENT_GITHUB_REPO_OWNER" "$AGENT_GITHUB_REPO_NAME")
+  request=$(jq -cn --arg repo "$AGENT_GITHUB_REPO_NAME" '{repositories:[$repo]}')
+  response=$(agent_github_authorized_curl "$jwt" --fail-with-body --silent --show-error \
+    -X POST \
+    -H 'Accept: application/vnd.github+json' \
+    -H "X-GitHub-Api-Version: $AGENT_GITHUB_API_VERSION" \
+    -H 'Content-Type: application/json' \
+    --data "$request" \
+    "$AGENT_GITHUB_API_URL/app/installations/$installation_id/access_tokens") || \
+    agent_github_die "failed to mint a repository-scoped GitHub App installation token for $AGENT_GITHUB_REPO_FULL_NAME"
+  printf '%s\n' "$response"
+}
+
+agent_github_mint_token() {
+  local response token
+  response=$(agent_github_mint_response "$1" "$2") || return 1
+  token=$(jq -er '.token | strings | select(length > 0)' <<<"$response" 2>/dev/null) || agent_github_die "GitHub token response did not contain a token"
+  printf '%s\n' "$token"
+}
+
+# Only this fixed permission projection leaves the function; never the raw
+# response or token. Revoke before parsing/printing permission metadata.
+agent_github_token_permissions() {
+  local response token
+  response=$(agent_github_mint_response "$1" "$2") || return 1
+  token=$(jq -er '.token | strings | select(length > 0)' <<<"$response" 2>/dev/null) || agent_github_die "GitHub token response did not contain a token"
+  agent_github_revoke_token "$token" >/dev/null 2>&1 || agent_github_die 'permission probe token revocation failed'
+  jq -ce 'def access: if . == "read" or . == "write" then . else "" end;
+    .permissions | select(type == "object") |
+    {contents: (.contents | access), pull_requests: (.pull_requests | access),
+     metadata: (.metadata | access), issues: (.issues | access), actions: (.actions | access)}' <<<"$response" 2>/dev/null ||
+    agent_github_die 'installation token permissions unavailable'
+}
+
+agent_github_revoke_token() {
+  local token=$1
+  agent_github_authorized_curl "$token" --fail --silent --show-error \
+    -X DELETE \
+    -H 'Accept: application/vnd.github+json' \
+    -H "X-GitHub-Api-Version: $AGENT_GITHUB_API_VERSION" \
+    "$AGENT_GITHUB_API_URL/installation/token" >/dev/null
+}
+
+agent_github_bot_identity() {
+  local profile=$1 jwt app_response app_id app_slug user_response bot_id bot_login expected_login
+
+  agent_github_load_profile "$profile"
+  agent_github_validate_private_key "$AGENT_GITHUB_KEY_PATH"
+
+  jwt=$(agent_github_jwt "$AGENT_GITHUB_APP_ID" "$AGENT_GITHUB_KEY_PATH")
+  app_response=$(agent_github_authorized_curl "$jwt" --fail-with-body --silent --show-error \
+    -H 'Accept: application/vnd.github+json' \
     -H "X-GitHub-Api-Version: $AGENT_GITHUB_API_VERSION" \
     "$AGENT_GITHUB_API_URL/app") || \
     agent_github_die "cannot resolve metadata for authenticated GitHub App ID $AGENT_GITHUB_APP_ID"

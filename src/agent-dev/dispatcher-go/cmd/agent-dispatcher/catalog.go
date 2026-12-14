@@ -90,6 +90,20 @@ func profileNames(p Policy) []string {
 	return names
 }
 
+// commandOnly is used after validateCatalog has accepted the complete policy.
+// It does not grant any additional execution or publication capability.
+func commandOnly(p Policy) bool {
+	if len(p.Profiles) == 0 {
+		return false
+	}
+	for _, s := range p.Profiles {
+		if s.Mode != "command" {
+			return false
+		}
+	}
+	return true
+}
+
 func validateCatalog(p Policy) error {
 	if p.Profiles == nil {
 		if policyProfile(p) == "goal-development" {
@@ -189,8 +203,16 @@ func executeCommand(ctx context.Context, p Policy, t Task, s ExecutionProfile, e
 	if t.Prompt != commandPrompt(t) || len(s.Argv) == 0 {
 		return Terminal{}, errors.New("direct command requires fixed run request")
 	}
+	// A fixed command does not need either agent's configuration. Keep the
+	// existing trusted-command boundary; this is not an OS sandbox.
+	commandEnv := make([]string, 0, len(env))
+	for _, v := range env {
+		if !strings.HasPrefix(v, "CLAUDE_CONFIG_DIR=") && !strings.HasPrefix(v, "CODEX_HOME=") {
+			commandEnv = append(commandEnv, v)
+		}
+	}
 	data, code, err := runCommandExit(ctx, time.Duration(t.Timeout)*time.Second, 16<<20,
-		p.Workspace, env, nil, s.Argv[0], s.Argv[1:]...)
+		p.Workspace, commandEnv, nil, s.Argv[0], s.Argv[1:]...)
 	if err != nil {
 		return Terminal{}, err
 	}

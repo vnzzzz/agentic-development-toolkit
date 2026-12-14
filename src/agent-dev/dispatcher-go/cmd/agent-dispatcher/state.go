@@ -195,7 +195,7 @@ func validatePolicy(p Policy, dir string) error {
 	}
 	if p.Version != 2 || p.MaxTasks < 0 || p.MaxTasks > 1000 || !repoRE.MatchString(p.Repo) || p.Issue < 1 ||
 		p.Author < 1 || p.Publisher < 1 || p.Author == p.Publisher || p.After < 1 ||
-		!filepath.IsAbs(p.Workspace) || !filepath.IsAbs(p.Claude) || p.Expires.IsZero() {
+		!filepath.IsAbs(p.Workspace) || p.Expires.IsZero() {
 		return errors.New("invalid local policy")
 	}
 	if err := validateSession(p); err != nil {
@@ -221,19 +221,23 @@ func validatePolicy(p Policy, dir string) error {
 	if err != nil || (rel != ".." && !startsOutside(rel)) {
 		return errors.New("state must be outside workspace")
 	}
-	info, err := os.Stat(p.Claude)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
-		return errors.New("invalid trusted Claude executable")
-	}
 	if err := validateScanner(p.SecretScanner); err != nil {
 		return err
 	}
-	if err := canonicalDir(p.ClaudeConfigDir); err != nil {
-		return errors.New("canonical private Claude config directory required")
-	}
-	rel, err = filepath.Rel(root, p.ClaudeConfigDir)
-	if err != nil || (rel != ".." && !startsOutside(rel)) {
-		return errors.New("Claude config directory must be outside workspace")
+	// Only an already validated, nonempty command-only catalog can omit
+	// both Claude fields. Mixed and legacy policies keep the existing gate.
+	if !commandOnly(p) || p.Claude != "" || p.ClaudeConfigDir != "" {
+		info, err := os.Stat(p.Claude)
+		if !filepath.IsAbs(p.Claude) || err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+			return errors.New("invalid trusted Claude executable")
+		}
+		if err := canonicalDir(p.ClaudeConfigDir); err != nil {
+			return errors.New("canonical private Claude config directory required")
+		}
+		rel, err = filepath.Rel(root, p.ClaudeConfigDir)
+		if err != nil || (rel != ".." && !startsOutside(rel)) {
+			return errors.New("Claude config directory must be outside workspace")
+		}
 	}
 	return nil
 }

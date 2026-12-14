@@ -98,8 +98,12 @@ main() {
   local claude_home claude_root claude_plugin claude_plugin_root claude_plugin_version claude_cli
   codex plugin remove "$PLUGIN_ID" --json >/dev/null 2>&1 || true
   codex plugin marketplace remove "$MARKETPLACE_NAME" --json >/dev/null 2>&1 || true
-  codex_market=$(codex plugin marketplace add "$MARKETPLACE_SOURCE" --json)
-  codex_plugin=$(codex plugin add "$PLUGIN_ID" --json)
+  codex_market=$(codex plugin marketplace add "$MARKETPLACE_SOURCE" --json 2>/dev/null) || {
+    echo "ERROR: Codex marketplace installation failed." >&2; exit 1;
+  }
+  codex_plugin=$(codex plugin add "$PLUGIN_ID" --json 2>/dev/null) || {
+    echo "ERROR: Codex agent-skills installation failed." >&2; exit 1;
+  }
   # Native JSON fields (Codex marketplace add / plugin add). Never echo
   # the raw response: it can contain paths or source information.
   codex_root=$(jq -er --arg name "$MARKETPLACE_NAME" 'select(.marketplaceName == $name) | .installedRoot | strings' <<<"$codex_market" 2>/dev/null) || codex_root=
@@ -111,8 +115,12 @@ main() {
 
   claude plugin uninstall "$PLUGIN_ID" --scope user >/dev/null 2>&1 || true
   claude plugin marketplace remove "$MARKETPLACE_NAME" >/dev/null 2>&1 || true
-  claude plugin marketplace add "$MARKETPLACE_SOURCE" --scope user >/dev/null
-  claude plugin install "$PLUGIN_ID" --scope user >/dev/null
+  claude plugin marketplace add "$MARKETPLACE_SOURCE" --scope user >/dev/null 2>&1 || {
+    echo "ERROR: Claude marketplace installation failed." >&2; exit 1;
+  }
+  claude plugin install "$PLUGIN_ID" --scope user >/dev/null 2>&1 || {
+    echo "ERROR: Claude agent-skills installation failed." >&2; exit 1;
+  }
   # Read only the relevant local installation fields. Do not trust a
   # recorded gitCommitSha on its own: it can be stale after updates.
   claude_home=${CLAUDE_CONFIG_DIR:-$HOME/.claude}

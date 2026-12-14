@@ -44,13 +44,14 @@ The volatile path above is the default of the distributed Feature (`AGENT_GITHUB
 An `agent-github-auth` session fails closed to guarantee the following:
 
 - Issue an Installation Token scoped only to the repository active at session start.
+- Dispatcher fixed transport requests a finite purpose-specific permission set and verifies the mint response before use: metadata-only activation; read-only API (Contents, Issues, Pull requests); comment API (Issues write); Git fetch (Contents read); Git push (Contents write); scoped startup/publication checks. All include Metadata read. No Actions or Workflows permission is requested and no broad fallback is allowed. Ordinary manual wrapper operations retain their existing repository-scoped behavior. Explicit operator `status`/unscoped `permissions` can still inspect the App's full effective grant, with immediate revocation. These are token-level guardrails, not a boundary against possession of the App private key.
 - Do not coexist with ambient GitHub tokens or saved human `gh auth` accounts.
 - Use temporary configuration for `gh`, and reject explicit targets other than `github.com` before issuing a token.
 - Before issuing a token, reject authenticated Git operations when another Authorization header or credential helper is active.
 - Do not fall back to GitHub SSH or interactive credential prompts.
 - GitHub App API requests use HTTPS only and do not read user curl configuration.
 - Bearer headers are supplied through curl stdin, not external process arguments. The `gh` child still receives its token through the environment; this is exposure reduction, not protection from the same UID.
-- Normal Git/gh operation exit codes are preserved if token revocation cannot be confirmed. A fixed warning is emitted without raw errors or secrets; do not replay a remote write on that basis. Preflight revocation remains fail-closed. Forced termination can prevent cleanup.
+- Normal Git/gh operation exit codes are preserved if token revocation cannot be confirmed. A fixed warning is emitted without raw errors or secrets; the detached lifecycle includes the count `revoke_unconfirmed` for observed transport warnings. Do not replay a remote write on that basis. Preflight revocation remains fail-closed. Forced termination can prevent cleanup.
 
 These controls prevent accidental credential misuse; they do not sandbox processes running as the same user. Because an Agent process can read its private key, the GitHub App installation scope is the final repository boundary if the private key is compromised. Runtime token repository scope is defense in depth.
 

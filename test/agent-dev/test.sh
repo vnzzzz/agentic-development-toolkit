@@ -161,7 +161,7 @@ source /usr/local/lib/agent-dev/github-auth-lib.sh
 
 # Offline scoped-token request and response verification. No real token.
 (
-  # shellcheck disable=SC2317,SC2329
+  # shellcheck disable=SC2034,SC2317,SC2329
   agent_github_load_profile() { AGENT_GITHUB_APP_ID=1; AGENT_GITHUB_KEY_PATH=/fixture; }
   # shellcheck disable=SC2317,SC2329
   agent_github_validate_private_key() { :; }

@@ -15,10 +15,14 @@ import (
 // does not configure or elevate the user's ordinary Codex installation.
 // The operator must audit effective project/user/managed configuration.
 func validateCodexProfile(p Policy, s ExecutionProfile) error {
-	if s.MaxSeconds < 1 || s.MaxSeconds > 14400 || s.MaxTurns != 0 ||
+	if !validAgentSelection(s.Model, s.Effort) {
+		return errors.New("invalid agent model or effort")
+	}
+	if s.Agent != "codex" || s.Mode != "goal-development" || validateWritePaths(s.WritePaths) != nil ||
+		s.MaxSeconds < 1 || s.MaxSeconds > 14400 || s.MaxTurns != 0 ||
 		len(s.ValidationCommands) != 0 || len(s.Argv) != 0 || s.SourcePath != "" ||
 		!filepath.IsAbs(s.CodexExecutable) || filepath.Clean(s.CodexExecutable) != s.CodexExecutable {
-		return errors.New("invalid codex-readonly bounds")
+		return errors.New("invalid Codex development bounds")
 	}
 	info, err := os.Stat(s.CodexExecutable)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
@@ -34,9 +38,16 @@ func validateCodexProfile(p Policy, s ExecutionProfile) error {
 	return nil
 }
 
-func codexArgs() []string {
-	return []string{"exec", "--json", "--sandbox", "read-only", "--ephemeral",
-		"-c", `approval_policy="never"`, "-"}
+func codexArgs(s ExecutionProfile) []string {
+	args := []string{"exec", "--json", "--sandbox", "workspace-write", "--ephemeral",
+		"-c", `approval_policy="never"`, "-c", "sandbox_workspace_write.network_access=false"}
+	if s.Model != "" {
+		args = append(args, "--model", s.Model)
+	}
+	if s.Effort != "" {
+		args = append(args, "-c", `model_reasoning_effort="`+s.Effort+`"`)
+	}
+	return append(args, "-")
 }
 
 func codexEnv(env []string, home string) []string {
@@ -55,9 +66,17 @@ func executeCodex(ctx context.Context, p Policy, t Task, s ExecutionProfile, env
 		return Terminal{}, errors.New("task outside local Codex profile")
 	}
 	// Never interpolate a remote prompt into flags or a shell command.
-	prompt := "Inspect the exact checked-out commit. Do not edit files, use external services, request elevated permissions, or change Git state. Report findings and evidence, including failures.\n\nTask:\n" + t.Prompt
+	scope, err := json.Marshal(s.WritePaths)
+	if err != nil {
+		return Terminal{}, err
+	}
+	prompt := "Implement the task in this isolated worktree. Local candidate path scope: " + string(scope) +
+		". Edit only that scope; leave changes unstaged for Dispatcher capture. Do not stage, commit, push, change refs, use external services, request elevated permissions, or modify other workspaces. Report actual changes, checks and blockers; never claim unperformed work.\n\nTask:\n" + t.Prompt
+	if p.CollaborationLanguage != "" {
+		prompt = reportLanguage(p.CollaborationLanguage) + "\n\n" + prompt
+	}
 	data, err := runCommand(ctx, time.Duration(t.Timeout)*time.Second, 16<<20,
-		p.Workspace, codexEnv(env, s.CodexHome), []byte(prompt), s.CodexExecutable, codexArgs()...)
+		p.Workspace, codexEnv(env, s.CodexHome), []byte(prompt), s.CodexExecutable, codexArgs(s)...)
 	if err != nil {
 		return Terminal{}, err
 	}
@@ -65,8 +84,11 @@ func executeCodex(ctx context.Context, p Policy, t Task, s ExecutionProfile, env
 }
 
 // Strict bounded single-turn completion evidence. Unknown events or
-// observed external/write tools fail closed, but transcript inspection
+// observed external tools fail closed; candidate capture independently checks
+// actual file changes and scope. Transcript inspection
 // is not a preventative sandbox or proof no external side effect occurred.
+var errCodexNoWorkspaceOperation = errors.New("Codex produced no successful workspace operation")
+
 func parseCodexTerminal(data []byte) (Terminal, error) {
 	var terminal Terminal
 	lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
@@ -74,16 +96,21 @@ func parseCodexTerminal(data []byte) (Terminal, error) {
 	pending := map[string]string{}
 	seen := map[string]bool{}
 	answer := ""
+	workspaceOperation := false
 	for i, line := range lines {
 		var e struct {
 			Type     string `json:"type"`
 			ThreadID string `json:"thread_id"`
 			Item     struct {
-				ID     string `json:"id"`
-				Type   string `json:"type"`
-				Text   string `json:"text"`
-				Status string `json:"status"`
-				Exit   *int   `json:"exit_code"`
+				ID      string `json:"id"`
+				Type    string `json:"type"`
+				Text    string `json:"text"`
+				Status  string `json:"status"`
+				Exit    *int   `json:"exit_code"`
+				Changes []struct {
+					Path string `json:"path"`
+					Kind string `json:"kind"`
+				} `json:"changes"`
 			} `json:"item"`
 			Usage json.RawMessage `json:"usage"`
 		}
@@ -120,7 +147,7 @@ func parseCodexTerminal(data []byte) (Terminal, error) {
 				return terminal, errors.New("invalid Codex item")
 			}
 			switch e.Item.Type {
-			case "agent_message", "reasoning", "todo_list", "command_execution":
+			case "agent_message", "reasoning", "todo_list", "command_execution", "file_change":
 			default:
 				return terminal, errors.New("unsupported or external Codex item")
 			}
@@ -145,6 +172,20 @@ func parseCodexTerminal(data []byte) (Terminal, error) {
 						(e.Item.Status != "completed" && e.Item.Status != "failed") {
 						return terminal, errors.New("incomplete Codex command evidence")
 					}
+					if *e.Item.Exit == 0 && e.Item.Status == "completed" {
+						workspaceOperation = true
+					}
+				}
+				if e.Item.Type == "file_change" {
+					if e.Item.Status != "completed" || len(e.Item.Changes) == 0 {
+						return terminal, errors.New("incomplete Codex file change evidence")
+					}
+					for _, change := range e.Item.Changes {
+						if change.Path == "" || (change.Kind != "add" && change.Kind != "update" && change.Kind != "delete") {
+							return terminal, errors.New("invalid Codex file change evidence")
+						}
+					}
+					workspaceOperation = true
 				}
 				delete(pending, e.Item.ID)
 				seen[e.Item.ID] = true
@@ -159,5 +200,8 @@ func parseCodexTerminal(data []byte) (Terminal, error) {
 	if !completed {
 		return terminal, errors.New("missing Codex terminal turn")
 	}
-	return Terminal{Codex: true, Turns: 1, Result: answer}, nil
+	if !workspaceOperation {
+		return terminal, errCodexNoWorkspaceOperation
+	}
+	return Terminal{Turns: 1, Result: answer}, nil
 }

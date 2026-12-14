@@ -10,7 +10,7 @@
 - hostのcredential directory、SSH directory、Docker socketをbind mountしない。
 - Claude Code、Codex、GitHub CLIの認証状態を分離する。
 - Agent identityへHuman PAT / Human `gh auth` credentialを流用しない。
-- GitHub writeにはAgentごとの専用GitHub Appを使用する。
+- GitHub writeにはwrite主体ごとの専用GitHub Appを使用する。Dispatcherが唯一のGitHub write主体である場合、Claude/Codexなどローカル実装担当の個別GitHub Appは不要。これはCLIサービス認証とは区別する。
 - GitHub App private keyをworkspace、repository、GHCR artifact、共有volumeへ保存しない。明示的に有効化したDev Container専用GitHub App volumeのみ許可する。
 - Installation Tokenをdiskやcredential storeへ永続保存しない。
 - GitHub Appのpermissionsとinstallation repository scopeは利用者がleast privilegeで設定する。
@@ -25,6 +25,8 @@ agentic-dev-codex-${devcontainerId}
 agentic-dev-gh-${devcontainerId}
 ```
 
+Dispatcher専用CLI homeは既存named volume内で分離できますが、同一UIDからのOSレベル隔離ではありません。通常homeのcredentialコピーは不要です。Installation Tokenは永続化しません。
+
 named volumeはsecret vaultではありません。同じDocker daemonを操作できる主体はvolumeへアクセスできるため、Docker daemonをtrust boundaryとし、Agent ContainerへDocker socketをmountしません。
 
 認証状態を破棄する場合はcontainerと対応volumeを削除し、必要に応じてprovider側でもsession / tokenをrevokeします。
@@ -37,7 +39,7 @@ GitHub App private keyはcontainer-localな次のpathへ配置します。
 ~/.config/agent-dev/github-apps/<profile>/private-key.pem
 ```
 
-既定ではrebuildで消失します。trusted consumerは `AGENT_GITHUB_APP_STORAGE=persistent` を明示し、`/var/lib/agentic-dev/github-apps` にmountした専用 `agentic-dev-github-apps-${devcontainerId}` volumeのみを利用できます。configとkeyは明示削除まで残り、Docker daemon・backup・同一UIDからのアクセスリスクがあります。他containerと共有せず、漏えい時はGitHub側でkeyを失効させます。volume削除だけでは失効しません。mode間の自動移行・fallbackは行いません。credential directoryはmode `0700`、config / private keyはmode `0600`、current user ownershipを要求し、path途中を含むsymlinkを拒否します。
+上記のvolatile pathは配布Featureの既定(`AGENT_GITHUB_APP_STORAGE=volatile`)で、rebuildで消失します。persistent pathは `/var/lib/agentic-dev/github-apps/<profile>/` です。Toolkit自身の `.devcontainer/devcontainer.json` は `persistent` を明示選択しており、Featureの既定ではありません。rebuild後の認証維持は未検証のため保証しません。trusted consumerは `AGENT_GITHUB_APP_STORAGE=persistent` を明示し、`/var/lib/agentic-dev/github-apps` にmountした専用 `agentic-dev-github-apps-${devcontainerId}` volumeのみを利用できます。configとkeyは明示削除まで残り、Docker daemon・backup・同一UIDからのアクセスリスクがあります。他containerと共有せず、漏えい時はGitHub側でkeyを失効させます。volume削除だけでは失効しません。mode間の自動移行・fallbackは行いません。credential directoryはmode `0700`、config / private keyはmode `0600`、current user ownershipを要求し、path途中を含むsymlinkを拒否します。
 
 `agent-github-auth` sessionは次をfail-closedで保証します。
 
@@ -54,7 +56,7 @@ GitHub App private keyはcontainer-localな次のpathへ配置します。
 
 ## Release supply chain
 
-- Claude Code / Codex CLIの既定versionを固定する。
+- Claude Code / Codex CLIの既定はnpm `latest` dist-tag。再現可能なbuildにはexact versionを選択し、検証時は実際の導入versionを記録する。
 - Node.js / GitHub CLIは公式Dev Container Featureから導入する。
 - 外部GitHub Actionsはfull commit SHAへ固定する。
 - release workflowは`contents: read`と`packages: write`だけを使用し、個人PATを使わない。
@@ -65,6 +67,8 @@ release behaviorは[共通Dev Container Feature](docs/dev-container-feature.ja.m
 ## Authoring boundary
 
 repository自身の`.devcontainer/`は公開済みFeatureだけを利用し、編集中のFeature sourceを自己参照しません。実container testのためにdistributed FeatureへDocker socket mountやprivileged設定を追加しません。
+
+Toolkit自身の `.devcontainer/devcontainer.json` ではCodex Linux bubblewrapのため外側Docker seccompを明示的に無効化する。trusted開発環境限定の判断であり、配布Featureの既定値にはしない。**container内の全process** の防御層が一つ減る。privileged、SYS_ADMIN追加、AppArmor上書き、setuid bubblewrap、Docker socketによる補償は行わない。非root実行・credential scope・Codex内部sandboxを維持する。CLI/runtimeの関連変更後はsandboxの実動作と書込/network制限を確認し、無制限実行へ自動fallbackしない。[OpenAI upstreamの判断](https://github.com/openai/codex/pull/17547) を参照。
 
 ## Reporting
 

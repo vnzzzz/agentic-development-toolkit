@@ -14,11 +14,13 @@ import (
 func catalogComment(p Policy, head, profile, prompt string) Comment {
 	c := comment(p, head)
 	var fields map[string]any
-	_ = json.Unmarshal([]byte(strings.TrimPrefix(c.Body, taskMarker)), &fields)
+	_ = json.Unmarshal(fixtureMetadata(c.Body, taskMarker), &fields)
 	fields["profile"] = profile
-	fields["prompt"] = prompt
 	data, _ := json.Marshal(fields)
-	c.Body = taskMarker + string(data)
+	if prompt == "run" {
+		prompt = commandPrompt(Task{Profile: profile, BaseSHA: head, Language: p.CollaborationLanguage})
+	}
+	c.Body = joinComment(taskMarker, data, prompt)
 	return c
 }
 
@@ -133,7 +135,7 @@ func TestDirectCommandAmbiguityAndDrift(t *testing.T) {
 		p.Profiles = map[string]ExecutionProfile{
 			"check": {Mode: "command", MaxSeconds: 2, Argv: []string{"/bin/sh", "-c", command}},
 		}
-		if _, err := execute(context.Background(), p, Task{Profile: "check", BaseSHA: head, Timeout: 1, Prompt: "run"}); err == nil {
+		if _, err := execute(context.Background(), p, Task{Profile: "check", BaseSHA: head, Timeout: 1, Prompt: commandPrompt(Task{Profile: "check", BaseSHA: head})}); err == nil {
 			t.Fatal("ambiguous or drifting command accepted", command)
 		}
 	}
@@ -229,7 +231,7 @@ func TestEvidenceAcrossFailedAndCorrectedCommits(t *testing.T) {
 			Exit      *int   `json:"exit_code"`
 			Text      string `json:"result"`
 		}
-		if err := json.Unmarshal([]byte(strings.TrimPrefix(c.Body, resultMarker)), &result); err != nil {
+		if err := json.Unmarshal(testMetadata(t, c.Body, resultMarker), &result); err != nil {
 			t.Fatal(err)
 		}
 		record := j.Records[result.TaskID]

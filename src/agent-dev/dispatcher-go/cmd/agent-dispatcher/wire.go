@@ -13,8 +13,8 @@ import (
 	"github.com/vnzzzz/agentic-development-toolkit/dispatcher/internal/protocol"
 )
 
-const taskMarker = "agent-dispatch/v2\n"
-const resultMarker = "agent-dispatch-result/v2\n"
+const taskMarker = "<!-- agent-dispatch-task/v3\n"
+const resultMarker = "<!-- agent-dispatch-result/v3\n"
 
 var errStaleHead = errors.New("stale HEAD")
 var errTaskExpired = errors.New("task expired")
@@ -34,6 +34,7 @@ type Task struct {
 	ID        string
 	BaseSHA   string
 	Branch    string
+	Language  string
 	Prompt    string
 	Profile   string
 	Timeout   int64
@@ -77,32 +78,36 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	if _, err := time.Parse(time.RFC3339, c.Created); err != nil {
 		return t, err
 	}
-	m, err := protocol.DecodeFlat([]byte(strings.TrimPrefix(c.Body, taskMarker)))
+	metadata, prompt, err := splitComment(c.Body, taskMarker)
+	if err != nil {
+		return t, err
+	}
+	m, err := protocol.DecodeFlat(metadata)
 	if err != nil {
 		return t, errors.New("invalid task schema")
 	}
 	// Preserve an unambiguous UUID for rejection journaling even when the
 	// decoded object has the wrong field count. Never accept that schema.
 	t.ID, _ = m["task_id"].(string)
-	expectedFields := 9
+	expectedFields := 8
 	if len(p.ApprovedBranches) != 0 {
 		expectedFields++
 	}
-	if len(m) != expectedFields {
+	if _, hiddenPrompt := m["prompt"]; hiddenPrompt || len(m) != expectedFields {
 		return t, errors.New("invalid task schema")
 	}
 	s := func(k string) string { v, _ := m[k].(string); return v }
 	n := func(k string) int64 { v, _ := m[k].(int64); return v }
-	t = Task{ID: s("task_id"), BaseSHA: s("base_sha"), Branch: s("branch"), Prompt: s("prompt"), Timeout: n("timeout_seconds"),
+	t = Task{ID: s("task_id"), BaseSHA: s("base_sha"), Branch: s("branch"), Language: p.CollaborationLanguage, Prompt: prompt, Timeout: n("timeout_seconds"),
 		Priority: n("priority"), Profile: s("profile"), CommentID: c.ID, SHA: digest([]byte(c.Body))}
 	// Require the priority field even if it is zero.
 	_, priorityOK := m["priority"].(int64)
 	spec, profileErr := resolveProfile(p, t.Profile)
 	t.Expires, err = time.Parse(time.RFC3339, s("expires_at"))
-	if err != nil || n("version") != 2 || s("repo") != p.Repo || profileErr != nil ||
+	if err != nil || n("version") != 3 || s("repo") != p.Repo || profileErr != nil ||
 		!idRE.MatchString(t.ID) || !shaRE.MatchString(t.BaseSHA) ||
 		!priorityOK || t.Priority < 0 || t.Priority > 100 || t.Timeout < 1 || t.Timeout > spec.seconds() ||
-		(spec.Mode == "command" && t.Prompt != "run") ||
+		(spec.Mode == "command" && t.Prompt != commandPrompt(t)) ||
 		len(t.Prompt) > 4000 || strings.TrimSpace(t.Prompt) == "" ||
 		strings.HasPrefix(strings.TrimSpace(t.Prompt), "/") || strings.ContainsRune(t.Prompt, 0) {
 		return t, errors.New("invalid task fields or stale HEAD")
@@ -115,7 +120,7 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 		return t, errTaskExpired
 	}
 	if p.PRPublication != nil && spec.Mode == "goal-development" &&
-		(t.Profile != p.PRPublication.Profile || t.Branch != p.PRPublication.Branch) {
+		(!p.PRPublication.allowsProfile(t.Profile) || t.Branch != p.PRPublication.Branch) {
 		return t, errors.New("development task outside bound PR")
 	}
 	if len(p.ApprovedBranches) != 0 {

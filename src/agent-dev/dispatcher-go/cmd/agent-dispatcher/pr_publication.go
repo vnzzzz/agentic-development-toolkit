@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"strings"
@@ -12,11 +11,11 @@ import (
 // A work item has one explicitly authorized, existing PR and branch. The
 // coordinator creates or reuses it once; this adapter never creates refs/PRs.
 type PRPublication struct {
-	PR            int64  `json:"pr"`
-	Branch        string `json:"branch"`
-	Base          string `json:"base"`
-	Profile       string `json:"profile"`
-	BootstrapHead string `json:"bootstrap_head,omitempty"`
+	PR            int64    `json:"pr"`
+	Branch        string   `json:"branch"`
+	Base          string   `json:"base"`
+	Profiles      []string `json:"profiles"`
+	BootstrapHead string   `json:"bootstrap_head,omitempty"`
 }
 
 type PRAdvance struct {
@@ -33,16 +32,31 @@ func validatePRPublication(p Policy) error {
 	}
 	if q.PR < 0 || (q.PR == 0 && !shaRE.MatchString(q.BootstrapHead)) ||
 		(q.PR > 0 && q.BootstrapHead != "") || !validBranch(q.Branch) || !validBranch(q.Base) || q.Branch == q.Base ||
-		len(p.ApprovedBranches) == 0 || !approvedBranch(p, q.Branch) ||
-		p.Profiles[q.Profile].Mode != "goal-development" {
+		len(p.ApprovedBranches) == 0 || !approvedBranch(p, q.Branch) || len(q.Profiles) == 0 || len(q.Profiles) > 32 {
 		return errors.New("invalid PR publication binding")
+	}
+	seen := map[string]bool{}
+	for _, name := range q.Profiles {
+		if seen[name] || p.Profiles[name].Mode != "goal-development" {
+			return errors.New("invalid PR publication profile")
+		}
+		seen[name] = true
 	}
 	return nil
 }
 
+func (q *PRPublication) allowsProfile(name string) bool {
+	for _, allowed := range q.Profiles {
+		if allowed == name {
+			return true
+		}
+	}
+	return false
+}
+
 func publicationTask(p Policy, t Task) bool {
 	q := p.PRPublication
-	return q != nil && t.Profile == q.Profile && t.Branch == q.Branch
+	return q != nil && q.allowsProfile(t.Profile) && t.Branch == q.Branch
 }
 
 func validateAdvanceRecord(p Policy, r Record) error {
@@ -59,18 +73,9 @@ func validateAdvanceRecord(p Policy, r Record) error {
 		(r.State != "ADVANCING" && r.State != "READY" && r.State != "PUBLISHING" && r.State != "PUBLISHED") {
 		return errors.New("invalid durable PR advance")
 	}
-	var body struct {
-		TaskID    string     `json:"task_id"`
-		Repo      string     `json:"repo"`
-		Profile   string     `json:"profile"`
-		BaseSHA   string     `json:"base_sha"`
-		Branch    string     `json:"branch"`
-		Candidate Candidate  `json:"candidate"`
-		Advance   *PRAdvance `json:"pr_advance"`
-	}
-	if !strings.HasPrefix(r.Body, resultMarker) ||
-		json.Unmarshal([]byte(strings.TrimPrefix(r.Body, resultMarker)), &body) != nil ||
-		body.TaskID != r.TaskID || body.Repo != p.Repo || body.Profile != q.Profile ||
+	body, err := parseResultMetadata(r.Body)
+	if err != nil || body.Candidate == nil ||
+		body.TaskID != r.TaskID || body.Repo != p.Repo || !q.allowsProfile(body.Profile) ||
 		body.Branch != a.Branch || body.BaseSHA != a.OldSHA || body.Candidate.SHA != a.NewSHA ||
 		body.Candidate.Ref != "refs/agent-dispatcher/candidates/"+r.TaskID ||
 		body.Advance == nil || *body.Advance != *a {
@@ -78,6 +83,8 @@ func validateAdvanceRecord(p Policy, r Record) error {
 	}
 	return nil
 }
+
+var errAdvanceUnconfirmed = errors.New("PR advance uncertain or conflicting; no retry")
 
 type prRemote interface {
 	prHead(context.Context, Policy) (string, error)
@@ -171,8 +178,14 @@ func beginAdvance(ctx context.Context, dir string, p Policy, j *Journal, r Recor
 		return errStopped
 	}
 	pub := api.(prRemote)
-	_ = pub.pushAdvance(ctx, p, *r.Advance)
-	return reconcileAdvance(ctx, dir, p, j, r, api)
+	pushErr := pub.pushAdvance(ctx, p, *r.Advance)
+	err := reconcileAdvance(ctx, dir, p, j, r, api)
+	// A matching remote new head establishes success even after a lost push
+	// response. Otherwise retain the fixed failure class; never retry a push.
+	if errors.Is(err, errAdvanceUnconfirmed) && pushErr != nil {
+		return pushErr
+	}
+	return err
 }
 
 func reconcileAdvance(ctx context.Context, dir string, p Policy, j *Journal, r Record, api remote) error {
@@ -183,7 +196,7 @@ func reconcileAdvance(ctx context.Context, dir string, p Policy, j *Journal, r R
 		return errStopped
 	}
 	if err := requirePRHead(ctx, p, r.Advance.NewSHA, api); err != nil {
-		return errors.New("PR advance uncertain or conflicting; no retry")
+		return errAdvanceUnconfirmed
 	}
 	r.State, r.Failure = "READY", nil
 	return transition(dir, j, r)
@@ -264,18 +277,22 @@ func (g github) pushAdvance(ctx context.Context, p Policy, a PRAdvance) error {
 	// This check is repeated immediately before the mutation. PR lifecycle
 	// and Git ref CAS are not a single atomic GitHub transaction.
 	if err := g.verify(ctx); err != nil {
-		return err
+		var failure advanceFailure
+		if errors.As(err, &failure) {
+			return failure
+		}
+		return advanceFailure("PUSH_PREFLIGHT")
 	}
 	head, err := g.prHead(ctx, p)
 	if err != nil || head != a.OldSHA {
-		return errors.New("bound PR moved before push")
+		return advanceFailure("PUSH_PREFLIGHT")
 	}
 	if q.PR == 0 {
 		if a.OldSHA != q.BootstrapHead {
-			return errors.New("bootstrap input mismatch")
+			return advanceFailure("PUSH_PREFLIGHT")
 		}
 		if err := requireNoBootstrapPR(ctx, p, a.OldSHA, g); err != nil {
-			return err
+			return advanceFailure("PUSH_PREFLIGHT")
 		}
 	}
 	// Refuse URL rewrites except the two harmless SSH-only mappings installed
@@ -287,13 +304,19 @@ func (g github) pushAdvance(ctx context.Context, p Policy, a PRAdvance) error {
 		"-c", "http.followRedirects=false", "-c", "http.sslVerify=true",
 		"-c", "push.default=nothing"}
 	if err := validateAdvanceGitConfig(ctx, p.Workspace, realGit, env, prefix); err != nil {
-		return err
+		return advanceFailure("PUSH_CONFIG")
 	}
 	// Explicit old SHA lease is CAS, not permission to rewrite ancestry.
 	// The candidate raw-parent check happened before durable intent.
 	args := append(prefix, advancePushArgs("https://github.com/"+p.Repo+".git", a)...)
-	_, err = runCommand(ctx, 120*time.Second, 16<<20, p.Workspace, env, nil, appGit, args...)
-	return err
+	_, code, err := runCommandExit(ctx, 120*time.Second, 16<<20, p.Workspace, env, nil, appGit, args...)
+	if err != nil {
+		return advanceFailure("PUSH_PROCESS_UNCERTAIN")
+	}
+	if code != 0 {
+		return advanceFailure("PUSH_CLI_EXIT")
+	}
+	return nil
 }
 
 /*

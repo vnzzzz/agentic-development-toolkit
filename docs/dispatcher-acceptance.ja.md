@@ -8,11 +8,11 @@
 
 `PUBLISHED` / `COMPLETED` は実行結果を確認して投稿した意味であり、開発Goalの合格ではない。`COMMAND_EXITED` はnonzero exitを含む。`GOAL_CLI_OK` はCLI完了であり独立したtest成功の証明ではない。stale heartbeatは稼働不明とし、report欠損から成功を推定しない。
 
-委譲前にconsumer Issue/PRへGoal、scope・対象外、exact input commit、profile、必要check、受入条件・承認制約を記録する。raw dataや秘密はlocal保持。固定command profileのpromptは `run` のみとし、受入条件は周辺Issue/PRに置きremote command argumentにはしない。
+委譲前にconsumer Issue/PRへGoal、scope・対象外、exact input commit、profile、必要check、受入条件・承認制約を記録する。raw dataや秘密はlocal保持。[正規Markdown task形式](dispatcher-pilot.ja.md)を使用。固定commandはexact validation見出し・本文のみを受理し、受入条件は周辺Issue/PRに置きremote command argumentにはしない。
 
 ## 判定前の確認
 
-1. 設定済みrepository/Issueからexact task/result commentを再取得。未編集・author/publisher ID・UUID・元comment ID・task body SHA-256・repository/profile・input commit・該当branch・存在するpolicy digestを確認。明示的に本文公開している場合はresult本文とdigestを照合する。digest-onlyの場合は見えていない本文の独立検証を主張しない。
+1. 設定済みrepository/Issueからexact task/result commentを再取得。未編集・author/publisher ID・UUID・元comment ID・task body SHA-256・repository/profile・input commit・該当branch・存在するpolicy digestを確認。可視Markdownのexact digest `display_sha256` とimmutable全commentを照合する。`result_sha256` は無害化・省略前のraw local reportのdigestであり可視本文とは別。見えていないraw本文の独立検証を主張しない。
 2. live statusとjournal由来件数を確認し、既知失敗と不明実行を区別。不明reservation/投稿、identity衝突、証跡欠損・編集、結果不明のstale状態はBLOCKEDとし自動差し戻ししない。journal resetや不明副作用の再試行をしない。
 3. actual exit code、exact commit、該当PR diff、実際のCI run/head、必要check、test scope/data coverageを確認。exit 0だけで全受入条件の合格とはしない。開発成果は独立してoutput commitを特定する。`base_sha` は受理した入力のみであり、変動branch名は検証commitの証明ではない。
 4. 同じIssue/PRへ元task・result・独立証跡のlinkと判定、未確認事項、次のactionを記録。merge、本番、保護data、credential/admin、破壊的操作のOwner承認は維持。

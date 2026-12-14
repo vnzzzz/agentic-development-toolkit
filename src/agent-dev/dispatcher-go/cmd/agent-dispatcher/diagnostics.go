@@ -14,6 +14,10 @@ type TaskFailure struct {
 	ElapsedMS int64  `json:"elapsed_ms"`
 }
 
+type advanceFailure string
+
+func (e advanceFailure) Error() string { return string(e) }
+
 type branchFailure string
 
 func (e branchFailure) Error() string { return string(e) }
@@ -31,6 +35,8 @@ func classifyTaskFailure(stage string, err, ctxErr error, elapsed time.Duration)
 		reason = "STOPPED"
 	case errors.Is(err, errPermissionDenied):
 		reason = "PERMISSION_DENIED"
+	case errors.Is(err, errCodexNoWorkspaceOperation):
+		reason = "CODEX_WORKSPACE_UNVERIFIED"
 	case errors.Is(err, errResultConflict):
 		reason = "IDENTITY_CONFLICT"
 	case errors.Is(err, errResultAbsent):
@@ -38,11 +44,23 @@ func classifyTaskFailure(stage string, err, ctxErr error, elapsed time.Duration)
 	case errors.Is(err, errStatusUnavailable):
 		reason = "STATUS_UNAVAILABLE"
 	default:
-		if safe := transportReason(err); safe != "" {
+		var advance advanceFailure
+		if errors.As(err, &advance) && validAdvanceReason(string(advance)) {
+			reason = string(advance)
+		} else if safe := transportReason(err); safe != "" {
 			reason = safe
 		}
 	}
 	return &TaskFailure{Stage: stage, Reason: reason, ElapsedMS: elapsed.Milliseconds()}
+}
+
+func validAdvanceReason(reason string) bool {
+	switch reason {
+	case "APP_PERMISSIONS_UNAVAILABLE", "APP_PERMISSION_MISSING_CONTENTS", "APP_PERMISSION_MISSING_PULL_REQUESTS",
+		"APP_PERMISSION_MISSING_METADATA", "APP_PERMISSION_MISSING_ISSUES", "PUSH_PREFLIGHT", "PUSH_CONFIG", "PUSH_PROCESS_UNCERTAIN", "PUSH_CLI_EXIT":
+		return true
+	}
+	return false
 }
 
 func validTaskFailure(r Record) bool {
@@ -71,9 +89,12 @@ func validTaskFailure(r Record) bool {
 	default:
 		return false
 	}
+	if f.Stage == "PR_ADVANCE" && validAdvanceReason(f.Reason) {
+		return true
+	}
 	switch f.Reason {
 	case "FAILED", "DEADLINE", "STOPPED", "PERMISSION_DENIED", "STATUS_UNAVAILABLE",
-		"IDENTITY_CONFLICT", "RESULT_ABSENT", "CLI_EXIT", "PROCESS_UNCERTAIN", "INVALID_RESPONSE":
+		"IDENTITY_CONFLICT", "RESULT_ABSENT", "CLI_EXIT", "PROCESS_UNCERTAIN", "INVALID_RESPONSE", "CODEX_WORKSPACE_UNVERIFIED":
 		return true
 	}
 	return false

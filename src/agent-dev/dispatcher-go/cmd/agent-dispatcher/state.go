@@ -24,27 +24,30 @@ var (
 // Local policy is an explicit, expiring delegation, never inferred from a
 // GitHub actor. Validation commands are locally authorized, not remote flags.
 type Policy struct {
-	Version            int                         `json:"version"`
-	Repo               string                      `json:"repo"`
-	Issue              int64                       `json:"issue"`
-	Author             int64                       `json:"author_id"`
-	Publisher          int64                       `json:"publisher_id"`
-	After              int64                       `json:"after_comment_id"`
-	Workspace          string                      `json:"workspace"`
-	Claude             string                      `json:"claude"`
-	Expires            time.Time                   `json:"expires_at"`
-	PublishText        bool                        `json:"publish_text"`
-	Profile            string                      `json:"profile,omitempty"`
-	ValidationCommands []string                    `json:"validation_commands,omitempty"`
-	MaxSeconds         int64                       `json:"max_seconds,omitempty"`
-	MaxTurns           int                         `json:"max_turns,omitempty"`
-	MaxTasks           int                         `json:"max_tasks,omitempty"`
-	ApprovedHeads      []string                    `json:"approved_heads,omitempty"`
-	ApprovedBranches   []string                    `json:"approved_branches,omitempty"`
-	Profiles           map[string]ExecutionProfile `json:"profiles,omitempty"`
-	LiveStatus         bool                        `json:"live_status,omitempty"`
-	PRPublication      *PRPublication              `json:"pr_publication,omitempty"`
-	PreparationSeconds int64                       `json:"preparation_seconds,omitempty"`
+	Version               int                         `json:"version"`
+	Repo                  string                      `json:"repo"`
+	Issue                 int64                       `json:"issue"`
+	Author                int64                       `json:"author_id"`
+	Publisher             int64                       `json:"publisher_id"`
+	After                 int64                       `json:"after_comment_id"`
+	Workspace             string                      `json:"workspace"`
+	Claude                string                      `json:"claude"`
+	Expires               time.Time                   `json:"expires_at"`
+	CollaborationLanguage string                      `json:"collaboration_language,omitempty"`
+	Model                 string                      `json:"model,omitempty"`
+	Effort                string                      `json:"effort,omitempty"`
+	PublishText           bool                        `json:"publish_text"`
+	Profile               string                      `json:"profile,omitempty"`
+	ValidationCommands    []string                    `json:"validation_commands,omitempty"`
+	MaxSeconds            int64                       `json:"max_seconds,omitempty"`
+	MaxTurns              int                         `json:"max_turns,omitempty"`
+	MaxTasks              int                         `json:"max_tasks,omitempty"`
+	ApprovedHeads         []string                    `json:"approved_heads,omitempty"`
+	ApprovedBranches      []string                    `json:"approved_branches,omitempty"`
+	Profiles              map[string]ExecutionProfile `json:"profiles,omitempty"`
+	LiveStatus            bool                        `json:"live_status,omitempty"`
+	PRPublication         *PRPublication              `json:"pr_publication,omitempty"`
+	PreparationSeconds    int64                       `json:"preparation_seconds,omitempty"`
 }
 
 type Record struct {
@@ -183,6 +186,9 @@ func writeJournal(dir string, j *Journal) error {
 }
 
 func validatePolicy(p Policy, dir string) error {
+	if !validLanguage(p.CollaborationLanguage) {
+		return errors.New("unsupported collaboration language")
+	}
 	if p.Version != 2 || p.MaxTasks < 0 || p.MaxTasks > 1000 || !repoRE.MatchString(p.Repo) || p.Issue < 1 ||
 		p.Author < 1 || p.Publisher < 1 || p.Author == p.Publisher || p.After < 1 ||
 		!filepath.IsAbs(p.Workspace) || !filepath.IsAbs(p.Claude) || p.Expires.IsZero() {
@@ -255,7 +261,7 @@ func initState(dir string, p Policy) error {
 	if err != nil {
 		return err
 	}
-	journal := Journal{Version: 2, PolicySHA: digest(data), Records: map[string]Record{}}
+	journal := Journal{Version: 3, PolicySHA: digest(data), Records: map[string]Record{}}
 	if p.LiveStatus {
 		binding, err := newStatusBinding()
 		if err != nil {
@@ -303,7 +309,7 @@ func loadState(dir string) (Policy, *Journal, error) {
 	if err = decodeStrict(data, &j); err != nil {
 		return p, nil, err
 	}
-	if j.Version != 2 || j.PolicySHA != digest(raw) || j.Records == nil {
+	if j.Version != 3 || j.PolicySHA != digest(raw) || j.Records == nil {
 		return p, nil, errors.New("journal/policy mismatch")
 	}
 	if err := validateStatusBinding(p, j.Status); err != nil {

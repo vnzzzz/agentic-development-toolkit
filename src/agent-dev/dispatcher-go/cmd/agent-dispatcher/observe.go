@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const statusMarker = "agent-dispatch-status/v1\n"
+const statusMarker = "<!-- agent-dispatch-status/v2\n"
 
 var sessionIDRE = regexp.MustCompile("^[0-9a-f]{32}$")
 var errPollUnavailable = errors.New("queue poll unavailable")
@@ -47,6 +47,7 @@ func validateStatusBinding(p Policy, b *StatusBinding) error {
 
 type statusSnapshot struct {
 	Version         int    `json:"version"`
+	Language        string `json:"collaboration_language,omitempty"`
 	Repo            string `json:"repo"`
 	Issue           int64  `json:"issue"`
 	SessionID       string `json:"session_id"`
@@ -56,8 +57,11 @@ type statusSnapshot struct {
 	LastPollAt      string `json:"last_successful_poll_at,omitempty"`
 	Candidates      int    `json:"candidates_at_last_poll"`
 	TaskID          string `json:"task_id,omitempty"`
+	TaskCommentID   int64  `json:"task_comment_id,omitempty"`
+	TaskProfile     string `json:"task_profile,omitempty"`
 	BaseSHA         string `json:"base_sha,omitempty"`
 	StartedAt       string `json:"task_started_at,omitempty"`
+	MaxTasks        int    `json:"max_tasks"`
 	Published       int    `json:"published"`
 	Rejected        int    `json:"rejected"`
 	LastResult      int64  `json:"last_result_comment_id,omitempty"`
@@ -82,25 +86,28 @@ func (g github) patchStatus(ctx context.Context, id int64, body string) (Comment
 
 func (s statusSnapshot) body() (string, error) {
 	b, err := json.Marshal(s)
-	return statusMarker + string(b), err
+	if err != nil {
+		return "", err
+	}
+	return joinComment(statusMarker, b, s.markdown()), nil
 }
 
 func statusIdentity(c Comment, p Policy, s statusSnapshot) bool {
-	var got statusSnapshot
-	return c.ID > p.After && c.User.ID == p.Publisher && c.IssueURL == issueURL(p) &&
-		c.Created != "" && c.Updated != "" && strings.HasPrefix(c.Body, statusMarker) &&
-		decodeStrict([]byte(strings.TrimPrefix(c.Body, statusMarker)), &got) == nil &&
-		got.Version == 1 && got.Repo == s.Repo && got.Issue == s.Issue &&
+	got, err := parseStatus(c.Body)
+	return err == nil && c.ID > p.After && c.User.ID == p.Publisher && c.IssueURL == issueURL(p) &&
+		c.Created != "" && c.Updated != "" &&
+		got.Version == 2 && got.Language == s.Language && got.Repo == s.Repo && got.Issue == s.Issue &&
 		got.SessionID == s.SessionID && got.PolicySHA == s.PolicySHA
 }
 
 func findStatus(all []Comment, p Policy, binding *StatusBinding, s statusSnapshot) (int64, error) {
 	var found int64
 	for _, c := range all {
-		var candidate statusSnapshot
-		sameSession := strings.HasPrefix(c.Body, statusMarker) &&
-			json.Unmarshal([]byte(strings.TrimPrefix(c.Body, statusMarker)), &candidate) == nil &&
-			candidate.SessionID == s.SessionID
+		candidate, err := parseStatus(c.Body)
+		if c.ID > p.After && c.User.ID == p.Publisher && strings.HasPrefix(c.Body, statusMarker) && err != nil {
+			return 0, errors.New("malformed publisher status")
+		}
+		sameSession := err == nil && candidate.SessionID == s.SessionID
 		if !sameSession && (binding.CommentID == 0 || c.ID != binding.CommentID) {
 			continue
 		}
@@ -136,9 +143,9 @@ func openLiveObserver(ctx context.Context, dir string, p Policy, j *Journal, api
 		return nil, err
 	}
 	b := j.Status
-	s := statusSnapshot{Version: 1, Repo: p.Repo, Issue: p.Issue, SessionID: b.SessionID,
+	s := statusSnapshot{Version: 2, Language: p.CollaborationLanguage, Repo: p.Repo, Issue: p.Issue, SessionID: b.SessionID,
 		PolicySHA: j.PolicySHA, Phase: "STARTING", HeartbeatAt: nowStamp(),
-		PolicyExpiresAt: p.Expires.UTC().Format(time.RFC3339)}
+		PolicyExpiresAt: p.Expires.UTC().Format(time.RFC3339), MaxTasks: p.MaxTasks}
 	all, err := api.comments(ctx)
 	if err != nil {
 		return nil, errStatusUnavailable
@@ -328,13 +335,19 @@ func (o *liveObserver) setPhase(ctx context.Context, j *Journal, phase string, t
 		}
 	}
 	if t == nil {
-		s.TaskID, s.BaseSHA, s.StartedAt = "", "", ""
+		s.TaskID, s.BaseSHA, s.StartedAt, s.TaskProfile, s.TaskCommentID = "", "", "", "", 0
 	} else {
 		if s.TaskID != t.ID || s.StartedAt == "" {
 			s.StartedAt = nowStamp()
-			s.BaseSHA = ""
+			s.BaseSHA, s.TaskProfile, s.TaskCommentID = "", "", 0
 		}
 		s.TaskID = t.ID
+		if t.CommentID > 0 {
+			s.TaskCommentID = t.CommentID
+		}
+		if t.Profile != "" {
+			s.TaskProfile = t.Profile
+		}
 		if t.BaseSHA != "" {
 			s.BaseSHA = t.BaseSHA
 		}

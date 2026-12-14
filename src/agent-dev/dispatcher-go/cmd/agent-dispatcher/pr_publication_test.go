@@ -34,7 +34,7 @@ func (f *fakePRRemote) pushAdvance(_ context.Context, _ Policy, a PRAdvance) err
 		f.head = a.NewSHA
 	}
 	if f.lost {
-		return errors.New("lost response")
+		return advanceFailure("PUSH_CLI_EXIT")
 	}
 	return nil
 }
@@ -52,7 +52,7 @@ func publicationFixture(t *testing.T) (string, Policy, *Journal, string) {
 	p.ApprovedHeads = nil
 	p.ApprovedBranches = []string{"feat/work"}
 	p.MaxTasks = 4
-	p.PRPublication = &PRPublication{PR: 101, Branch: "feat/work", Base: "main", Profile: "develop"}
+	p.PRPublication = &PRPublication{PR: 101, Branch: "feat/work", Base: "main", Profiles: []string{"develop"}}
 	worker := filepath.Join(filepath.Dir(dir), "pr-worker")
 	script := "#!/bin/sh\nset -eu\nprintf 'edit\\n' >> README.md\n" +
 		"printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1,\"result\":\"candidate report\"}'\n"
@@ -79,10 +79,10 @@ func prTaskComment(p Policy, head, id, profile string, n int64) Comment {
 	}
 	c := catalogComment(p, head, profile, prompt)
 	var fields map[string]any
-	_ = json.Unmarshal([]byte(strings.TrimPrefix(c.Body, taskMarker)), &fields)
+	_ = json.Unmarshal(fixtureMetadata(c.Body, taskMarker), &fields)
 	fields["branch"], fields["task_id"] = p.PRPublication.Branch, id
 	body, _ := json.Marshal(fields)
-	c.ID, c.Body = n, taskMarker+string(body)
+	c.ID, c.Body = n, joinComment(taskMarker, body, fixturePrompt(c.Body))
 	return c
 }
 
@@ -137,12 +137,18 @@ func TestPRAdvanceLostResponseNeverRepushes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !committed && j.Records[taskID].State != "ADVANCING" {
-				t.Fatal("missing durable intent")
+			if !committed {
+				r := j.Records[taskID]
+				if r.State != "ADVANCING" || r.Failure == nil || r.Failure.Reason != "PUSH_CLI_EXIT" {
+					t.Fatal("missing durable intent or push diagnostic", r.Failure)
+				}
 			}
 			_, err = runCycle(context.Background(), dir, p, j, api, execute)
 			if (err == nil) != committed || api.pushes != 1 {
 				t.Fatal("unexpected mutation retry", err, api.pushes)
+			}
+			if !committed && j.Records[taskID].Failure.Reason != "PUSH_CLI_EXIT" {
+				t.Fatal("original push diagnostic lost during reconciliation")
 			}
 		})
 	}
@@ -327,5 +333,30 @@ func TestAdvanceGitConfigWithAppWrapperMappings(t *testing.T) {
 	}
 	if err := check(); err != nil {
 		t.Fatal("clean effective configuration rejected", err)
+	}
+}
+
+func TestPRPublicationMultipleApprovedProfiles(t *testing.T) {
+	_, p, _, head := publicationFixture(t)
+	p.Profiles["develop-alt"] = p.Profiles["develop"]
+	p.Profiles["unapproved"] = p.Profiles["develop"]
+	p.PRPublication.Profiles = []string{"develop", "develop-alt"}
+	if err := validatePRPublication(p); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range p.PRPublication.Profiles {
+		task, err := parseTask(prTaskComment(p, head, taskID, name, 101), p, head, time.Now())
+		if err != nil || !publicationTask(p, task) {
+			t.Fatal("approved profile rejected", name, err)
+		}
+	}
+	if _, err := parseTask(prTaskComment(p, head, taskID, "unapproved", 101), p, head, time.Now()); err == nil {
+		t.Fatal("unapproved development profile accepted")
+	}
+	for _, names := range [][]string{{"develop", "develop"}, {"develop", "check"}, {"unknown"}} {
+		p.PRPublication.Profiles = names
+		if validatePRPublication(p) == nil {
+			t.Fatal("invalid publication profile list accepted", names)
+		}
 	}
 }

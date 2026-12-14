@@ -5,6 +5,9 @@
     "ghcr.io/vnzzzz/agentic-development-toolkit/agent-dev:1": {}
   },
   "remoteUser": "vscode",
+  "runArgs": [
+    "--security-opt=seccomp=unconfined"
+  ],
   "updateContentCommand": "bash .devcontainer/setup-go.sh && npm install --global @devcontainers/cli@0.88.0",
   "customizations": {
     "vscode": {
@@ -23,6 +26,9 @@
         "golang.Go"
       ]
     }
+  },
+  "containerEnv": {
+    "AGENT_GITHUB_APP_STORAGE": "persistent"
   },
   "remoteEnv": {
     "PATH": "/home/vscode/.local/share/toolkit-go/current/bin:${containerEnv:PATH}",

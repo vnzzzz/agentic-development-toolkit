@@ -73,6 +73,9 @@ func (g github) verify(ctx context.Context) error {
 	if scope.Count != 1 || len(scope.Repos) != 1 || scope.Repos[0].Name != p.Repo {
 		return errors.New("installation scope mismatch")
 	}
+	if p.PRPublication != nil {
+		return verifyPublicationPermissions(ctx, p)
+	}
 	return nil
 }
 
@@ -118,10 +121,8 @@ func resultTask(c Comment, p Policy) (string, error) {
 	if c.User.ID != p.Publisher || !strings.HasPrefix(c.Body, resultMarker) {
 		return "", nil
 	}
-	var r struct {
-		TaskID string `json:"task_id"`
-	}
-	if err := json.Unmarshal([]byte(strings.TrimPrefix(c.Body, resultMarker)), &r); err != nil || !idRE.MatchString(r.TaskID) ||
+	r, err := parseResultMetadata(c.Body)
+	if err != nil || r.Repo != p.Repo || !idRE.MatchString(r.TaskID) ||
 		c.ID < 1 || c.IssueURL != issueURL(p) || c.Created == "" || c.Created != c.Updated {
 		return "", errors.New("invalid publisher record")
 	}
@@ -249,7 +250,7 @@ func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote,
 	return runObservedCycle(ctx, dir, p, j, api, launch, nil)
 }
 
-func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote, launch func(context.Context, Policy, Task) (Terminal, error), obs *liveObserver) (bool, error) {
+func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote, launch func(context.Context, Policy, Task) (Terminal, error), obs *liveObserver) (worked bool, runErr error) {
 	if ctx.Err() != nil || !allowed(dir, p) {
 		return false, errStopped
 	}
@@ -260,11 +261,18 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 		case "ADVANCING":
 			started := time.Now()
 			if err := reconcileAdvance(ctx, dir, publicationForRecord(p, j, r), j, r, api); err != nil {
+				// Preserve the original mutation diagnostic on read-only reconciliation.
+				if r.Failure != nil {
+					return false, err
+				}
 				return false, recordFailure(dir, j, r.TaskID, "PR_ADVANCE", err, ctx.Err(), time.Since(started))
 			}
 			r = j.Records[r.TaskID]
 			fallthrough
 		case "READY", "PUBLISHING":
+			defer func() {
+				notifyTaskFinished(ctx, dir, p, api, j.Records[r.TaskID], runErr)
+			}()
 			started := time.Now()
 			if err := obs.phase(ctx, j, "PUBLISHING", &Task{ID: r.TaskID}, ""); err != nil {
 				return false, recordFailure(dir, j, r.TaskID, "PUBLISHING_STATUS", err, ctx.Err(), time.Since(started))
@@ -347,6 +355,10 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 	}
 	taskDeadlineCtx, cancel := context.WithDeadline(ctx, t.Expires)
 	defer cancel()
+	defer func() {
+		notifyTaskFinished(ctx, dir, p, api, j.Records[t.ID], runErr)
+	}()
+	notifyTaskReaction(taskDeadlineCtx, dir, p, api, t.CommentID, "eyes")
 	taskCtx := taskDeadlineCtx
 	workerPolicy := p
 	var terminal Terminal
@@ -389,6 +401,7 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 		err = obs.phase(taskCtx, j, "RUNNING", t, "")
 	}
 	if err == nil && taskCtx.Err() == nil && allowed(dir, p) {
+		notifyTaskReaction(taskDeadlineCtx, dir, p, api, t.CommentID, "rocket")
 		if p.PreparationSeconds > 0 {
 			// The explicit local preparation budget does not extend absolute
 			// task/session expiry. Execution still has its original bound.
@@ -397,7 +410,11 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 			defer cancelExecution()
 		}
 		stage = "EXECUTE"
-		terminal, err = launch(taskCtx, workerPolicy, *t)
+		if taskCtx.Err() == nil && allowed(dir, p) {
+			terminal, err = launch(taskCtx, workerPolicy, *t)
+		} else {
+			err = errStopped
+		}
 	} else if err == nil {
 		err = errStopped
 	}
@@ -432,44 +449,34 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 	outcome := "GOAL_CLI_OK"
 	if terminal.CommandExit != nil {
 		outcome = "COMMAND_EXITED"
-	} else if terminal.Codex {
-		outcome = "CODEX_CLI_OK"
 	} else if terminal.Candidate != nil {
 		outcome = "DEVELOPMENT_NO_CHANGE"
 		if terminal.Candidate.SHA != "" {
 			outcome = "DEVELOPMENT_READY"
 		}
 	}
-	fields := map[string]any{"version": 2, "repo": p.Repo, "task_id": t.ID, "comment_id": t.CommentID,
-		"task_sha256": t.SHA, "profile": t.Profile, "state": "COMPLETED", "outcome": outcome, "num_turns": terminal.Turns,
-		"result_sha256": digest([]byte(terminal.Result)), "base_sha": t.BaseSHA, "policy_sha256": j.PolicySHA}
-	if t.Branch != "" {
-		fields["branch"] = t.Branch
+	selection, err := resolveProfile(p, t.Profile)
+	if err != nil {
+		return false, err
 	}
-	// A completed invocation is execution evidence, not acceptance.
-	// base_sha identifies the admitted input, never a claimed output commit.
-	if terminal.CommandExit != nil {
-		fields["exit_code"] = *terminal.CommandExit
-	}
-	if terminal.Candidate != nil {
-		fields["candidate"] = terminal.Candidate
-	}
+	m := resultMetadata{Version: 3, Repo: p.Repo, TaskID: t.ID, CommentID: t.CommentID,
+		Language: p.CollaborationLanguage, Agent: selection.engine(), RequestedModel: selection.Model, RequestedEffort: selection.Effort,
+		TaskSHA: t.SHA, Profile: t.Profile, State: "COMPLETED", Outcome: outcome, NumTurns: terminal.Turns,
+		ResultSHA: digest([]byte(terminal.Result)), BaseSHA: t.BaseSHA, PolicySHA: j.PolicySHA,
+		Branch: t.Branch, ExitCode: terminal.CommandExit, Candidate: terminal.Candidate}
 	if publicationTask(p, *t) && terminal.Candidate != nil && terminal.Candidate.SHA != "" {
 		r.Advance = &PRAdvance{PR: p.PRPublication.PR, Branch: p.PRPublication.Branch,
 			OldSHA: t.BaseSHA, NewSHA: terminal.Candidate.SHA}
-		fields["pr_advance"] = r.Advance
+		m.Advance = r.Advance
 	}
-	if p.PublishText {
-		fields["result"] = terminal.Result
-	}
-	body, err := json.Marshal(fields)
+	body, err := m.body(p.Issue, p.PublishText, terminal.Result)
 	if err != nil {
 		return false, err
 	}
 	r.State = "READY"
 	r.Outcome = outcome
 	r.Result = terminal.Result
-	r.Body = resultMarker + string(body)
+	r.Body = body
 	if r.Advance != nil {
 		started := time.Now()
 		if err := beginAdvance(taskCtx, dir, p, j, r, *t, *terminal.Candidate, api); err != nil {
@@ -498,8 +505,14 @@ func run(dir string, wait time.Duration) error {
 	return runWithHandshake(dir, wait, nil)
 }
 
-func runWithHandshake(dir string, wait time.Duration, handshake *startupHandshake) (runErr error) {
-	containerLock, err := lockDispatcher()
+func runWithHandshake(dir string, wait time.Duration, handshake *startupHandshake) error {
+	return runWithContainerLock(dir, wait, handshake, lockDispatcher)
+}
+
+// Production entry points always use lockDispatcher. Tests use a private
+// lock directory through this internal seam, without weakening exclusion.
+func runWithContainerLock(dir string, wait time.Duration, handshake *startupHandshake, acquireLock func() (*os.File, error)) (runErr error) {
+	containerLock, err := acquireLock()
 	if err != nil {
 		return err
 	}
@@ -695,7 +708,7 @@ func start(dir string, wait time.Duration) error {
 func policyExample(profile string) (Policy, error) {
 	p := Policy{Version: 2, Repo: "OWNER/REPO", Issue: 1, Author: 1, Publisher: 2,
 		After: 1, Workspace: "/absolute/worktree", Claude: "/absolute/claude",
-		Expires: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), Profile: profile, MaxTasks: 1}
+		Expires: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), Profile: profile, MaxTasks: 1, CollaborationLanguage: "en"}
 	switch profile {
 	case "goal-readonly":
 	case "catalog":
@@ -827,7 +840,7 @@ func cli(args []string) error {
 			"profile": displayedProfile(p), "expires_at": p.Expires, "publish_text": p.PublishText,
 			"policy_sha256": j.PolicySHA, "max_tasks": p.MaxTasks, "records": counts,
 			"lock": lockStatus, "policy_active": allowed(*dir, p), "last_detached_lifecycle": lifecycle,
-			"pr_publication": p.PRPublication, "bound_pr": j.BoundPR, "preparation_seconds": p.PreparationSeconds, "task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p), "live_status": j.Status,
+			"pr_publication": p.PRPublication, "bound_pr": j.BoundPR, "preparation_seconds": p.PreparationSeconds, "task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p), "live_status": j.Status, "collaboration_language": effectiveLanguage(p.CollaborationLanguage),
 		})
 	case "status":
 		if *policy != "" || *wait != 0 {

@@ -9,6 +9,7 @@ usage() {
 Usage:
   agent-github-auth configure <profile> <app-id>
   agent-github-auth status <profile>
+  agent-github-auth permissions <profile>
   agent-github-auth <profile> [-- <command> [args...]]
 
 Examples:
@@ -58,17 +59,14 @@ configure_profile() {
 
 status_profile() {
   local profile=$1
-  local token repository
+  local permissions repository
 
   agent_github_load_profile "$profile"
   agent_github_validate_private_key "$AGENT_GITHUB_KEY_PATH"
   agent_github_current_repo
   repository=$AGENT_GITHUB_REPO_FULL_NAME
   agent_github_bot_identity "$profile"
-  token=$(agent_github_mint_token "$profile" "$repository")
-  if ! agent_github_revoke_token "$token" >/dev/null 2>&1; then
-    agent_github_die 'repository-scoped installation token was minted but could not be revoked'
-  fi
+  permissions=$(agent_github_token_permissions "$profile" "$repository") || exit 1
 
   printf 'Profile: %s\n' "$profile"
   printf 'App: %s (ID %s)\n' "$AGENT_GITHUB_APP_SLUG" "$AGENT_GITHUB_APP_ID"
@@ -76,6 +74,18 @@ status_profile() {
   printf 'Repository: %s\n' "$repository"
   printf 'Private key: %s (validated, mode 0600)\n' "$AGENT_GITHUB_KEY_PATH"
   printf 'Repository-scoped installation token: mint/revoke succeeded\n'
+  printf 'Effective token permissions (selected): %s\n' "$permissions"
+}
+
+permissions_profile() {
+  local profile=$1
+  assert_exclusive_app_credentials
+  agent_github_current_repo
+  if [[ -n ${AGENT_GITHUB_PROFILE:-} ]]; then
+    [[ $AGENT_GITHUB_PROFILE == "$profile" && ${AGENT_GITHUB_REPOSITORY:-} == "$AGENT_GITHUB_REPO_FULL_NAME" ]] ||
+      agent_github_die 'permission probe outside active App scope'
+  fi
+  agent_github_token_permissions "$profile" "$AGENT_GITHUB_REPO_FULL_NAME"
 }
 
 add_git_config() {
@@ -190,6 +200,13 @@ case ${1:-} in
       exit 2
     }
     status_profile "$2"
+    ;;
+  permissions)
+    [[ $# -eq 2 ]] || {
+      usage >&2
+      exit 2
+    }
+    permissions_profile "$2"
     ;;
   -h|--help|help|'')
     usage

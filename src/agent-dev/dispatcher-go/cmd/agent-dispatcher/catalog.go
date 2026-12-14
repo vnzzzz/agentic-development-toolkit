@@ -16,6 +16,9 @@ import (
 // a task. The wire profile field selects one exact name; no remote arguments.
 type ExecutionProfile struct {
 	Mode               string   `json:"mode"`
+	Agent              string   `json:"agent,omitempty"`
+	Model              string   `json:"model,omitempty"`
+	Effort             string   `json:"effort,omitempty"`
 	MaxSeconds         int64    `json:"max_seconds,omitempty"`
 	MaxTurns           int      `json:"max_turns,omitempty"`
 	ValidationCommands []string `json:"validation_commands,omitempty"`
@@ -31,14 +34,25 @@ var profileNameRE = regexp.MustCompile("^[a-z][a-z0-9-]{0,63}$")
 func (s ExecutionProfile) legacy(p Policy) Policy {
 	p.Profiles = nil
 	p.Profile = s.Mode
+	p.Model, p.Effort = s.Model, s.Effort
 	p.MaxSeconds = s.MaxSeconds
 	p.MaxTurns = s.MaxTurns
 	p.ValidationCommands = s.ValidationCommands
 	return p
 }
 
+func (s ExecutionProfile) engine() string {
+	if s.Mode == "command" {
+		return "command"
+	}
+	if s.Agent == "codex" {
+		return "codex"
+	}
+	return "claude"
+}
+
 func (s ExecutionProfile) seconds() int64 {
-	if s.Mode == "command" || s.Mode == "codex-readonly" {
+	if s.Mode == "command" || s.Agent == "codex" {
 		return s.MaxSeconds
 	}
 	return profileSeconds(s.legacy(Policy{}))
@@ -50,7 +64,7 @@ func resolveProfile(p Policy, name string) (ExecutionProfile, error) {
 			return ExecutionProfile{}, errors.New("unknown profile")
 		}
 		return ExecutionProfile{Mode: policyProfile(p), MaxSeconds: p.MaxSeconds,
-			MaxTurns: p.MaxTurns, ValidationCommands: p.ValidationCommands}, nil
+			MaxTurns: p.MaxTurns, ValidationCommands: p.ValidationCommands, Model: p.Model, Effort: p.Effort}, nil
 	}
 	s, ok := p.Profiles[name]
 	if !ok {
@@ -89,7 +103,7 @@ func validateCatalog(p Policy) error {
 		return errors.New("empty execution catalog")
 	}
 	if !sessionMode(p) || len(p.Profiles) > 32 || p.Profile != "" ||
-		p.MaxSeconds != 0 || p.MaxTurns != 0 || len(p.ValidationCommands) != 0 {
+		p.MaxSeconds != 0 || p.MaxTurns != 0 || len(p.ValidationCommands) != 0 || p.Model != "" || p.Effort != "" {
 		return errors.New("catalog requires bounded worktree session and no legacy profile")
 	}
 	for name, s := range p.Profiles {
@@ -108,14 +122,17 @@ func validateCatalog(p Policy) error {
 		} else if len(s.WritePaths) != 0 {
 			return errors.New("write paths require development mode")
 		}
-		if s.Mode == "codex-readonly" {
+		if s.Agent != "" && s.Agent != "claude" && s.Agent != "codex" {
+			return errors.New("unknown local agent")
+		}
+		if s.Agent == "codex" {
 			if err := validateCodexProfile(p, s); err != nil {
 				return err
 			}
 			continue
 		}
 		if s.CodexExecutable != "" || s.CodexHome != "" {
-			return errors.New("Codex fields require codex-readonly mode")
+			return errors.New("Codex fields require Codex development agent")
 		}
 		if s.Mode != "command" {
 			if len(s.Argv) != 0 {
@@ -129,6 +146,9 @@ func validateCatalog(p Policy) error {
 				return errors.New("catalog mode required")
 			}
 			continue
+		}
+		if s.Model != "" || s.Effort != "" || s.Agent != "" {
+			return errors.New("agent, model and effort require an agent profile")
 		}
 		if s.MaxSeconds < 1 || s.MaxSeconds > 14400 || s.MaxTurns != 0 ||
 			len(s.ValidationCommands) != 0 || len(s.Argv) < 1 || len(s.Argv) > 32 ||
@@ -168,7 +188,7 @@ func profileEnv(workspace, source string) ([]string, error) {
 }
 
 func executeCommand(ctx context.Context, p Policy, t Task, s ExecutionProfile, env []string) (Terminal, error) {
-	if t.Prompt != "run" || len(s.Argv) == 0 {
+	if t.Prompt != commandPrompt(t) || len(s.Argv) == 0 {
 		return Terminal{}, errors.New("direct command requires fixed run request")
 	}
 	data, code, err := runCommandExit(ctx, time.Duration(t.Timeout)*time.Second, 16<<20,
@@ -196,6 +216,6 @@ func executeCommand(ctx context.Context, p Policy, t Task, s ExecutionProfile, e
 }
 
 func completedOutcome(outcome string) bool {
-	return outcome == "GOAL_CLI_OK" || outcome == "COMMAND_EXITED" || outcome == "CODEX_CLI_OK" ||
+	return outcome == "GOAL_CLI_OK" || outcome == "COMMAND_EXITED" ||
 		outcome == "DEVELOPMENT_READY" || outcome == "DEVELOPMENT_NO_CHANGE"
 }

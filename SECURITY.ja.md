@@ -44,11 +44,14 @@ GitHub App private keyはcontainer-localな次のpathへ配置します。
 `agent-github-auth` sessionは次をfail-closedで保証します。
 
 - activation時のrepositoryだけにscopeしたInstallation Tokenを発行する。
+- Dispatcherの固定transportは有限の用途別permissionを要求し、発行応答を照合してから使用する。activationとrepository metadata読取はMetadata readのみ、API読取はendpoint別にIssues/Contents/Pull requests readのいずれか、comment APIはIssues writeとPull requests write（Contents権限なし）、Git fetchはContents read、Git pushはContents write、起動・公開前の確認も限定scopeとする。全てMetadata readを含む。Actions/Workflows権限は要求せず、広いtokenへのfallbackはしない。Dispatcher以外の手動wrapper操作はrepository scopeを使用する。Dispatcher profileのoperationは必ず明示的な用途を要求し、scopeなしのprobeはoperatorによる確認に限定する。operatorが明示する`status`・scopeなし`permissions`ではApp全実効権限を確認し即時失効できる。private keyを所持するprocessに対する強制境界ではない。
 - ambient GitHub tokenや保存済みHuman `gh auth` accountと共存しない。
 - `gh`は一時configを使い、`github.com`以外の明示targetをtoken発行前に拒否する。
 - authenticated Git operationは別のAuthorization header / credential helperを検出したらtoken発行前に拒否する。
 - GitHub SSH、interactive credential promptへfallbackしない。
 - GitHub App API通信はuser curl configを読み込まずHTTPSだけを使用する。
+- Bearer headerはcurlの標準入力から渡し、外部processの引数に含めない。`gh`子processには環境変数でtokenを渡すため、同一UIDからの保護ではなく露出削減である。
+- 通常のGit/gh操作後にtoken失効を確認できなくても操作のexit codeは維持し、raw errorやsecretを含まない固定警告を出す。detached lifecycleには観測できたtransport警告件数`revoke_unconfirmed`を保持する。これを理由にremote writeを再実行しない。preflight失効はfail-closedのまま。強制終了時はcleanupできない場合がある。
 
 これらはcredentialの誤利用を防ぐworkflow guardであり、同一user processをsandboxする機構ではありません。Agent processはprivate keyを読めるため、private key compromise時の最終的なrepository boundaryはGitHub App installation scopeです。runtime tokenのrepository scopeはdefense-in-depthです。
 

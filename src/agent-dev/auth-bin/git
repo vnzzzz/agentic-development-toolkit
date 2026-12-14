@@ -139,6 +139,15 @@ assert_safe_git_urls() {
 resolve_subcommand "$@"
 assert_not_git_alias
 
+purpose=${AGENT_GITHUB_TOKEN_PURPOSE:-}
+if [[ -n $purpose ]]; then
+  [[ $profile == dispatcher ]] || agent_github_die 'scoped Git requires dispatcher profile'
+  case "$purpose:$subcommand" in
+    git-fetch:fetch|git-push:push) ;;
+    *) agent_github_die 'scoped Git command mismatch' ;;
+  esac
+fi
+
 case "$subcommand" in
   fetch|pull|push|ls-remote)
     assert_safe_git_credentials
@@ -148,13 +157,13 @@ case "$subcommand" in
     cleanup() {
       unset AGENT_GITHUB_GIT_TOKEN
       if [[ -n $token ]]; then
-        agent_github_revoke_token "$token" >/dev/null 2>&1 || true
+        agent_github_revoke_after_use "$token"
         token=
       fi
     }
     trap cleanup EXIT
 
-    token=$(agent_github_mint_token "$profile" "$repository")
+    token=$(agent_github_operation_token "$profile" "$repository" "$purpose")
     export AGENT_GITHUB_GIT_TOKEN=$token
 
     set +e

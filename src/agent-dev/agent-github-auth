@@ -9,7 +9,7 @@ usage() {
 Usage:
   agent-github-auth configure <profile> <app-id>
   agent-github-auth status <profile>
-  agent-github-auth permissions <profile>
+  agent-github-auth permissions <profile> [publication-check|api-comment]
   agent-github-auth <profile> [-- <command> [args...]]
 
 Examples:
@@ -66,7 +66,7 @@ status_profile() {
   agent_github_current_repo
   repository=$AGENT_GITHUB_REPO_FULL_NAME
   agent_github_bot_identity "$profile"
-  permissions=$(agent_github_token_permissions "$profile" "$repository") || exit 1
+  permissions=$(agent_github_probe_permissions "$profile" "$repository" "") || exit 1
 
   printf 'Profile: %s\n' "$profile"
   printf 'App: %s (ID %s)\n' "$AGENT_GITHUB_APP_SLUG" "$AGENT_GITHUB_APP_ID"
@@ -78,14 +78,15 @@ status_profile() {
 }
 
 permissions_profile() {
-  local profile=$1
+  local profile=$1 purpose=${2:-}
+  [[ -z $purpose || $purpose == publication-check || $purpose == api-comment ]] || agent_github_die 'invalid permission probe purpose'
   assert_exclusive_app_credentials
   agent_github_current_repo
   if [[ -n ${AGENT_GITHUB_PROFILE:-} ]]; then
     [[ $AGENT_GITHUB_PROFILE == "$profile" && ${AGENT_GITHUB_REPOSITORY:-} == "$AGENT_GITHUB_REPO_FULL_NAME" ]] ||
       agent_github_die 'permission probe outside active App scope'
   fi
-  agent_github_token_permissions "$profile" "$AGENT_GITHUB_REPO_FULL_NAME"
+  agent_github_probe_permissions "$profile" "$AGENT_GITHUB_REPO_FULL_NAME" "$purpose"
 }
 
 add_git_config() {
@@ -129,7 +130,7 @@ assert_exclusive_app_credentials() {
 activate_profile() {
   local profile=$1
   shift
-  local token shell_bin repository
+  local token shell_bin repository purpose=
 
   assert_exclusive_app_credentials
   agent_github_load_profile "$profile"
@@ -142,7 +143,9 @@ activate_profile() {
   export AGENT_GITHUB_PROFILE=$profile
   export AGENT_GITHUB_REPOSITORY=$repository
 
-  token=$(agent_github_mint_token "$profile" "$repository")
+  # The dedicated Dispatcher activation does not need any write permission.
+  [[ $profile != dispatcher ]] || purpose=metadata-read
+  token=$(agent_github_operation_token "$profile" "$repository" "$purpose")
   if ! agent_github_revoke_token "$token" >/dev/null 2>&1; then
     agent_github_die 'preflight installation token was minted but could not be revoked'
   fi
@@ -202,11 +205,11 @@ case ${1:-} in
     status_profile "$2"
     ;;
   permissions)
-    [[ $# -eq 2 ]] || {
+    [[ $# -eq 2 || $# -eq 3 ]] || {
       usage >&2
       exit 2
     }
-    permissions_profile "$2"
+    permissions_profile "$2" "${3:-}"
     ;;
   -h|--help|help|'')
     usage

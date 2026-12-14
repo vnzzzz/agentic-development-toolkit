@@ -139,6 +139,83 @@ export AGENT_GITHUB_API_URL=https://example.invalid
 source /usr/local/lib/agent-dev/github-auth-lib.sh
 [[ $AGENT_GITHUB_API_URL == https://api.github.com ]]
 
+# Offline authorization header transport and advisory revocation. Only
+# synthetic fixtures; no network or real credentials.
+(
+  # shellcheck disable=SC2317,SC2329
+  agent_github_curl() {
+    [[ $1 == --header && $2 == @- && $# == 3 && $3 == https://example.invalid ]]
+    local header
+    IFS= read -r header
+    [[ $header == 'Authorization: Bearer fixture-value' ]]
+  }
+  agent_github_authorized_curl fixture-value https://example.invalid
+  # shellcheck disable=SC2317,SC2329
+  agent_github_revoke_token() { return 1; }
+  warning=$(agent_github_revoke_after_use fixture-value 2>&1)
+  [[ $warning == AGENT_GITHUB_TOKEN_REVOCATION_UNCONFIRMED ]]
+  # shellcheck disable=SC2317,SC2329
+  agent_github_revoke_token() { return 0; }
+  [[ -z $(agent_github_revoke_after_use fixture-value 2>&1) ]]
+)
+
+# Offline scoped-token request and response verification. No real token.
+(
+  # shellcheck disable=SC2034,SC2317,SC2329
+  agent_github_load_profile() { AGENT_GITHUB_APP_ID=1; AGENT_GITHUB_KEY_PATH=/fixture; }
+  # shellcheck disable=SC2317,SC2329
+  agent_github_validate_private_key() { :; }
+  # shellcheck disable=SC2317,SC2329
+  agent_github_jwt() { printf '%s\n' fixture-jwt; }
+  # shellcheck disable=SC2317,SC2329
+  agent_github_installation_id() { printf '%s\n' 123; }
+  # shellcheck disable=SC2317,SC2329
+  agent_github_authorized_curl() {
+    local arg request=
+    while (($#)); do
+      arg=$1
+      shift
+      if [[ $arg == --data ]]; then
+        request=$1
+        shift
+      fi
+    done
+    jq -e '.repositories == ["repo"] and .permissions == {metadata:"read",issues:"write",pull_requests:"write"}' <<<"$request" >/dev/null || return 1
+    printf '%s\n' '{"token":"fixture-secret","permissions":{"metadata":"read","issues":"write","pull_requests":"write"}}'
+  }
+  [[ $(agent_github_operation_token dispatcher example/repo api-comment) == fixture-secret ]]
+  if unscoped=$(agent_github_operation_token dispatcher example/repo '' 2>/dev/null); then
+    echo 'ERROR: unscoped Dispatcher operation accepted' >&2
+    exit 1
+  fi
+  [[ -z $unscoped ]]
+  # Each read purpose has only the permission needed by that operation.
+  [[ $(agent_github_permission_scope dispatcher metadata-read) == '{"metadata":"read"}' ]]
+  [[ $(agent_github_permission_scope dispatcher issues-read) == '{"metadata":"read","issues":"read"}' ]]
+  [[ $(agent_github_permission_scope dispatcher contents-read) == '{"metadata":"read","contents":"read"}' ]]
+  [[ $(agent_github_permission_scope dispatcher pull-requests-read) == '{"metadata":"read","pull_requests":"read"}' ]]
+  [[ $(agent_github_permission_scope dispatcher git-fetch) == '{"metadata":"read","contents":"read"}' ]]
+  [[ $(agent_github_permission_scope dispatcher git-push) == '{"metadata":"read","contents":"write"}' ]]
+  [[ $(agent_github_permission_scope dispatcher api-comment) == '{"metadata":"read","issues":"write","pull_requests":"write"}' ]]
+  [[ $(agent_github_permission_scope dispatcher publication-check) == '{"metadata":"read","contents":"write","issues":"write","pull_requests":"write"}' ]]
+  [[ -z $(agent_github_permission_scope claude '') ]]
+  if (agent_github_permission_scope claude api-comment) >/dev/null 2>&1; then
+    echo 'ERROR: non-Dispatcher scope accepted' >&2
+    exit 1
+  fi
+  # shellcheck disable=SC2317,SC2329
+  agent_github_authorized_curl() {
+    printf '%s\n' '{"token":"fixture-secret","permissions":{"metadata":"read","issues":"write","pull_requests":"write","contents":"write"}}'
+  }
+  # shellcheck disable=SC2317,SC2329
+  agent_github_revoke_token() { [[ $1 == fixture-secret ]]; }
+  if scoped=$(agent_github_operation_token dispatcher example/repo api-comment 2>/dev/null); then
+    echo 'ERROR: unexpectedly broad token accepted' >&2
+    exit 1
+  fi
+  [[ -z $scoped ]]
+)
+
 # Offline effective permission projection: no raw token or unexpected fields.
 (
   # Called indirectly by the installed library's permission probe.
@@ -148,12 +225,12 @@ source /usr/local/lib/agent-dev/github-auth-lib.sh
   }
   # shellcheck disable=SC2317,SC2329
   agent_github_revoke_token() { [[ $1 == fixture-secret ]]; }
-  permissions=$(agent_github_token_permissions dispatcher example/repo)
+  permissions=$(agent_github_probe_permissions dispatcher example/repo '')
   jq -e '.contents == "" and .pull_requests == "read" and .metadata == "read" and .issues == "write" and .actions == "" and (keys | length == 5)' <<<"$permissions" >/dev/null
   [[ $permissions != *fixture-secret* ]]
   # shellcheck disable=SC2317,SC2329
   agent_github_revoke_token() { return 1; }
-  if permissions=$(agent_github_token_permissions dispatcher example/repo 2>/dev/null); then
+  if permissions=$(agent_github_probe_permissions dispatcher example/repo '' 2>/dev/null); then
     echo 'ERROR: permission probe accepted failed revocation' >&2
     exit 1
   fi

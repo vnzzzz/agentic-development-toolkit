@@ -118,32 +118,38 @@ assert_github_com_command_target() {
 # before the Installation Token exists.
 assert_github_com_command_target "$@"
 
+purpose=${AGENT_GITHUB_TOKEN_PURPOSE:-}
+if [[ -n $purpose ]]; then
+  [[ $profile == dispatcher && ${1:-} == api && ${2:-} == --hostname &&
+    ${3:-} == github.com && ${4:-} == --method ]] || agent_github_die 'scoped API command mismatch'
+  case "$purpose:${5:-}" in
+    metadata-read:GET|issues-read:GET|contents-read:GET|pull-requests-read:GET|api-comment:POST|api-comment:PATCH) ;;
+    *) agent_github_die 'scoped API method mismatch' ;;
+  esac
+fi
+
 config_dir=$(mktemp -d "${TMPDIR:-/tmp}/agent-github-gh.XXXXXX")
 chmod 0700 "$config_dir"
 token=
 cleanup() {
   if [[ -n $token ]]; then
-    agent_github_revoke_token "$token" >/dev/null 2>&1 || true
+    agent_github_revoke_after_use "$token"
     token=
   fi
   rm -rf "$config_dir"
 }
 trap cleanup EXIT
 
-token=$(agent_github_mint_token "$profile" "$repository")
+token=$(agent_github_operation_token "$profile" "$repository" "$purpose")
 set +e
-env \
-  -u GITHUB_TOKEN \
-  -u GH_ENTERPRISE_TOKEN \
-  -u GITHUB_ENTERPRISE_TOKEN \
-  -u GH_DEBUG \
-  -u DEBUG \
-  GH_TOKEN="$token" \
-  GH_HOST=github.com \
-  GH_REPO="$repository" \
-  GH_CONFIG_DIR="$config_dir" \
-  GH_PROMPT_DISABLED=1 \
-  "$real_gh" "$@"
+# Export inside a subshell rather than passing GH_TOKEN as an argument
+# to an external env process. The real gh still needs the token in its env.
+(
+  unset GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GH_DEBUG DEBUG
+  export GH_TOKEN="$token" GH_HOST=github.com GH_REPO="$repository"
+  export GH_CONFIG_DIR="$config_dir" GH_PROMPT_DISABLED=1
+  exec "$real_gh" "$@"
+)
 status=$?
 set -e
 

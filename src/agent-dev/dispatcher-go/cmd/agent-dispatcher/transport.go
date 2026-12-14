@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -23,18 +25,42 @@ type transportFailure struct {
 func (f *transportFailure) Error() string { return f.Method + "_" + f.Reason }
 
 type transportSummary struct {
-	Attempts    int64             `json:"attempts"`
-	Reads       int64             `json:"reads"`
-	Writes      int64             `json:"writes"`
-	Retries     int64             `json:"retries"`
-	Failures    int64             `json:"failures"`
-	ElapsedMS   int64             `json:"elapsed_ms"`
-	LastFailure *transportFailure `json:"last_failure,omitempty"`
+	Attempts          int64             `json:"attempts"`
+	Reads             int64             `json:"reads"`
+	Writes            int64             `json:"writes"`
+	Retries           int64             `json:"retries"`
+	Failures          int64             `json:"failures"`
+	ElapsedMS         int64             `json:"elapsed_ms"`
+	RevokeUnconfirmed int64             `json:"revoke_unconfirmed,omitempty"`
+	LastFailure       *transportFailure `json:"last_failure,omitempty"`
 }
 
 type transportStats struct {
 	mu sync.Mutex
 	s  transportSummary
+}
+
+// Fixed authenticated transport only. Preserve trusted proxy and Git auth
+// configuration but suppress diagnostic paths that may record credentials.
+// Trace2 destinations can also come from Git config, so override them.
+func dispatcherTransportEnv(purpose string) []string {
+	var env []string
+	for _, entry := range os.Environ() {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(key, "GIT_TRACE") {
+			continue
+		}
+		switch key {
+		case "AGENT_GITHUB_TOKEN_PURPOSE", "GIT_CURL_VERBOSE", "GH_DEBUG", "DEBUG", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS":
+			continue
+		}
+		env = append(env, entry)
+	}
+	env = append(env, "GIT_TRACE2=0", "GIT_TRACE2_EVENT=0", "GIT_TRACE2_PERF=0")
+	if purpose != "" {
+		env = append(env, "AGENT_GITHUB_TOKEN_PURPOSE="+purpose)
+	}
+	return env
 }
 
 func (s *transportStats) snapshot() *transportSummary {
@@ -45,6 +71,16 @@ func (s *transportStats) snapshot() *transportSummary {
 	defer s.mu.Unlock()
 	copy := s.s
 	return &copy
+}
+
+// Count advisory revocation failures separately from operation failures.
+func (s *transportStats) recordRevocation() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.s.RevokeUnconfirmed++
 }
 
 func (s *transportStats) record(method string, retry bool, elapsed time.Duration, err error) {
@@ -138,7 +174,7 @@ func validTransportSummary(s *transportSummary) bool {
 	if s == nil {
 		return true
 	}
-	if s.Attempts < 0 || s.Reads < 0 || s.Writes < 0 || s.Reads > s.Attempts ||
+	if s.RevokeUnconfirmed < 0 || s.Attempts < 0 || s.Reads < 0 || s.Writes < 0 || s.Reads > s.Attempts ||
 		s.Writes != s.Attempts-s.Reads || s.Retries < 0 || s.Retries > s.Reads ||
 		s.Failures < 0 || s.Failures > s.Attempts || s.ElapsedMS < 0 {
 		return false

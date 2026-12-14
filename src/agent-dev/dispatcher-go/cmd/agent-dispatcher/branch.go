@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -122,7 +121,7 @@ func (g github) acquireBranch(ctx context.Context, p Policy, t Task) error {
 		return branchFailure("BRANCH_VERIFY")
 	}
 	var ref branchReference
-	if err := g.call(ctx, nil, &ref, "--method", "GET", "repos/"+p.Repo+"/git/ref/heads/"+t.Branch); err != nil {
+	if err := g.call(ctx, "contents-read", nil, &ref, "--method", "GET", "repos/"+p.Repo+"/git/ref/heads/"+t.Branch); err != nil {
 		return branchFailure("BRANCH_READ_REF")
 	}
 	// Reuse the existing App Git wrapper for the single explicit network
@@ -131,16 +130,18 @@ func (g github) acquireBranch(ctx context.Context, p Policy, t Task) error {
 	git := func(ctx context.Context, mode string, args ...string) ([]byte, error) {
 		path := realGit
 		protocol := ""
+		purpose := ""
 		if mode == "fetch" {
 			path = appGit
 			protocol = "https"
+			purpose = "git-fetch"
 		}
-		env := append(os.Environ(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="+protocol,
+		env := append(dispatcherTransportEnv(purpose), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL="+protocol,
 			"GIT_NO_REPLACE_OBJECTS=1", "GIT_TERMINAL_PROMPT=0")
 		prefix := []string{"--no-optional-locks", "-C", p.Workspace,
 			"-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false",
 			"-c", "http.followRedirects=false", "-c", "http.sslVerify=true"}
-		return runCommand(ctx, 120*time.Second, 16<<20, p.Workspace, env, nil, path, append(prefix, args...)...)
+		return runCommandWithNotice(ctx, 120*time.Second, 16<<20, p.Workspace, env, nil, path, g.stats.recordRevocation, append(prefix, args...)...)
 	}
 	return fetchBranch(ctx, p, t, ref, git)
 }

@@ -323,3 +323,50 @@ func TestContainerLockChildHelper(t *testing.T) {
 		t.Fatal("another process acquired the container lock")
 	}
 }
+
+func TestDetachedPreflightFailurePersistsHalted(t *testing.T) {
+	old, p, _, head := fixture(t)
+	p.ApprovedHeads = []string{head}
+	p.MaxTasks = 1
+	dir := old + "-halted"
+	if err := initState(dir, p); err != nil {
+		t.Fatal(err)
+	}
+	_, j, err := loadState(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(executable, "-test.run=^TestDetachedHaltedChildHelper$")
+	cmd.Env = append(os.Environ(), "DISPATCHER_TEST_HALTED="+dir, "AGENT_GITHUB_PROFILE=")
+	if err := launchDetached(cmd, 5*time.Second); err == nil {
+		t.Fatal("failed authentication accepted as readiness")
+	}
+	state, err := readLifecycle(dir, j.PolicySHA)
+	if err != nil || state == nil || state.Phase != "HALTED" || state.EndedAt.IsZero() {
+		t.Fatal("failed startup did not persist terminal lifecycle", state, err)
+	}
+}
+
+func TestDetachedHaltedChildHelper(t *testing.T) {
+	dir := os.Getenv("DISPATCHER_TEST_HALTED")
+	if dir == "" {
+		return
+	}
+	h, err := inheritedHandshake()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.close()
+	// No network: the deliberately missing App profile fails verification.
+	t.Setenv("AGENT_GITHUB_PROFILE", "")
+	err = runWithContainerLock(dir, time.Minute, h, func() (*os.File, error) {
+		return lockDispatcherAt(filepath.Join(dir, "test-container-lock"))
+	})
+	if err == nil || err.Error() != "dedicated App session required" {
+		t.Fatal("unexpected preflight result", err)
+	}
+}

@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"os"
 	"strings"
 	"time"
 )
@@ -239,11 +238,11 @@ func (g github) prHead(ctx context.Context, p Policy) (string, error) {
 	var repo struct {
 		DefaultBranch string `json:"default_branch"`
 	}
-	if err := g.call(ctx, nil, &repo, "--method", "GET", "repos/"+p.Repo); err != nil {
+	if err := g.call(ctx, "metadata-read", nil, &repo, "--method", "GET", "repos/"+p.Repo); err != nil {
 		return "", err
 	}
 	var ref branchReference
-	if err := g.call(ctx, nil, &ref, "--method", "GET", "repos/"+p.Repo+"/git/ref/heads/"+q.Branch); err != nil {
+	if err := g.call(ctx, "contents-read", nil, &ref, "--method", "GET", "repos/"+p.Repo+"/git/ref/heads/"+q.Branch); err != nil {
 		return "", err
 	}
 	if q.PR == 0 {
@@ -254,7 +253,7 @@ func (g github) prHead(ctx context.Context, p Policy) (string, error) {
 		return ref.Object.SHA, nil
 	}
 	var pr prInfo
-	if err := g.call(ctx, nil, &pr, "--method", "GET", "repos/"+p.Repo+"/pulls/"+decimal(q.PR)); err != nil {
+	if err := g.call(ctx, "pull-requests-read", nil, &pr, "--method", "GET", "repos/"+p.Repo+"/pulls/"+decimal(q.PR)); err != nil {
 		return "", err
 	}
 	return validatePRHead(p, pr, ref, repo.DefaultBranch)
@@ -297,7 +296,7 @@ func (g github) pushAdvance(ctx context.Context, p Policy, a PRAdvance) error {
 	}
 	// Refuse URL rewrites except the two harmless SSH-only mappings installed
 	// by the App wrapper, and refuse all configured push options.
-	env := append(os.Environ(), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=https",
+	env := append(dispatcherTransportEnv("git-push"), "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=https",
 		"GIT_NO_REPLACE_OBJECTS=1", "GIT_TERMINAL_PROMPT=0")
 	prefix := []string{"--no-optional-locks", "-C", p.Workspace,
 		"-c", "core.hooksPath=/dev/null", "-c", "submodule.recurse=false",
@@ -309,7 +308,7 @@ func (g github) pushAdvance(ctx context.Context, p Policy, a PRAdvance) error {
 	// Explicit old SHA lease is CAS, not permission to rewrite ancestry.
 	// The candidate raw-parent check happened before durable intent.
 	args := append(prefix, advancePushArgs("https://github.com/"+p.Repo+".git", a)...)
-	_, code, err := runCommandExit(ctx, 120*time.Second, 16<<20, p.Workspace, env, nil, appGit, args...)
+	_, code, err := runCommandExitWithNotice(ctx, 120*time.Second, 16<<20, p.Workspace, env, nil, appGit, g.stats.recordRevocation, args...)
 	if err != nil {
 		return advanceFailure("PUSH_PROCESS_UNCERTAIN")
 	}

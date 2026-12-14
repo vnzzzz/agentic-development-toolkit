@@ -24,7 +24,7 @@ func validatePublicationPermissions(data []byte) error {
 	if p.Contents != "write" {
 		return advanceFailure("APP_PERMISSION_MISSING_CONTENTS")
 	}
-	if p.PullRequests != "read" && p.PullRequests != "write" {
+	if p.PullRequests != "write" {
 		return advanceFailure("APP_PERMISSION_MISSING_PULL_REQUESTS")
 	}
 	if p.Metadata != "read" {
@@ -33,7 +33,7 @@ func validatePublicationPermissions(data []byte) error {
 	if p.Issues != "write" {
 		return advanceFailure("APP_PERMISSION_MISSING_ISSUES")
 	}
-	if p.PullRequests != "read" || p.Actions != "" {
+	if p.Actions != "" {
 		return advanceFailure("APP_PERMISSIONS_UNAVAILABLE")
 	}
 	return nil
@@ -59,7 +59,7 @@ func verifyPublicationPermissions(ctx context.Context, p Policy) error {
 func validateCommentPermissions(data []byte) error {
 	var p publicationPermissions
 	if err := decodeStrict(data, &p); err != nil || p.Issues != "write" || p.Metadata != "read" ||
-		p.Contents != "" || p.PullRequests != "" || p.Actions != "" {
+		p.Contents != "" || p.PullRequests != "write" || p.Actions != "" {
 		return advanceFailure("APP_PERMISSIONS_UNAVAILABLE")
 	}
 	return nil

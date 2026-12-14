@@ -44,7 +44,7 @@ GitHub App private keyはcontainer-localな次のpathへ配置します。
 `agent-github-auth` sessionは次をfail-closedで保証します。
 
 - activation時のrepositoryだけにscopeしたInstallation Tokenを発行する。
-- Dispatcherの固定transportは有限の用途別permissionを要求し、発行応答を照合してから使用する。activationとrepository metadata読取はMetadata readのみ、API読取はendpoint別にIssues/Contents/Pull requests readのいずれか、comment APIはIssues write、Git fetchはContents read、Git pushはContents write、起動・公開前の確認も限定scopeとする。全てMetadata readを含む。Actions/Workflows権限は要求せず、広いtokenへのfallbackはしない。Dispatcher以外の手動wrapper操作はrepository scopeを使用する。Dispatcher profileのoperationは必ず明示的な用途を要求し、scopeなしのprobeはoperatorによる確認に限定する。operatorが明示する`status`・scopeなし`permissions`ではApp全実効権限を確認し即時失効できる。private keyを所持するprocessに対する強制境界ではない。
+- Dispatcherの固定transportは有限の用途別permissionを要求し、発行応答を照合してから使用する。activationとrepository metadata読取はMetadata readのみ、API読取はendpoint別にIssues/Contents/Pull requests readのいずれか、comment APIはIssues writeとPull requests write（Contents権限なし）、Git fetchはContents read、Git pushはContents write、起動・公開前の確認も限定scopeとする。全てMetadata readを含む。Actions/Workflows権限は要求せず、広いtokenへのfallbackはしない。Dispatcher以外の手動wrapper操作はrepository scopeを使用する。Dispatcher profileのoperationは必ず明示的な用途を要求し、scopeなしのprobeはoperatorによる確認に限定する。operatorが明示する`status`・scopeなし`permissions`ではApp全実効権限を確認し即時失効できる。private keyを所持するprocessに対する強制境界ではない。
 - ambient GitHub tokenや保存済みHuman `gh auth` accountと共存しない。
 - `gh`は一時configを使い、`github.com`以外の明示targetをtoken発行前に拒否する。
 - authenticated Git operationは別のAuthorization header / credential helperを検出したらtoken発行前に拒否する。

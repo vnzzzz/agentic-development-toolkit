@@ -180,8 +180,8 @@ source /usr/local/lib/agent-dev/github-auth-lib.sh
         shift
       fi
     done
-    jq -e '.repositories == ["repo"] and .permissions == {metadata:"read",issues:"write"}' <<<"$request" >/dev/null || return 1
-    printf '%s\n' '{"token":"fixture-secret","permissions":{"metadata":"read","issues":"write"}}'
+    jq -e '.repositories == ["repo"] and .permissions == {metadata:"read",issues:"write",pull_requests:"write"}' <<<"$request" >/dev/null || return 1
+    printf '%s\n' '{"token":"fixture-secret","permissions":{"metadata":"read","issues":"write","pull_requests":"write"}}'
   }
   [[ $(agent_github_operation_token dispatcher example/repo api-comment) == fixture-secret ]]
   if unscoped=$(agent_github_operation_token dispatcher example/repo '' 2>/dev/null); then
@@ -196,6 +196,8 @@ source /usr/local/lib/agent-dev/github-auth-lib.sh
   [[ $(agent_github_permission_scope dispatcher pull-requests-read) == '{"metadata":"read","pull_requests":"read"}' ]]
   [[ $(agent_github_permission_scope dispatcher git-fetch) == '{"metadata":"read","contents":"read"}' ]]
   [[ $(agent_github_permission_scope dispatcher git-push) == '{"metadata":"read","contents":"write"}' ]]
+  [[ $(agent_github_permission_scope dispatcher api-comment) == '{"metadata":"read","issues":"write","pull_requests":"write"}' ]]
+  [[ $(agent_github_permission_scope dispatcher publication-check) == '{"metadata":"read","contents":"write","issues":"write","pull_requests":"write"}' ]]
   [[ -z $(agent_github_permission_scope claude '') ]]
   if (agent_github_permission_scope claude api-comment) >/dev/null 2>&1; then
     echo 'ERROR: non-Dispatcher scope accepted' >&2
@@ -203,7 +205,7 @@ source /usr/local/lib/agent-dev/github-auth-lib.sh
   fi
   # shellcheck disable=SC2317,SC2329
   agent_github_authorized_curl() {
-    printf '%s\n' '{"token":"fixture-secret","permissions":{"metadata":"read","issues":"write","contents":"write"}}'
+    printf '%s\n' '{"token":"fixture-secret","permissions":{"metadata":"read","issues":"write","pull_requests":"write","contents":"write"}}'
   }
   # shellcheck disable=SC2317,SC2329
   agent_github_revoke_token() { [[ $1 == fixture-secret ]]; }

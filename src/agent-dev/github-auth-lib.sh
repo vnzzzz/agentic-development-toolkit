@@ -242,9 +242,11 @@ agent_github_permission_scope() {
     issues-read) printf '%s\n' '{"metadata":"read","issues":"read"}' ;;
     contents-read|git-fetch) printf '%s\n' '{"metadata":"read","contents":"read"}' ;;
     pull-requests-read) printf '%s\n' '{"metadata":"read","pull_requests":"read"}' ;;
-    api-comment) printf '%s\n' '{"metadata":"read","issues":"write"}' ;;
+    # Issue and PR conversations share the comment API. Live PR POST
+    # rejected Issues-only scope; include Pull requests write, not Contents.
+    api-comment) printf '%s\n' '{"metadata":"read","issues":"write","pull_requests":"write"}' ;;
     git-push) printf '%s\n' '{"metadata":"read","contents":"write"}' ;;
-    publication-check) printf '%s\n' '{"metadata":"read","contents":"write","issues":"write","pull_requests":"read"}' ;;
+    publication-check) printf '%s\n' '{"metadata":"read","contents":"write","issues":"write","pull_requests":"write"}' ;;
     *) agent_github_die 'unknown Dispatcher token purpose' ;;
   esac
 }

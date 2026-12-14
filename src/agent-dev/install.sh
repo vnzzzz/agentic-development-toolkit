@@ -32,10 +32,10 @@ esac
 dispatcher_dir="$SCRIPT_DIR/dispatcher-bin"
 # The binaries are built and packaged by the existing Feature CI/release workflow.
 # Never download a mutable executable or compile Go in a consumer container.
-if [[ ! -f "$dispatcher_dir/SHA256SUMS" || ! -f "$dispatcher_dir/agent-dispatcher-$dispatcher_arch" ||
-      ! -f "$dispatcher_dir/gitleaks-$dispatcher_arch" || ! -f "$dispatcher_dir/GITLEAKS_LICENSE" ||
-      ! -f "$dispatcher_dir/GITLEAKS_VERSION" ]] ||
-   ! (cd "$dispatcher_dir" && sha256sum --check --strict --quiet SHA256SUMS); then
+# Require the complete canonical manifest, not just whichever entries it lists.
+if ! (cd "$dispatcher_dir" &&
+  sha256sum agent-dispatcher-amd64 agent-dispatcher-arm64 gitleaks-amd64 gitleaks-arm64 GITLEAKS_LICENSE GITLEAKS_VERSION |
+    cmp -s - SHA256SUMS); then
   echo "ERROR: Dispatcher package missing or invalid. For local source tests run make dispatcher-build." >&2
   exit 1
 fi

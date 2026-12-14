@@ -425,10 +425,14 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 			if err := transition(dir, j, r); err != nil {
 				return false, err
 			}
-			workerStarted := time.Now()
-			terminal, err = launch(taskCtx, workerPolicy, *t)
-			wall := time.Since(workerStarted).Milliseconds()
-			r.Execution = &ExecutionEvidence{WallMS: &wall, ExitCode: terminal.CommandExit}
+			if taskCtx.Err() == nil && allowed(dir, p) {
+				workerStarted := time.Now()
+				terminal, err = launch(taskCtx, workerPolicy, *t)
+				wall := time.Since(workerStarted).Milliseconds()
+				r.Execution = &ExecutionEvidence{WallMS: &wall, ExitCode: terminal.CommandExit}
+			} else {
+				err = errStopped
+			}
 		} else {
 			err = errStopped
 		}

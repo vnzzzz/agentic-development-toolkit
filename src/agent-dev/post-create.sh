@@ -59,18 +59,20 @@ marketplace_revision() {
   printf '%s\n' "$revision"
 }
 
-# Claude Code 2.1.346 creates a root-level runtime .in_use file in the
+# Claude Code 2.1.346 creates an empty root-level runtime .in_use directory in the
 # installed cache. Allow only that observed difference, only for Claude,
 # with the independently recorded install commit matching the checkout.
 # Do not ignore .in_use elsewhere in either tree.
 plugin_copy_matches() {
   local agent="$1" source="$2" installed="$3" revision="$4" recorded="$5"
-  local source_markers nested_markers
+  local source_markers nested_markers marker_contents
   if diff -qr --no-dereference "$source" "$installed" >/dev/null 2>&1; then
     return 0
   fi
   [[ $agent == Claude && $recorded == "$revision" &&
-     -f $installed/.in_use && ! -L $installed/.in_use ]] || return 1
+     -d $installed/.in_use && ! -L $installed/.in_use ]] || return 1
+  marker_contents=$(find "$installed/.in_use" -mindepth 1 -printf 'x' -quit 2>/dev/null) || return 1
+  [[ -z $marker_contents ]] || return 1
   source_markers=$(find "$source" -name .in_use -print -quit 2>/dev/null) || return 1
   nested_markers=$(find "$installed" -mindepth 2 -name .in_use -print -quit 2>/dev/null) || return 1
   [[ -z $source_markers && -z $nested_markers ]] || return 1

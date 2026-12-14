@@ -19,9 +19,24 @@ result=$(record_skills_evidence Codex 0.177.4 "$tmp/market" 0.20.0 "$tmp/cache")
 [[ $result == "agent-skills Codex: cli_version=0.177.4 marketplace_revision=$sha plugin_version=0.20.0 plugin_revision=$sha" ]]
 # Allow only the observed Claude cache-root runtime marker, with matching
 # installation metadata and otherwise identical source content.
-printf 'runtime marker\n' > "$tmp/cache/.in_use"
+mkdir "$tmp/cache/.in_use"
 result=$(record_skills_evidence Claude 2.1.346 "$tmp/market" 0.20.0 "$tmp/cache" "$sha")
 [[ $result == *"plugin_revision=$sha" ]]
+touch "$tmp/cache/.in_use/.hidden"
+result=$(record_skills_evidence Claude 2.1.346 "$tmp/market" 0.20.0 "$tmp/cache" "$sha")
+[[ $result == *"plugin_revision=unknown" ]]
+rm "$tmp/cache/.in_use/.hidden"
+rmdir "$tmp/cache/.in_use"
+printf 'runtime marker\n' > "$tmp/cache/.in_use"
+result=$(record_skills_evidence Claude 2.1.346 "$tmp/market" 0.20.0 "$tmp/cache" "$sha")
+[[ $result == *"plugin_revision=unknown" ]]
+rm "$tmp/cache/.in_use"
+mkdir "$tmp/empty"
+ln -s "$tmp/empty" "$tmp/cache/.in_use"
+result=$(record_skills_evidence Claude 2.1.346 "$tmp/market" 0.20.0 "$tmp/cache" "$sha")
+[[ $result == *"plugin_revision=unknown" ]]
+rm "$tmp/cache/.in_use"
+mkdir "$tmp/cache/.in_use"
 result=$(record_skills_evidence Claude 2.1.346 "$tmp/market" 0.20.0 "$tmp/cache" '')
 [[ $result == *"plugin_revision=unknown" ]]
 result=$(record_skills_evidence Codex 0.177.4 "$tmp/market" 0.20.0 "$tmp/cache" "$sha")

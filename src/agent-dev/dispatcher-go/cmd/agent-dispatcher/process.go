@@ -391,9 +391,10 @@ func claudeArgs(p Policy, t Task) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		prompt = "Local validation policy: permitted Bash commands are " + string(commands) +
+		prompt = "Local validation policy: explicitly approved validation commands are " + string(commands) +
 			". Issue each requested command verbatim and alone in a separate Bash call. " +
-			"Do not add redirects, pipes, semicolons, &&, echo, wrappers, or other commands. " +
+			"Do not add redirects, pipes, semicolons, &&, echo, wrappers, or other commands to validation invocations. " +
+			"Prefer Read/Glob/Grep for inspection. If Bash is available, use only CLI-native read-only inspection within this worktree or the explicitly approved validation commands. " +
 			"Use tool results to report success or failure; do not retry a denied command or claim unperformed work. " +
 			"Finish with a bounded report, including any blockers.\n\nTask:\n" + t.Prompt
 	}
@@ -413,7 +414,8 @@ func claudeArgs(p Policy, t Task) ([]string, error) {
 	// Native controls only. User settings come from the dedicated
 	// CLAUDE_CONFIG_DIR; project settings, CLAUDE.md and skills of the trusted
 	// repository stay loaded; local settings are not. The inline flag settings
-	// have the highest precedence and switch off hooks and project MCP.
+	// request hook/project MCP disabling and explicitly disable cloud connectors.
+	// Managed settings still take precedence where the CLI specifies.
 	args = append(args, "--setting-sources", "user,project", "--settings", claudeWorkerSettings)
 	args = append(args, "--allowedTools")
 	args = append(args, allowed...)
@@ -422,7 +424,7 @@ func claudeArgs(p Policy, t Task) ([]string, error) {
 }
 
 const (
-	claudeWorkerSettings = `{"disableAllHooks":true,"enableAllProjectMcpServers":false}`
+	claudeWorkerSettings = `{"disableAllHooks":true,"enableAllProjectMcpServers":false,"disableClaudeAiConnectors":true}`
 	// Explicitly empty: with --strict-mcp-config no MCP server is configured.
 	claudeNoMCP = `{"mcpServers":{}}`
 )

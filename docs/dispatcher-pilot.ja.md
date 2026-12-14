@@ -43,7 +43,7 @@ Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。�
 | `goal-readonly`（既定） | Claude Goal、Read | 120秒 |
 | `goal-validation` | 通常の制限付きprint、Read/Glob/Grepとlocal literal許可rule付きBash | `max_seconds` 1〜14400、`validation_commands` 1〜32 |
 
-両profileでexact origin/HEAD、tracked/index差分・untracked pathを確認するが、ignored scratch・既存untracked内容は対象外。validationはEdit/Writeなし、許可commandをwrapperやredirectなしで個別実行する。CLIのuser/project/managed設定・hookの実効監査は別途必要。readonlyはvalidation command不可。時間上限は明示local設定で変更可能。turn数は証跡として記録し、Dispatcherで制限しない。permission denialは `UNCERTAIN` / `PERMISSION_DENIED` と記録し、先行副作用なしとは見なさない。結果投稿・自動再試行なし。
+両profileでexact origin/HEAD、tracked/index差分・untracked pathを確認するが、ignored scratch・既存untracked内容は対象外。validationはEdit/Writeなし、許可validation commandをwrapperやredirectなしで個別実行する。Bashを公開する場合、Claude Codeは`dontAsk`でも組込み読み取り系commandを自動許可する。`--allowedTools`は排他的なshell command allowlistではない。Read/Glob/Grepを優先し、組込み読み取りはtask worktree内に限定するようagentへ指示するがOSによる強制ではない。[Claude Code read-only commands](https://code.claude.com/docs/en/permissions#read-only-commands)参照。信頼済み設定とvalidation commandが呼び出すcodeも信頼境界に含む。agent選択のshell呼出なしで固定commandを実行する場合は`command` profileを用いる。CLIのuser/project/managed設定・hookの実効監査は別途必要。readonlyはvalidation command不可。時間上限は明示local設定で変更可能。turn数は証跡として記録し、Dispatcherで制限しない。permission denialは `UNCERTAIN` / `PERMISSION_DENIED` と記録し、先行副作用なしとは見なさない。結果投稿・自動再試行なし。
 
 ## Operator workflow
 
@@ -118,12 +118,12 @@ status writerはcancel可能なgateで直列化し、metadata accessはnetwork I
 |---|---|---|
 | 専用設定・認証 | `CLAUDE_CONFIG_DIR`をlocal `claude_config_dir`へ置換（ambient値は使わない）。operatorがそこで一度loginし、何もcopyしない | 起動で強制。内容はoperator信頼 |
 | 設定source | `--setting-sources user,project`（`local`なし）。信頼済みcheckoutのCLAUDE.mdとSkillは維持 | 起動で強制 |
-| Hookとproject MCP | `--settings`のinline `disableAllHooks: true`、`enableAllProjectMcpServers: false`（最優先） | 起動で強制 |
-| MCP connector | `--mcp-config '{"mcpServers":{}}'`と`--strict-mcp-config` | 起動で強制 |
+| Hookとproject MCP | `--settings`のinline `disableAllHooks: true`、`enableAllProjectMcpServers: false`（managed設定に従う） | 起動で強制 |
+| MCP connector | `--mcp-config '{"mcpServers":{}}'`と`--strict-mcp-config`、inline `disableClaudeAiConnectors: true` | 起動で強制 |
 | Tool | `--tools`許可list、`--allowedTools`、`--permission-mode dontAsk` | CLIが強制 |
 | 実効結果 | CLIの`system`/`init`eventが`mcp_servers: []`、CLIがbuiltinと報告するpluginのみの配列、要求したtoolのみを1回だけ報告すること。違えば`CLAUDE_CONFIG_UNEXPECTED`でuncertain | 実行ごとの観測。version依存 |
 
-専用homeには外部pluginを導入しない。init検査は空でない一意のname、`path: "builtin"`、`source`が`name + "@builtin"`と一致することを要求する。Claude Code 2.1.346の観測形式に基づき、builtin名を固定しない。検査はCLI終了後に行い、想定外の証跡では公開を停止するが、pluginの実行防止や外部pluginによるmarker偽装が不可能であることの証明ではない。CLIのplugin優先順位は独立に証明していない。Managed（policy階層）設定、`claude_config_dir`へ導入した内容、信頼済みproject指示はoperator信頼のままである。追加の組込みtoolを報告する、または`tools`/`mcp_servers`/`plugins`を省くCLI versionは、契約を意図して更新するまでfail closedする。Codexは変更なし: 専用`CODEX_HOME`、`--sandbox workspace-write`、`approval_policy="never"`、network無し。`CODEX_HOME`内のMCP/hook/plugin設定はoperator信頼。Claude Code 2.1.346で観測: 上記flagと設定keyはbinary内に存在する。旧flag構成の実print probeでは両markerを持つbuiltin 4件とMCP 0件を観測した。新flag構成での実worker canaryは要確認。
+専用homeには外部pluginを導入しない。init検査は空でない一意のname、`path: "builtin"`、`source`が`name + "@builtin"`と一致することを要求する。Claude Code 2.1.346の観測形式に基づき、builtin名を固定しない。検査はCLI終了後に行い、想定外の証跡では公開を停止するが、pluginの実行防止や外部pluginによるmarker偽装が不可能であることの証明ではない。CLIのplugin優先順位は独立に証明していない。Managed（policy階層）設定、`claude_config_dir`へ導入した内容、信頼済みproject指示はoperator信頼のままである。追加の組込みtoolを報告する、または`tools`/`mcp_servers`/`plugins`を省くCLI versionは、契約を意図して更新するまでfail closedする。Codexは変更なし: 専用`CODEX_HOME`、`--sandbox workspace-write`、`approval_policy="never"`、network無し。`CODEX_HOME`内のMCP/hook/plugin設定はoperator信頼。Claude Code 2.1.346で観測: 上記flagと設定keyはbinary内に存在する。旧flag構成の実print probeでは両markerを持つbuiltin 4件とMCP 0件を観測した。PR #72ではstrict MCP/settings flag構成の実workerが正常完了し、許可候補を公開した。保存記録にはraw init/terminal eventがなく、adapter gateの成功は独立したtranscriptではない。cloud connectorの明示無効化はその後追加したため、最終flagの実機確認は要確認。
 
 **送信前secret scan (S06)。** 検出はGitleaks内蔵の既定ruleへ委譲し、Dispatcherは検出patternを持たない。固定versionは定数`gitleaksVersion`。`bash scripts/install-gitleaks.sh /absolute/private/bin`で導入（Go module機構、Go checksum databaseで検証）し、`secret_scanner`へそのpathを設定する。scannerは中立なfile名のprivate一時directoryに対して`gitleaks dir`を実行し、作業directoryは空、環境は最小（`GITLEAKS_*`なし）、`--config`なし、検出は`--exit-code 2`（Gitleaksのerror=exit 1と区別）、`--redact`と`--ignore-gitleaks-allow`を指定する。したがってrepositoryの`.gitleaks.toml`、baseline、ignore file、path allowlist、inline `gitleaks:allow`は検出を抑止できない。scanごとにversionが固定値と一致し、実行時に新規生成したcanaryを検出することを要求するため、不在・version不一致・rule無し・盲目のscannerはfail closedする。
 

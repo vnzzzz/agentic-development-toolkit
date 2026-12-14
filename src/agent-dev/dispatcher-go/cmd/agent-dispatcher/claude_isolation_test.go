@@ -28,11 +28,12 @@ func TestClaudeArgsWorkerIsolation(t *testing.T) {
 		t.Fatal("settings sources or permission mode changed")
 	}
 	var settings struct {
-		DisableAllHooks      bool `json:"disableAllHooks"`
-		EnableAllProjectMCPs bool `json:"enableAllProjectMcpServers"`
+		DisableAllHooks           bool `json:"disableAllHooks"`
+		EnableAllProjectMCPs      bool `json:"enableAllProjectMcpServers"`
+		DisableClaudeAiConnectors bool `json:"disableClaudeAiConnectors"`
 	}
-	if json.Unmarshal([]byte(value("--settings")), &settings) != nil || !settings.DisableAllHooks || settings.EnableAllProjectMCPs {
-		t.Fatal("hooks or project MCP not disabled by flag settings")
+	if json.Unmarshal([]byte(value("--settings")), &settings) != nil || !settings.DisableAllHooks || settings.EnableAllProjectMCPs || !settings.DisableClaudeAiConnectors {
+		t.Fatal("hooks, project MCP or cloud connectors not disabled by flag settings")
 	}
 	var mcp struct {
 		Servers map[string]json.RawMessage `json:"mcpServers"`

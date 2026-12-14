@@ -1,0 +1,183 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+func parseTerminal(data []byte) (Terminal, error) {
+	var terminal Terminal
+	count := 0
+	lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
+	for i, line := range lines {
+		var e Terminal
+		if err := decodeJSON(line, &e); err != nil || e.Type == "" {
+			return terminal, errors.New("invalid event stream")
+		}
+		if e.Type == "result" {
+			count++
+			if i != len(lines)-1 {
+				return terminal, errors.New("nonterminal result")
+			}
+			terminal = e
+		}
+	}
+	if count == 1 && len(terminal.Denied) > 0 {
+		return terminal, errPermissionDenied
+	}
+	if count != 1 || terminal.Subtype != "success" || terminal.Error == nil || *terminal.Error ||
+		terminal.Turns < 1 ||
+		len(terminal.Result) > 16384 || strings.TrimSpace(terminal.Result) == "" {
+		return terminal, fmt.Errorf("invalid CLI result")
+	}
+	return terminal, nil
+}
+
+func claudeArgs(p Policy, t Task) ([]string, error) {
+	if err := validateProfile(p); err != nil {
+		return nil, err
+	}
+	if t.Profile != policyProfile(p) || t.Timeout < 1 || t.Timeout > profileSeconds(p) {
+		return nil, errors.New("task outside local profile")
+	}
+	tools := "Read"
+	allowed := []string{"Read"}
+	prompt := "/goal " + t.Prompt
+	if t.Profile == "goal-validation" || t.Profile == "goal-development" {
+		tools = "Read,Glob,Grep"
+		allowed = append(allowed, "Glob", "Grep")
+		if t.Profile == "goal-development" {
+			tools += ",Edit,Write"
+			allowed = append(allowed, "Edit", "Write")
+		}
+		if len(p.ValidationCommands) > 0 {
+			tools += ",Bash"
+		}
+		for _, cmd := range p.ValidationCommands {
+			allowed = append(allowed, "Bash("+cmd+")")
+		}
+		// A bounded validation is a normal print request, not a Goal hook loop.
+		// This guidance is supplementary to the CLI's actual permission rules.
+		commands, err := json.Marshal(p.ValidationCommands)
+		if err != nil {
+			return nil, err
+		}
+		prompt = "Local validation policy: explicitly approved validation commands are " + string(commands) +
+			". Issue each requested command verbatim and alone in a separate Bash call. " +
+			"Do not add redirects, pipes, semicolons, &&, echo, wrappers, or other commands to validation invocations. " +
+			"Prefer Read/Glob/Grep for inspection. If Bash is available, use only CLI-native read-only inspection within this worktree or the explicitly approved validation commands. " +
+			"Use tool results to report success or failure; do not retry a denied command or claim unperformed work. " +
+			"Finish with a bounded report, including any blockers.\n\nTask:\n" + t.Prompt
+	}
+	if t.Profile == "goal-development" {
+		prompt = "Develop only inside this isolated task worktree and the locally specified candidate path scope. Do not stage, commit, push, change refs, use external services, or modify other workspaces. Leave edits for Dispatcher candidate capture. No production operations.\n\n" + prompt
+	}
+	args := []string{"--print", "--permission-mode", "dontAsk", "--tools", tools}
+	if p.Model != "" {
+		args = append(args, "--model", p.Model)
+	}
+	if p.Effort != "" {
+		args = append(args, "--effort", p.Effort)
+	}
+	if p.CollaborationLanguage != "" {
+		args = append(args, "--append-system-prompt", reportLanguage(p.CollaborationLanguage))
+	}
+	// Native controls only. User settings come from the dedicated
+	// CLAUDE_CONFIG_DIR; project settings, CLAUDE.md and skills of the trusted
+	// repository stay loaded; local settings are not. The inline flag settings
+	// request hook/project MCP disabling and explicitly disable cloud connectors.
+	// Managed settings still take precedence where the CLI specifies.
+	args = append(args, "--setting-sources", "user,project", "--settings", claudeWorkerSettings)
+	args = append(args, "--allowedTools")
+	args = append(args, allowed...)
+	return append(args, "--mcp-config", claudeNoMCP, "--strict-mcp-config",
+		"--output-format", "stream-json", "--verbose", prompt), nil
+}
+
+const (
+	claudeWorkerSettings = `{"disableAllHooks":true,"enableAllProjectMcpServers":false,"disableClaudeAiConnectors":true}`
+	// Explicitly empty: with --strict-mcp-config no MCP server is configured.
+	claudeNoMCP = `{"mcpServers":{}}`
+)
+
+// The worker uses the dedicated Claude home from local policy, never the
+// ambient or interactive CLAUDE_CONFIG_DIR, and no credential is copied.
+func claudeEnv(env []string, home string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, v := range env {
+		if !strings.HasPrefix(v, "CLAUDE_CONFIG_DIR=") {
+			out = append(out, v)
+		}
+	}
+	return append(out, "CLAUDE_CONFIG_DIR="+home)
+}
+
+func claudeToolList(args []string) []string {
+	for i, a := range args {
+		if a == "--tools" && i+1 < len(args) {
+			return strings.Split(args[i+1], ",")
+		}
+	}
+	return nil
+}
+
+var errClaudeConfig = errors.New("effective Claude configuration outside worker contract")
+
+// Observed, not assumed: the CLI's own init event reports the effective tool,
+// MCP and plugin set. Any surprise fails closed. This is evidence for this CLI
+// version's reporting after the CLI returns, not a preventive sandbox. The
+// dedicated configuration is trusted; hooks are switched off by flags.
+func verifyClaudeInit(data []byte, tools []string) error {
+	allowed := map[string]bool{}
+	for _, tool := range tools {
+		allowed[tool] = true
+	}
+	inits := 0
+	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+		var e struct {
+			Type    string             `json:"type"`
+			Subtype string             `json:"subtype"`
+			Tools   *[]string          `json:"tools"`
+			MCP     *[]json.RawMessage `json:"mcp_servers"`
+			Plugins *[]struct {
+				Name   string `json:"name"`
+				Path   string `json:"path"`
+				Source string `json:"source"`
+			} `json:"plugins"`
+		}
+		if decodeJSON(line, &e) != nil {
+			return errClaudeConfig
+		}
+		if e.Type != "system" || e.Subtype != "init" {
+			continue
+		}
+		inits++
+		if e.Tools == nil || e.MCP == nil || len(*e.MCP) != 0 || e.Plugins == nil {
+			return errClaudeConfig
+		}
+		// Claude 2.1.346 reports CLI-bundled plugins with both origin
+		// markers. Do not pin the changing list of builtin names, accept
+		// a name alone, or treat this metadata as cryptographic provenance.
+		seen := map[string]bool{}
+		for _, plugin := range *e.Plugins {
+			if plugin.Name == "" || strings.TrimSpace(plugin.Name) != plugin.Name ||
+				strings.ContainsAny(plugin.Name, "@/\\\r\n\x00") ||
+				plugin.Path != "builtin" || plugin.Source != plugin.Name+"@builtin" || seen[plugin.Name] {
+				return errClaudeConfig
+			}
+			seen[plugin.Name] = true
+		}
+		for _, tool := range *e.Tools {
+			if !allowed[tool] {
+				return errClaudeConfig
+			}
+		}
+	}
+	if inits != 1 {
+		return errClaudeConfig
+	}
+	return nil
+}

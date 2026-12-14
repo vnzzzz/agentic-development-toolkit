@@ -135,3 +135,54 @@ func taskLimitReached(p Policy, j *Journal) bool {
 	}
 	return true
 }
+
+// Count only unseen possible task comments. The full list still goes through
+// selectTask for replay, rejected comment integrity and publisher checks.
+func pendingCandidates(all []Comment, j *Journal, p Policy) int {
+	known := map[int64]bool{}
+	for _, r := range j.Records {
+		known[r.CommentID] = true
+	}
+	n := 0
+	for _, c := range all {
+		if c.ID > p.After && c.User.ID == p.Author && strings.HasPrefix(c.Body, taskMarker) && !known[c.ID] {
+			if _, rejected := j.Rejections[c.ID]; !rejected {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// Verify retained immutable published evidence before admitting new work,
+// even during an otherwise idle poll.
+func verifyPublishedHistory(all []Comment, j *Journal, p Policy) error {
+	tasks := map[int64]Record{}
+	results := map[int64]Record{}
+	for _, r := range j.Records {
+		if r.State == "PUBLISHED" {
+			tasks[r.CommentID] = r
+			results[r.RemoteID] = r
+		}
+	}
+	for _, c := range all {
+		if r, ok := tasks[c.ID]; ok {
+			if c.User.ID != p.Author || c.IssueURL != issueURL(p) ||
+				c.Created == "" || c.Created != c.Updated || digest([]byte(c.Body)) != r.TaskSHA {
+				return errors.New("published task evidence changed")
+			}
+			delete(tasks, c.ID)
+		}
+		if r, ok := results[c.ID]; ok {
+			if c.User.ID != p.Publisher || c.IssueURL != issueURL(p) ||
+				c.Created == "" || c.Created != c.Updated || c.Body != r.Body {
+				return errors.New("published result evidence changed")
+			}
+			delete(results, c.ID)
+		}
+	}
+	if len(tasks) != 0 || len(results) != 0 {
+		return errors.New("published evidence missing")
+	}
+	return nil
+}

@@ -184,3 +184,19 @@ func runWithContainerLock(dir string, wait time.Duration, handshake *startupHand
 		idle = min(idle+1, 2)
 	}
 }
+
+func pollDelay(idle, jitter int) time.Duration {
+	seconds := 30 << min(max(idle, 0), 2)
+	return time.Duration(min(seconds+min(max(jitter, 0), 5), 120)) * time.Second
+}
+
+func pausePoll(ctx context.Context, deadline time.Time, delay time.Duration) error {
+	timer := time.NewTimer(min(delay, max(time.Until(deadline), 0)))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return errStopped
+	case <-timer.C:
+		return nil
+	}
+}

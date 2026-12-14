@@ -139,6 +139,26 @@ export AGENT_GITHUB_API_URL=https://example.invalid
 source /usr/local/lib/agent-dev/github-auth-lib.sh
 [[ $AGENT_GITHUB_API_URL == https://api.github.com ]]
 
+# Offline authorization header transport and advisory revocation. Only
+# synthetic fixtures; no network or real credentials.
+(
+  # shellcheck disable=SC2317,SC2329
+  agent_github_curl() {
+    [[ $1 == --header && $2 == @- && $# == 3 && $3 == https://example.invalid ]]
+    local header
+    IFS= read -r header
+    [[ $header == 'Authorization: Bearer fixture-value' ]]
+  }
+  agent_github_authorized_curl fixture-value https://example.invalid
+  # shellcheck disable=SC2317,SC2329
+  agent_github_revoke_token() { return 1; }
+  warning=$(agent_github_revoke_after_use fixture-value 2>&1)
+  [[ $warning == AGENT_GITHUB_TOKEN_REVOCATION_UNCONFIRMED ]]
+  # shellcheck disable=SC2317,SC2329
+  agent_github_revoke_token() { return 0; }
+  [[ -z $(agent_github_revoke_after_use fixture-value 2>&1) ]]
+)
+
 # Offline effective permission projection: no raw token or unexpected fields.
 (
   # Called indirectly by the installed library's permission probe.

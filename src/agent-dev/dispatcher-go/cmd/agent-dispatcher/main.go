@@ -891,7 +891,7 @@ func cli(args []string) error {
 			"container_lock": inspectContainerLock(), "state_storage": declaredStorage(p),
 			"state_persistence_verified": false, "execution_evidence": summarizeExecution(j),
 			"remaining_worker_processes": nil,
-			"pr_publication": p.PRPublication, "bound_pr": j.BoundPR, "preparation_seconds": p.PreparationSeconds, "task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p), "live_status": j.Status, "collaboration_language": effectiveLanguage(p.CollaborationLanguage),
+			"pr_publication":             p.PRPublication, "bound_pr": j.BoundPR, "preparation_seconds": p.PreparationSeconds, "task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p), "live_status": j.Status, "collaboration_language": effectiveLanguage(p.CollaborationLanguage),
 		})
 	case "status":
 		if *policy != "" || *wait != 0 {

@@ -263,7 +263,10 @@ func execute(ctx context.Context, p Policy, t Task) (Terminal, error) {
 		args, err = claudeArgs(worker, t)
 		if err == nil {
 			var data []byte
-			data, err = runCommand(ctx, time.Duration(t.Timeout)*time.Second, 16<<20, p.Workspace, env, nil, p.Claude, args...)
+			data, err = runCommand(ctx, time.Duration(t.Timeout)*time.Second, 16<<20, p.Workspace, claudeEnv(env, p.ClaudeConfigDir), nil, p.Claude, args...)
+			if err == nil {
+				err = verifyClaudeInit(data, claudeToolList(args))
+			}
 			if err == nil {
 				result, err = parseTerminalBound(data, profileTurns(worker))
 			}
@@ -418,8 +421,82 @@ func claudeArgs(p Policy, t Task) ([]string, error) {
 	if p.CollaborationLanguage != "" {
 		args = append(args, "--append-system-prompt", reportLanguage(p.CollaborationLanguage))
 	}
+	// Native controls only. User settings come from the dedicated
+	// CLAUDE_CONFIG_DIR; project settings, CLAUDE.md and skills of the trusted
+	// repository stay loaded; local settings are not. The inline flag settings
+	// have the highest precedence and switch off hooks and project MCP.
+	args = append(args, "--setting-sources", "user,project", "--settings", claudeWorkerSettings)
 	args = append(args, "--allowedTools")
 	args = append(args, allowed...)
-	return append(args, "--strict-mcp-config", "--max-turns", strconv.Itoa(profileTurns(p)),
+	return append(args, "--mcp-config", claudeNoMCP, "--strict-mcp-config", "--max-turns", strconv.Itoa(profileTurns(p)),
 		"--output-format", "stream-json", "--verbose", prompt), nil
+}
+
+const (
+	claudeWorkerSettings = `{"disableAllHooks":true,"enableAllProjectMcpServers":false}`
+	// Explicitly empty: with --strict-mcp-config no MCP server is configured.
+	claudeNoMCP = `{"mcpServers":{}}`
+)
+
+// The worker uses the dedicated Claude home from local policy, never the
+// ambient or interactive CLAUDE_CONFIG_DIR, and no credential is copied.
+func claudeEnv(env []string, home string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, v := range env {
+		if !strings.HasPrefix(v, "CLAUDE_CONFIG_DIR=") {
+			out = append(out, v)
+		}
+	}
+	return append(out, "CLAUDE_CONFIG_DIR="+home)
+}
+
+func claudeToolList(args []string) []string {
+	for i, a := range args {
+		if a == "--tools" && i+1 < len(args) {
+			return strings.Split(args[i+1], ",")
+		}
+	}
+	return nil
+}
+
+var errClaudeConfig = errors.New("effective Claude configuration outside worker contract")
+
+// Observed, not assumed: the CLI's own init event reports the effective tool,
+// MCP and plugin set. Any surprise fails closed. This is evidence for this CLI
+// version's reporting, not a sandbox, and it cannot see hooks (those are
+// switched off by flag settings, not verified here).
+func verifyClaudeInit(data []byte, tools []string) error {
+	allowed := map[string]bool{}
+	for _, tool := range tools {
+		allowed[tool] = true
+	}
+	inits := 0
+	for _, line := range bytes.Split(bytes.TrimSpace(data), []byte("\n")) {
+		var e struct {
+			Type    string             `json:"type"`
+			Subtype string             `json:"subtype"`
+			Tools   *[]string          `json:"tools"`
+			MCP     *[]json.RawMessage `json:"mcp_servers"`
+			Plugins *[]json.RawMessage `json:"plugins"`
+		}
+		if decodeJSON(line, &e) != nil {
+			return errClaudeConfig
+		}
+		if e.Type != "system" || e.Subtype != "init" {
+			continue
+		}
+		inits++
+		if e.Tools == nil || e.MCP == nil || len(*e.MCP) != 0 || (e.Plugins != nil && len(*e.Plugins) != 0) {
+			return errClaudeConfig
+		}
+		for _, tool := range *e.Tools {
+			if !allowed[tool] {
+				return errClaudeConfig
+			}
+		}
+	}
+	if inits != 1 {
+		return errClaudeConfig
+	}
+	return nil
 }

@@ -48,6 +48,11 @@ type Policy struct {
 	LiveStatus            bool                        `json:"live_status,omitempty"`
 	PRPublication         *PRPublication              `json:"pr_publication,omitempty"`
 	PreparationSeconds    int64                       `json:"preparation_seconds,omitempty"`
+	// Dedicated, operator-provisioned Claude configuration directory for the
+	// Dispatcher worker. Never copied from the interactive home.
+	ClaudeConfigDir string `json:"claude_config_dir"`
+	// Absolute path to the fixed-version Gitleaks executable.
+	SecretScanner string `json:"secret_scanner"`
 }
 
 type Record struct {
@@ -220,6 +225,16 @@ func validatePolicy(p Policy, dir string) error {
 	info, err := os.Stat(p.Claude)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 		return errors.New("invalid trusted Claude executable")
+	}
+	if err := validateScanner(p.SecretScanner); err != nil {
+		return err
+	}
+	if err := canonicalDir(p.ClaudeConfigDir); err != nil {
+		return errors.New("canonical private Claude config directory required")
+	}
+	rel, err = filepath.Rel(root, p.ClaudeConfigDir)
+	if err != nil || (rel != ".." && !startsOutside(rel)) {
+		return errors.New("Claude config directory must be outside workspace")
 	}
 	return nil
 }

@@ -33,8 +33,13 @@ func fixture(t *testing.T) (string, Policy, *Journal, string) {
 	git("remote", "add", "origin", "https://github.com/example/repo")
 	git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-qm", "test")
 	head := git("rev-parse", "HEAD")
+	claudeHome := filepath.Join(root, "claude-config")
+	if err := os.Mkdir(claudeHome, 0700); err != nil {
+		t.Fatal(err)
+	}
 	p := Policy{Version: 2, Repo: "example/repo", Issue: 50, Author: 1, Publisher: 2, After: 100,
-		Workspace: work, Claude: "/bin/true", Expires: time.Now().Add(time.Hour), PublishText: true}
+		Workspace: work, Claude: "/bin/true", Expires: time.Now().Add(time.Hour), PublishText: true,
+		ClaudeConfigDir: claudeHome, SecretScanner: fakeScanner(t, root)}
 	dir := filepath.Join(root, "state")
 	if err := initState(dir, p); err != nil {
 		t.Fatal(err)
@@ -282,7 +287,8 @@ func TestValidationSubprocessAndWorkspaceDrift(t *testing.T) {
 	p.ValidationCommands = []string{"git status --short"}
 	p.Claude = filepath.Join(dir, "fake-claude")
 	task := Task{Profile: p.Profile, BaseSHA: head, Timeout: 10, Prompt: "Validate"}
-	script := "#!/bin/sh\nset -eu\nprintf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":25,\"result\":\"ok\"}'\n"
+	script := "#!/bin/sh\nset -eu\nprintf '%s\\n' '" + claudeInit("Read", "Glob", "Grep", "Bash") + "'\n" +
+		"printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":25,\"result\":\"ok\"}'\n"
 	if err := os.WriteFile(p.Claude, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}

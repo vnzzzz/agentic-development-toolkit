@@ -59,7 +59,7 @@ AGENT_GITHUB_APP_STORAGE=persistent agent-dispatcher start --state /absolute/new
 agent-dispatcher inspect --state /absolute/new-state
 ```
 
-checkは非変更検査で、credential・CLI実効設定監査の代替ではない。`start` は設定workspaceで既存App wrapper経由で実行し、fetch・worktree生成は行わない。既定はforeground実行。開発中候補の `start --detach` はbounded worktree session限定の明示detached起動で、readiness handshakeを行い、`status`/`inspect` 用のdetached lifecycle metadataを記録する。`stop` はlocalの永続STOP latchを設定する。remote cancelは未実装であり、detached descendantの停止も保証しない。release済み1.3.0ではpolicyを手動作成し、設定workspaceで `agent-github-auth dispatcher -- agent-dispatcher run --state ABS --wait 30m` を実行する。新しい `start` と `--detach` lifecycleは開発中候補。必須policy fieldは `version` (2)、`repo`、`issue`、`author_id`、`publisher_id`、`after_comment_id`、`workspace` (絶対canonical root)、`claude` (絶対executable)、`expires_at` (RFC3339)、`publish_text` (boolean)。任意profile・上限は上記。
+checkは非変更検査で、credential・CLI実効設定監査の代替ではない。`start` は設定workspaceで既存App wrapper経由で実行し、fetch・worktree生成は行わない。既定はforeground実行。開発中候補の `start --detach` はbounded worktree session限定の明示detached起動で、readiness handshakeを行い、`status`/`inspect` 用のdetached lifecycle metadataを記録する。`stop` はlocalの永続STOP latchを設定する。remote cancelは未実装であり、detached descendantの停止も保証しない。release済み1.3.0ではpolicyを手動作成し、設定workspaceで `agent-github-auth dispatcher -- agent-dispatcher run --state ABS --wait 30m` を実行する。新しい `start` と `--detach` lifecycleは開発中候補。必須policy fieldは `version` (2)、`repo`、`issue`、`author_id`、`publisher_id`、`after_comment_id`、`workspace` (絶対canonical root)、`claude` (絶対executable)、`expires_at` (RFC3339)、`publish_text` (boolean)、`claude_config_dir` (workspace外のcanonical private 0700 directory)、`secret_scanner` (固定versionのGitleaks絶対executable。[Worker分離と送信前secret scan](#worker分離と送信前secret-scan)参照)。任意profile・上限は上記。
 
 任意の `max_tasks` (1〜1000、0/省略は従来動作)で再起動をまたぐ永続reserve数を制限する。上限までPUBLISHEDでpolling終了。不明workは従来どおり停止または照合する。waitはpolling windowであり末尾で開始したtaskの強制終了期限ではない。policy期限は別途適用。waitなしのrunは1 taskまたは保留投稿1件まで。
 
@@ -110,9 +110,30 @@ idle pollも全comment snapshotと公開済みimmutable task/result証跡を照�
 
 status writerはcancel可能なgateで直列化し、metadata accessはnetwork I/Oを待たない。task期限はstatus writer待機とstatus requestの双方に適用する。
 
+### Worker分離と送信前secret scan
+
+**Claude worker (S05)。** 各Claude起動はCLIのnative機構だけを使う。設定merge engineは持たず、blanket `--bare`も使わない（信頼済みrepositoryの指示とSkillも失われるため）。
+
+| 制御 | 機構 | 種別 |
+|---|---|---|
+| 専用設定・認証 | `CLAUDE_CONFIG_DIR`をlocal `claude_config_dir`へ置換（ambient値は使わない）。operatorがそこで一度loginし、何もcopyしない | 起動で強制。内容はoperator信頼 |
+| 設定source | `--setting-sources user,project`（`local`なし）。信頼済みcheckoutのCLAUDE.mdとSkillは維持 | 起動で強制 |
+| Hookとproject MCP | `--settings`のinline `disableAllHooks: true`、`enableAllProjectMcpServers: false`（最優先） | 起動で強制 |
+| MCP connector | `--mcp-config '{"mcpServers":{}}'`と`--strict-mcp-config` | 起動で強制 |
+| Tool | `--tools`許可list、`--allowedTools`、`--permission-mode dontAsk` | CLIが強制 |
+| 実効結果 | CLIの`system`/`init`eventが`mcp_servers: []`、plugin無し、要求したtoolのみを1回だけ報告すること。違えば`CLAUDE_CONFIG_UNEXPECTED`でuncertain | 実行ごとの観測。version依存 |
+
+Pluginは専用homeに導入しないこととinit検査で制御する。CLIのplugin優先順位は本変更で独立に証明していない。Managed（policy階層）設定、`claude_config_dir`へ導入した内容、信頼済みproject指示はoperator信頼のままである。追加の組込みtoolを報告する、または`tools`/`mcp_servers`を省くCLI versionは、契約を意図して更新するまでfail closedする。Codexは変更なし: 専用`CODEX_HOME`、`--sandbox workspace-write`、`approval_policy="never"`、network無し。`CODEX_HOME`内のMCP/hook/plugin設定はoperator信頼。Claude Code 2.1.346で観測: 上記flagと設定keyはbinary内に存在する。実設定でのinit報告（connector接触なし）のlive canaryは未実施。
+
+**送信前secret scan (S06)。** 検出はGitleaks内蔵の既定ruleへ委譲し、Dispatcherは検出patternを持たない。固定versionは定数`gitleaksVersion`。`bash scripts/install-gitleaks.sh /absolute/private/bin`で導入（Go module機構、Go checksum databaseで検証）し、`secret_scanner`へそのpathを設定する。scannerは中立なfile名のprivate一時directoryに対して`gitleaks dir`を実行し、作業directoryは空、環境は最小（`GITLEAKS_*`なし）、`--config`なし、検出は`--exit-code 2`（Gitleaksのerror=exit 1と区別）、`--redact`と`--ignore-gitleaks-allow`を指定する。したがってrepositoryの`.gitleaks.toml`、baseline、ignore file、path allowlist、inline `gitleaks:allow`は検出を抑止できない。scanごとにversionが固定値と一致し、実行時に新規生成したcanaryを検出することを要求するため、不在・version不一致・rule無し・盲目のscannerはfail closedする。
+
+対応する最初のremote変更の直前に検査する対象: (1) POSTされる結果/comment本文そのもの（`publish`でPOST前に再検査、recoveryを含む）、(2) 同じtaskが候補をpushする場合、そのcommit object、変更path一覧、単一commit差分（`base..candidate`、push対象SHAに束縛）の新規・変更blob全て。pushは結果POSTより前に起きるため、両方をpush前にscanする。対象外: 履歴、削除内容、local DB/CAS/PDF store、credential path、固定語彙のstatus comment、reaction。
+
+制限: 各入力は2 MiB以下（合計16 MiB、130入力）。有効なUTF-8 textでない、NULを含む、上限超過、symlink/submodule/非通常fileの内容は検査不能としてblockする（binaryやoversizeのbypassなし。そのような候補はOwner reviewが必要）。Scannerの失敗・timeout・出力超過・不完全実行もblockする。blockは永続化され（`UNCERTAIN`、`SECRET_SCAN_BLOCKED`、stage `SECRET_SCAN`、reason `SECRET_SCAN_FINDING|UNAVAILABLE|UNINSPECTABLE`）、commentもpushも行われず、報告本文はjournalに保存されず、local候補refは保持され、taskは再実行されない。Scannerの出力・一致内容・file名は取得も表示もしない。自動redaction、allowlist、bypassはない。このscanは偶発的露出を減らすが、secret不在の証明ではない。
+
 ### 実行証跡と受入
 
-結果は `agent-dispatch-result/v3` の単一hidden metadataと可視Markdown。実行outcome、profile、入力SHA、exit/turn、candidate・PR、元task link、次の対応を表示し、実行と受入を区別する。既定はdigest・実行証跡のみ。 `publish_text` を明示有効化した場合だけ技術報告をMarkdownで表示する。raw resultのdigest (`result_sha256`) と可視本文全体のdigest (`display_sha256`) は別。HTML・mention・画像構文を無害化し、表示上限を超える部分は省略する。秘密/保護dataは投稿禁止（secret scannerではない）。metadataに報告本文は複製しない。immutable全commentとexact readbackを維持する。調整側のcontractは[受入・差し戻し](dispatcher-acceptance.ja.md)。
+結果は `agent-dispatch-result/v3` の単一hidden metadataと可視Markdown。実行outcome、profile、入力SHA、exit/turn、candidate・PR、元task link、次の対応を表示し、実行と受入を区別する。既定はdigest・実行証跡のみ。 `publish_text` を明示有効化した場合だけ技術報告をMarkdownで表示する。raw resultのdigest (`result_sha256`) と可視本文全体のdigest (`display_sha256`) は別。HTML・mention・画像構文を無害化し、表示上限を超える部分は省略する。秘密/保護dataは投稿禁止（後述の範囲限定の送信前scanは偶発的露出を減らすが、不在の証明ではない）。metadataに報告本文は複製しない。immutable全commentとexact readbackを維持する。調整側のcontractは[受入・差し戻し](dispatcher-acceptance.ja.md)。
 
 ### 協働言語・実装担当
 

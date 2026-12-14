@@ -485,6 +485,18 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 	r.Outcome = outcome
 	r.Result = terminal.Result
 	r.Body = body
+	// Scan the exact outbound body and, if a push is bound to this task, the
+	// exact candidate commit delta before ANY remote mutation (push or POST).
+	// A block is durable, retains only fixed evidence and is never replayed.
+	scanStarted := time.Now()
+	if scanErr := scanOutbound(taskCtx, p, *t, r, terminal.Candidate); scanErr != nil {
+		r.State, r.Outcome, r.Result, r.Body, r.Advance = "UNCERTAIN", "SECRET_SCAN_BLOCKED", "", "", nil
+		r.Failure = classifyTaskFailure("SECRET_SCAN", scanErr, taskCtx.Err(), time.Since(scanStarted))
+		if e := transition(dir, j, r); e != nil {
+			return false, e
+		}
+		return false, errors.New("secret scan blocked publication; owner review required")
+	}
 	if r.Advance != nil {
 		started := time.Now()
 		if err := beginAdvance(taskCtx, dir, p, j, r, *t, *terminal.Candidate, api); err != nil {
@@ -720,6 +732,7 @@ func start(dir string, wait time.Duration) error {
 func policyExample(profile string) (Policy, error) {
 	p := Policy{Version: 2, Repo: "OWNER/REPO", Issue: 1, Author: 1, Publisher: 2,
 		After: 1, Workspace: "/absolute/worktree", Claude: "/absolute/claude",
+		ClaudeConfigDir: "/absolute/private-claude-config", SecretScanner: "/absolute/gitleaks",
 		Expires: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), Profile: profile, MaxTasks: 1, CollaborationLanguage: "en"}
 	switch profile {
 	case "goal-readonly":

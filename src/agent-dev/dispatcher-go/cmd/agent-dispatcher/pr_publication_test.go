@@ -55,6 +55,7 @@ func publicationFixture(t *testing.T) (string, Policy, *Journal, string) {
 	p.PRPublication = &PRPublication{PR: 101, Branch: "feat/work", Base: "main", Profiles: []string{"develop"}}
 	worker := filepath.Join(filepath.Dir(dir), "pr-worker")
 	script := "#!/bin/sh\nset -eu\nprintf 'edit\\n' >> README.md\n" +
+		"printf '%s\\n' '" + claudeInit("Read", "Glob", "Grep", "Edit", "Write") + "'\n" +
 		"printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1,\"result\":\"candidate report\"}'\n"
 	if err := os.WriteFile(worker, []byte(script), 0700); err != nil {
 		t.Fatal(err)

@@ -37,6 +37,8 @@ func classifyTaskFailure(stage string, err, ctxErr error, elapsed time.Duration)
 		reason = "PERMISSION_DENIED"
 	case errors.Is(err, errCodexNoWorkspaceOperation):
 		reason = "CODEX_WORKSPACE_UNVERIFIED"
+	case errors.Is(err, errClaudeConfig):
+		reason = "CLAUDE_CONFIG_UNEXPECTED"
 	case errors.Is(err, errResultConflict):
 		reason = "IDENTITY_CONFLICT"
 	case errors.Is(err, errResultAbsent):
@@ -45,8 +47,11 @@ func classifyTaskFailure(stage string, err, ctxErr error, elapsed time.Duration)
 		reason = "STATUS_UNAVAILABLE"
 	default:
 		var advance advanceFailure
+		var scan scanFailure
 		if errors.As(err, &advance) && validAdvanceReason(string(advance)) {
 			reason = string(advance)
+		} else if errors.As(err, &scan) && validScanReason(string(scan)) {
+			reason = string(scan)
 		} else if safe := transportReason(err); safe != "" {
 			reason = safe
 		}
@@ -74,7 +79,7 @@ func validTaskFailure(r Record) bool {
 	switch f.Stage {
 	case "PREPARING_STATUS", "PR_HEAD", "BRANCH_ACQUIRE", "BRANCH_VERIFY", "BRANCH_READ_REF",
 		"BRANCH_REF_PROOF", "BRANCH_URL", "BRANCH_LOCAL_REF", "BRANCH_FETCH", "BRANCH_READBACK",
-		"WORKTREE", "RUNNING_STATUS", "EXECUTE":
+		"WORKTREE", "RUNNING_STATUS", "EXECUTE", "SECRET_SCAN":
 		if r.State != "UNCERTAIN" {
 			return false
 		}
@@ -94,7 +99,8 @@ func validTaskFailure(r Record) bool {
 	}
 	switch f.Reason {
 	case "FAILED", "DEADLINE", "STOPPED", "PERMISSION_DENIED", "STATUS_UNAVAILABLE",
-		"IDENTITY_CONFLICT", "RESULT_ABSENT", "CLI_EXIT", "PROCESS_UNCERTAIN", "INVALID_RESPONSE", "CODEX_WORKSPACE_UNVERIFIED":
+		"IDENTITY_CONFLICT", "RESULT_ABSENT", "CLI_EXIT", "PROCESS_UNCERTAIN", "INVALID_RESPONSE", "CODEX_WORKSPACE_UNVERIFIED",
+		"CLAUDE_CONFIG_UNEXPECTED", "SECRET_SCAN_FINDING", "SECRET_SCAN_UNAVAILABLE", "SECRET_SCAN_UNINSPECTABLE":
 		return true
 	}
 	return false

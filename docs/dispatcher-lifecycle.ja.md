@@ -56,7 +56,7 @@ detached起動は正のpolling window（最大24h）を必須とし、期限・t
 
 ## Detached起動と排他
 
-launcherは既存App wrapperをterminal handleなしの独立Linux sessionで起動。childは既存journal排他lock取得・policy読込・不明work確認・App repository scope検証・任意live status初期化の後、継承pipeでreadinessを通知する。起動元からのack前にtaskを開始せず、EOF・timeout・認証失敗はtaskを許可しない。preflight中からack pipeを監視し、起動失敗時はowned subprocessをcancel、起動group強制終了前に制限付きgraceful cleanupを行う。強制終了時はcleanup不明であり、全子孫終了の証明ではない。launcherは常駐supervisorではない。systemd、cron、PID file、Docker socket、新service、自動restartなし。孤児processを回収するcontainer initを利用する。
+detached起動は独立Linux sessionを用い、排他lock、policy、不明workなし、用途別App認証、任意live statusのpreflightと起動元のack成功後にのみtaskを受理する。失敗・不明な起動はtaskを許可せず、所有subprocessのcleanupを試みるが全子孫終了は保証しない。常駐supervisor、systemd、cron、PID指定cancel、Docker socket、自動restartは追加しない。孤児processを回収するcontainer initを利用する。
 
 state lockに加え、同一container filesystem・実効UIDの固定private `/tmp/agent-dispatcher-<effective-uid>/lock` を使用し、異なるstate directoryからのDispatcher同時実行も拒否する。実行中にlockを削除しない。異なるUID・別 `/tmp` mountは対象外のため、consumerは単一の非特権dispatcher identityを使用する。
 
@@ -78,6 +78,6 @@ Dev Container lifecycle hook・自動起動/再開は有効化しない。worker
 
 限定worktree sessionでのみ `live_status: true` を設定できる（catalog例では有効）。private journalにrandom session IDと単一のbot作成・更新可能な `agent-dispatch-status/v2` commentを結び付ける。POST前に作成intentを永続化し、応答喪失はGETで照合し再POSTしない。人間可読な見出し・進捗表・次actionとhidden metadataを同じcommentに保持する。immutable task/resultとは別にphase、session/policy identity、heartbeat、最終queue poll成功時刻、その時点の候補数（検証済みqueue件数ではない）、取得可能な実行task/SHA、件数、最終結果comment IDを保持する。prompt・command・report本文は含めない。同じcommentを遷移時と5分間隔（長時間task中も）で更新する。task実行中は最終pollが古くてもよい。heartbeatが10分を超えたらstale/unknownとし、稼働や成功の証明としない。STOP/期限後はmetadataのみの最終状態更新を1回行えるが、新task権限は付与しない。状態更新失敗で新規実行を停止し、reserve済みの不明実行はuncertain、永続化済み結果は既存journal規則で復旧する。crash時はstaleになり得る。更新前にcomment identityを確認し、不一致・欠損・作成不明は再作成せず停止。remote cancel・自動detached起動は未実装（明示 `start --detach` は利用可能）。
 
-idle pollも全comment snapshotと公開済みimmutable task/result証跡を照合するが、未処理task候補がある場合だけGit workspaceを検査する。待機間隔は30〜35秒、60〜65秒、以降120秒、実行後にreset。reserve前の読取失敗のみ制限付きbackoff、連続3回で停止。不明実行・result POSTの再試行なし。常駐採用前にconsumerでAPI token発行頻度・idle/active resourceを実測する。目標は明示opt-inのDevContainer内軽量daemonであり、新規server・DB service・Docker socketを追加しない。ChatGPTのactive turnによる証跡確認と任意の定期通知は受入判定とは別とする。
+idle pollでもtask/resultのimmutable履歴を照合してから実行を許可する。idle時の負荷を抑えるためbackoffし、reserve前の読取失敗のみ制限付き再試行する（連続3回で停止）。不明実行・result POSTの再試行なし。常駐採用前にconsumerでAPI token発行頻度・idle/active resourceを実測する。ChatGPTのactive turnによる証跡確認と任意通知は受入とは別とする。
 
-status writerはcancel可能なgateで直列化し、metadata accessはnetwork I/Oを待たない。task期限はstatus writer待機とstatus requestの双方に適用する。
+task期限はstatus更新の実行と待機の双方に適用する。

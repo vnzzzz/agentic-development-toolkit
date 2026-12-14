@@ -47,7 +47,7 @@
 - 実装時点の検証結果はIssue/PRに残し、利用者向け文書には現行契約・検証限界・必要な再検証条件を記載する。sourceのversionと公開済みFeatureのversionを混同しない。
 - repository利用者向けdocumentationは英語をcanonicalとし、対応する`*.ja.md`を日本語translation mirrorとする。
 - canonical文書を変更するPRでは、対応する日本語mirrorも同じPRで更新する。日本語側だけの表現修正はcanonical変更を要求しない。
-- 同じ仕様を複数documentへ複製しない。
+- 同じ仕様を複数documentへ複製しない。文書には目的・設計判断・公開契約・利用手順・制約を残す。private実装の処理順、内部定数やCLI組立てなどは読みやすいcodeを正本とし、codeだけでは失われる理由・不変条件・資源の寿命だけを実装近傍のcommentで補う。文書数・文字数・comment率を目標にしない。
 
 ## Supporting documents
 

@@ -93,7 +93,7 @@ Execute the locally authorized fixed command. No remote arguments.
 
 ### タスクコメントのリアクション
 
-正式受理したtaskの元commentへDispatcher Appが `eyes`（永続reserve）、`rocket`（起動試行直前）、`hooray`（結果公開の確認済み。品質受入とは別）を付与する。非zero command結果、または受理後の不明な失敗で停止した場合は、sessionの権限が有効な範囲で成功の代わりに `confused` を付与する。リアクションは累積する補助的な履歴であり、欠落する場合がある。実行の承認・再実行には使用しない。通常comment・未受理commentには付与しない。各POSTは5秒上限、best effort、再試行なし。journal fieldや権限を追加せず、明示GET-only照合中およびSTOP/session期限後は書き込まない。失敗時はraw応答を出さずログに記録し、journal・live status・結果を正本とする。リアクションの時間は絶対期限に含む。実装goalには可視のtask見出しを使用し、固定command本文の厳密な形式は変更しない。
+受理済みtaskへの `eyes` は永続reserve、`rocket` は起動試行直前、`hooray` は結果公開確認（受入ではない）、`confused` は非zero終了または不明失敗を表す。リアクションは補助情報で、欠落しても承認・再実行の根拠にはならず、未受理commentには付与しない。期限付きbest effort書込で再試行せず、GET-only照合中・STOP/期限後は書き込まない。所要時間は期限に含む。journalと検証済み結果を正本とする。
 
 ### 稼働状態付き限定session
 
@@ -101,30 +101,21 @@ live status、heartbeat、pollingと失敗時の扱いは[Dispatcherの起動と
 
 ### Worker分離と送信前secret scan
 
-**Claude worker (S05)。** 各Claude起動はCLIのnative機構だけを使う。設定merge engineは持たず、blanket `--bare`も使わない（信頼済みrepositoryの指示とSkillも失われるため）。
+**Claude worker。** operatorが用意した専用 `claude_config_dir` を使い、credentialをcopyせず外部pluginも導入しない。CLIのnative制御で信頼済みproject指示・Skillを維持し、local設定を除外、hook・connector無効化を要求し、MCP・toolを制限して `dontAsk` を使う。このため一律の `--bare` は採用しない。Managed設定と専用homeの内容はoperator信頼のままである。
 
-| 制御 | 機構 | 種別 |
-|---|---|---|
-| 専用設定・認証 | `CLAUDE_CONFIG_DIR`をlocal `claude_config_dir`へ置換（ambient値は使わない）。operatorがそこで一度loginし、何もcopyしない | 起動で強制。内容はoperator信頼 |
-| 設定source | `--setting-sources user,project`（`local`なし）。信頼済みcheckoutのCLAUDE.mdとSkillは維持 | 起動で強制 |
-| Hookとproject MCP | `--settings`のinline `disableAllHooks: true`、`enableAllProjectMcpServers: false`（managed設定に従う） | 起動で強制 |
-| MCP connector | `--mcp-config '{"mcpServers":{}}'`と`--strict-mcp-config`、inline `disableClaudeAiConnectors: true` | 起動で強制 |
-| Tool | `--tools`許可list、`--allowedTools`、`--permission-mode dontAsk` | CLIが強制 |
-| 実効結果 | CLIの`system`/`init`eventが`mcp_servers: []`、CLIがbuiltinと報告するpluginのみの配列、要求したtoolのみを1回だけ報告すること。違えば`CLAUDE_CONFIG_UNEXPECTED`でuncertain | 実行ごとの観測。version依存 |
+実行後、adapterは要求tool、MCP serverなし、CLIがbuiltinと報告したpluginのみを含むinit eventを1回要求する。欠損・想定外の証跡は `CLAUDE_CONFIG_UNEXPECTED` として公開を停止する。version依存の観測であり、plugin実行防止・由来証明・OS sandboxではない。CLIのplugin優先順位は独立に証明していない。[PR #72の証跡](https://github.com/vnzzzz/agentic-development-toolkit/pull/72) は最終cloud connector flagの実効性を証明せず、独立したraw init/terminal記録もない。関連変更後は全実効設定を実機で再確認する。正確なCLI組立てとplugin判定は[adapter実装](../src/agent-dev/dispatcher-go/cmd/agent-dispatcher)を正本とする。
 
-専用homeには外部pluginを導入しない。init検査は空でない一意のname、`path: "builtin"`、`source`が`name + "@builtin"`と一致することを要求する。Claude Code 2.1.346の観測形式に基づき、builtin名を固定しない。検査はCLI終了後に行い、想定外の証跡では公開を停止するが、pluginの実行防止や外部pluginによるmarker偽装が不可能であることの証明ではない。CLIのplugin優先順位は独立に証明していない。Managed（policy階層）設定、`claude_config_dir`へ導入した内容、信頼済みproject指示はoperator信頼のままである。追加の組込みtoolを報告する、または`tools`/`mcp_servers`/`plugins`を省くCLI versionは、契約を意図して更新するまでfail closedする。Codexは変更なし: 専用`CODEX_HOME`、`--sandbox workspace-write`、`approval_policy="never"`、network無し。`CODEX_HOME`内のMCP/hook/plugin設定はoperator信頼。[PR #72](https://github.com/vnzzzz/agentic-development-toolkit/pull/72)のworker証跡はraw init/terminal eventを独立に保存しておらず、最終cloud connector flagの実効性も証明していない。CLI・設定の関連変更後は全実効設定の実機確認が必要。
+**送信前secret scan。** 検出はGitleaks内蔵の既定ruleへ委譲し、Dispatcherはsecret検出を実装しない。Feature 2.1.0は固定版公式scannerを `/usr/local/lib/agent-dev/gitleaks` に同梱する（[Feature build・release](dev-container-feature.ja.md#release-workflow)参照）。`secret_scanner` 省略時は同梱版を使い、同じversionの信頼済み絶対executableも明示指定できる。fallbackは行わない。scanごとに固定versionと実行時生成の陽性対照を検証する。repository設定、baseline、ignore file、path allowlist、inline allow commentは検出を抑止できない。CLI flag、隔離環境、一時fileの実装は[secretscan.go](../src/agent-dev/dispatcher-go/cmd/agent-dispatcher/secretscan.go)を正本とする。
 
-**送信前secret scan (S06)。** 検出はGitleaks内蔵の既定ruleへ委譲し、Dispatcherは検出patternを持たない。固定versionは定数`gitleaksVersion`。Featureは固定版公式Linux release binaryを `/usr/local/lib/agent-dev/gitleaks` に同梱する（build時にarchitecture別archive SHA-256、install時にbundle checksumとversionを検証）。`secret_scanner`を省略すればその固定pathを使用し、consumer側追加導入は不要。明示導入した同じversionの信頼済み絶対pathも利用できるが、override失敗時にPATHや同梱版へfallbackしない。source開発・security CIでは同じ公式archiveを検証する `bash scripts/install-gitleaks.sh /absolute/private/bin` を利用できる。scannerは中立なfile名のprivate一時directoryに対して`gitleaks dir`を実行し、作業directoryは空、環境は最小（`GITLEAKS_*`なし）、`--config`なし、検出は`--exit-code 2`（Gitleaksのerror=exit 1と区別）、`--redact`と`--ignore-gitleaks-allow`を指定する。したがってrepositoryの`.gitleaks.toml`、baseline、ignore file、path allowlist、inline `gitleaks:allow`は検出を抑止できない。scanごとにversionが固定値と一致し、実行時に新規生成したcanaryを検出することを要求するため、不在・version不一致・rule無し・盲目のscannerはfail closedする。
+対応する最初のremote変更の直前に検査する対象: (1) POSTされる結果/comment本文そのもの（POST前に再検査、recoveryを含む）、(2) 同じtaskが候補をpushする場合、そのcommit object、変更path一覧、単一commit差分（`base..candidate`、push対象SHAに束縛）の新規・変更blob全て。pushは結果POSTより前に起きるため、両方をpush前にscanする。対象外: 履歴、削除内容、local DB/CAS/PDF store、credential path、固定語彙のstatus comment、reaction。
 
-対応する最初のremote変更の直前に検査する対象: (1) POSTされる結果/comment本文そのもの（`publish`でPOST前に再検査、recoveryを含む）、(2) 同じtaskが候補をpushする場合、そのcommit object、変更path一覧、単一commit差分（`base..candidate`、push対象SHAに束縛）の新規・変更blob全て。pushは結果POSTより前に起きるため、両方をpush前にscanする。対象外: 履歴、削除内容、local DB/CAS/PDF store、credential path、固定語彙のstatus comment、reaction。
-
-実scannerを使う任意テスト（`TestRealGitleaksCanary`、`TestRealGitleaksCoupledPublication`）は、`AGENT_DISPATCHER_GITLEAKS`にpin済み実行ファイルを指定しない限りskipされる。例: `src/agent-dev/dispatcher-go`で`AGENT_DISPATCHER_GITLEAKS=/absolute/private/bin/gitleaks go test -run 'TestRealGitleaks' -v ./cmd/agent-dispatcher`。skipは合格ではなく残存ギャップとして扱う。coupledテストは、実scannerとlocalのfake PR remote、実行時生成のcanary（ログ出力もcommitもしない）で`runCycle`/`execute`を通す。cleanな候補とreportはpush・POSTがそれぞれ1回、候補blobのみ、またはreportのみにcanaryがある場合はpushもPOSTも行われず、候補refを保持し、固定の`SECRET_SCAN_FINDING`を記録し、journalにcanaryを残さないことを確認する。GitHubには接続せず、生成canary以外のrule網羅は対象外。
+source検証では[開発・保守手順](dev-container-feature.ja.md#dispatcherの開発保守)の固定版実scannerテストを実行する。GitHubへ接続せず陽性・陰性対照と連動公開を検証する。skipは検証不足であり、全secret種別の検出を証明するものではない。
 
 制限: 各入力は2 MiB以下（合計16 MiB、131入力）。有効なUTF-8 textでない、NULを含む、上限超過、symlink/submodule/非通常fileの内容は検査不能としてblockする（binaryやoversizeのbypassなし。そのような候補はOwner reviewが必要）。Scannerの失敗・timeout・出力超過・不完全実行もblockする。blockは永続化され（`UNCERTAIN`、`SECRET_SCAN_BLOCKED`、stage `SECRET_SCAN`、reason `SECRET_SCAN_FINDING|UNAVAILABLE|UNINSPECTABLE`）、commentもpushも行われず、報告本文はjournalに保存されず、local候補refは保持され、taskは再実行されない。Scannerの出力・一致内容・file名は取得も表示もしない。自動redaction、allowlist、bypassはない。このscanは偶発的露出を減らすが、secret不在の証明ではない。
 
 ### 実行証跡と受入
 
-結果は `agent-dispatch-result/v3` の単一hidden metadataと可視Markdown。実行outcome、profile、入力SHA、exit/turn、candidate・PR、元task link、次の対応を表示し、実行と受入を区別する。既定はdigest・実行証跡のみ。 `publish_text` を明示有効化した場合だけ技術報告をMarkdownで表示する。raw resultのdigest (`result_sha256`) と可視本文全体のdigest (`display_sha256`) は別。HTML・mention・画像構文を無害化し、表示上限を超える部分は省略する。秘密/保護dataは投稿禁止（後述の範囲限定の送信前scanは偶発的露出を減らすが、不在の証明ではない）。metadataに報告本文は複製しない。immutable全commentとexact readbackを維持する。調整側のcontractは[受入・差し戻し](dispatcher-acceptance.ja.md)。
+結果は `agent-dispatch-result/v3` の単一hidden metadataと可視Markdown。実行outcome、profile、入力SHA、exit/turn、candidate・PR、元task link、次の対応を表示し、実行と受入を区別する。既定はdigest・実行証跡のみ。 `publish_text` を明示有効化した場合だけ技術報告をMarkdownで表示する。raw resultのdigest (`result_sha256`) と可視本文全体のdigest (`display_sha256`) は別。HTML・mention・画像構文を無害化し、表示上限を超える部分は省略する。秘密/保護dataは投稿禁止（[範囲限定の送信前scan](#worker分離と送信前secret-scan)は偶発的露出を減らすが、不在の証明ではない）。metadataに報告本文は複製しない。immutable全commentとexact readbackを維持する。調整側のcontractは[受入・差し戻し](dispatcher-acceptance.ja.md)。
 
 ### 協働言語・実装担当
 

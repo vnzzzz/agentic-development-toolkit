@@ -122,7 +122,7 @@ make validate          # all repository validation
 make test              # build and real Feature integration test
 ```
 
-Run these in the Toolkit Dev Container. To update Go, change the exact patch version in go.mod, rerun the bootstrap (or rebuild the Dev Container), run validation, review release notes/security and open a PR. Old user-local SDK versions are not removed automatically. Generated binaries are ignored by Git and recreated by the existing release workflow; consumers receive the pinned Feature artifact, not a source build. The repository's own agent-dev lock remains on a published version until the Owner updates it after release.
+Run these in the Toolkit Dev Container. For the real-scanner controls, install the pinned scanner into a private directory with `bash scripts/install-gitleaks.sh /absolute/private/bin`; from `src/agent-dev/dispatcher-go` run `AGENT_DISPATCHER_GITLEAKS=/absolute/private/bin/gitleaks go test -run '^TestRealGitleaks' -v ./cmd/agent-dispatcher`. Without the scanner these controls are skipped, not passed. Security CI runs them with the pinned executable. To update Go, change the exact patch version in go.mod, rerun the bootstrap (or rebuild the Dev Container), run validation, review release notes/security and open a PR. Old user-local SDK versions are not removed automatically. Generated binaries are ignored by Git and recreated by the existing release workflow; consumers receive the pinned Feature artifact, not a source build. The repository's own agent-dev lock remains on a published version until the Owner updates it after release.
 
 ## References
 

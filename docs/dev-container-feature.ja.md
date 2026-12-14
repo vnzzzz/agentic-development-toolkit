@@ -122,7 +122,7 @@ make validate          # repository全体の検証
 make test              # buildと実Feature結合test
 ```
 
-Toolkit Dev Container内で実行します。Go更新時はgo.modのexact patch versionを変更し、bootstrapを再実行（またはDev Containerをrebuild）、validation・release note/security確認の上PRを作成します。旧SDKは自動削除しません。生成binaryはGit管理せず既存release workflowで再生成し、consumerは固定Feature artifactを利用してsource buildしません。Toolkit自身のagent-dev lockは公開後のOwner更新まで公開済みversionのまま維持します。
+Toolkit Dev Container内で実行します。実scannerの対照テストは `bash scripts/install-gitleaks.sh /absolute/private/bin` で固定版scannerをprivate directoryに導入し、`src/agent-dev/dispatcher-go` で `AGENT_DISPATCHER_GITLEAKS=/absolute/private/bin/gitleaks go test -run '^TestRealGitleaks' -v ./cmd/agent-dispatcher` を実行します。scanner未指定の場合はskipであり合格ではありません。Security CIは固定版実scannerで実行します。Go更新時はgo.modのexact patch versionを変更し、bootstrapを再実行（またはDev Containerをrebuild）、validation・release note/security確認の上PRを作成します。旧SDKは自動削除しません。生成binaryはGit管理せず既存release workflowで再生成し、consumerは固定Feature artifactを利用してsource buildしません。Toolkit自身のagent-dev lockは公開後のOwner更新まで公開済みversionのまま維持します。
 
 ## 参考資料
 

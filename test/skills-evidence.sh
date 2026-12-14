@@ -17,7 +17,23 @@ cp "$tmp/market/plugins/agent-skills/README.md" "$tmp/cache/"
 [[ $(marketplace_revision "$tmp/cache") == unknown ]]
 result=$(record_skills_evidence Codex 0.177.4 "$tmp/market" 0.20.0 "$tmp/cache")
 [[ $result == "agent-skills Codex: cli_version=0.177.4 marketplace_revision=$sha plugin_version=0.20.0 plugin_revision=$sha" ]]
+# Allow only the observed Claude cache-root runtime marker, with matching
+# installation metadata and otherwise identical source content.
+printf 'runtime marker\n' > "$tmp/cache/.in_use"
+result=$(record_skills_evidence Claude 2.1.346 "$tmp/market" 0.20.0 "$tmp/cache" "$sha")
+[[ $result == *"plugin_revision=$sha" ]]
+result=$(record_skills_evidence Claude 2.1.346 "$tmp/market" 0.20.0 "$tmp/cache" '')
+[[ $result == *"plugin_revision=unknown" ]]
+result=$(record_skills_evidence Codex 0.177.4 "$tmp/market" 0.20.0 "$tmp/cache" "$sha")
+[[ $result == *"plugin_revision=unknown" ]]
+mkdir -p "$tmp/cache/nested"
+touch "$tmp/cache/nested/.in_use"
+result=$(record_skills_evidence Claude 2.1.346 "$tmp/market" 0.20.0 "$tmp/cache" "$sha")
+[[ $result == *"plugin_revision=unknown" ]]
+rm -r "$tmp/cache/nested"
 printf 'changed\n' > "$tmp/cache/README.md"
+result=$(record_skills_evidence Claude 2.1.346 "$tmp/market" 0.20.0 "$tmp/cache" "$sha")
+[[ $result == *"plugin_revision=unknown" ]]
 result=$(record_skills_evidence Claude 2.1.346 "$tmp/market" 0.20.0 "$tmp/cache")
 [[ $result == *"marketplace_revision=$sha plugin_version=0.20.0 plugin_revision=unknown" ]]
 printf 'untracked\n' > "$tmp/market/untracked"

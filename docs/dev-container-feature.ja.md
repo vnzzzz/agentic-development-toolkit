@@ -47,7 +47,7 @@ Node Featureが管理するnvmのnpm prefixは変更しません。`NPM_CONFIG_P
 
 ### バージョン固定の範囲
 
-`.devcontainer-lock.json`は`agent-dev`と依存Featureのバージョン、digestを固定します。Featureのインストール時に外部から解決するツール、post-createで取得する`vnzzzz/agent-skills`、VS Code Marketplaceの拡張機能は固定しません。[^6] post-createはCLIごとに実CLI version、local marketplace checkout revision、導入済みplugin version、およびcleanなGit checkoutの`plugins/agent-skills`と導入済みcopyが一致する場合のplugin revisionを安全なfieldとして記録します。marketplace revisionはremote HEADではありません。metadata欠落、非Git/dirty source、cache不一致の場合は未検証fieldを`unknown`とし、install時点の証跡であってlockや継続監視ではありません。source URL・生metadata・private pathは出力しません。latest既定と既存source overrideは変更しません。
+`.devcontainer-lock.json`は`agent-dev`と依存Featureのバージョン、digestを固定します。Featureのインストール時に外部から解決するツール、post-createで取得する`vnzzzz/agent-skills`、VS Code Marketplaceの拡張機能は固定しません。[^6] post-createはCLIごとに実CLI version、local marketplace checkout revision、導入済みplugin version、およびcleanなGit checkoutの`plugins/agent-skills`と導入済みcopyが一致する場合のplugin revisionを安全なfieldとして記録します。Claude Codeで観測されたcache直下のruntime file `.in_use` は、導入記録の`gitCommitSha`がcheckoutと一致し、それ以外の内容が一致する場合だけ比較対象外とします。source側やnestedの`.in_use`は除外しません。marketplace revisionはremote HEADではありません。metadata欠落、非Git/dirty source、cache不一致の場合は未検証fieldを`unknown`とし、install時点の証跡であってlockや継続監視ではありません。source URL・生metadata・private pathは出力しません。latest既定と既存source overrideは変更しません。
 
 `agent-dev:1`は`2.x`へ自動移行しません。
 
@@ -99,6 +99,8 @@ devcontainer upgrade
 make validate
 make test
 ```
+
+予定の2.0.0はDispatcherの新policy contract（専用Claude設定とscanner必須、認証用途の明示、`max_turns`廃止）を含み、既存Dispatcher policyと互換性がないためmajor versionを更新します。既存の`agent-dev:1`参照は公開済み1.x系を維持し、2.xの採用には公開後にconsumerのFeature参照を明示的に変更します。
 
 リリース対象の変更ではFeatureのバージョンを更新し、`feature-ci`と`security`が成功してからマージします。公開は`main`から`.github/workflows/release-feature.yml`を手動実行します。
 

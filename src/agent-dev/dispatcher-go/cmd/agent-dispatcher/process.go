@@ -44,6 +44,31 @@ func runCommand(parent context.Context, timeout time.Duration, limit int, dir st
 	return data, nil
 }
 
+// Observe only a fixed wrapper diagnostic, without retaining raw stderr.
+const revocationNotice = "AGENT_GITHUB_TOKEN_REVOCATION_UNCONFIRMED"
+
+type revocationNoticeWriter struct {
+	out  io.Writer
+	tail string
+	seen bool
+}
+
+func (w *revocationNoticeWriter) Write(p []byte) (int, error) {
+	if !w.seen {
+		marker := "\n" + revocationNotice + "\n"
+		data := w.tail + string(p)
+		if strings.Contains(data, marker) {
+			w.seen = true
+			_, _ = fmt.Fprintln(w.out, revocationNotice)
+		}
+		if len(data) >= len(marker) {
+			data = data[len(data)-len(marker)+1:]
+		}
+		w.tail = data
+	}
+	return len(p), nil
+}
+
 // A normal nonzero exit is evidence, not an ambiguous timeout or signal.
 func runCommandExit(parent context.Context, timeout time.Duration, limit int, dir string, env []string, input []byte, path string, args ...string) ([]byte, int, error) {
 	ctx, cancel := context.WithTimeout(parent, timeout)
@@ -71,7 +96,11 @@ func runCommandExit(parent context.Context, timeout time.Duration, limit int, di
 	defer reader.Close()
 	defer writer.Close()
 	cmd.Stdout = writer
-	// Never capture or print stderr containing potentially sensitive CLI data.
+	// Never capture or print raw stderr containing potentially sensitive CLI data.
+	// The trusted transport wrappers may emit one fixed advisory diagnostic.
+	if path == ghPath || path == appGit {
+		cmd.Stderr = &revocationNoticeWriter{out: os.Stderr, tail: "\n"}
+	}
 	if err := cmd.Start(); err != nil {
 		return nil, -1, errors.New("command start failed")
 	}

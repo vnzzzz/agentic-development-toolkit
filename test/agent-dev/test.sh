@@ -142,16 +142,16 @@ source /usr/local/lib/agent-dev/github-auth-lib.sh
 # Offline effective permission projection: no raw token or unexpected fields.
 (
   # Called indirectly by the installed library's permission probe.
-  # shellcheck disable=SC2329
+  # shellcheck disable=SC2317,SC2329
   agent_github_mint_response() {
     printf '%s\n' '{"token":"fixture-secret","permissions":{"issues":"write","pull_requests":"read","metadata":"read","unexpected":"fixture-secret"}}'
   }
-  # shellcheck disable=SC2329
+  # shellcheck disable=SC2317,SC2329
   agent_github_revoke_token() { [[ $1 == fixture-secret ]]; }
   permissions=$(agent_github_token_permissions dispatcher example/repo)
   jq -e '.contents == "" and .pull_requests == "read" and .metadata == "read" and .issues == "write" and .actions == "" and (keys | length == 5)' <<<"$permissions" >/dev/null
   [[ $permissions != *fixture-secret* ]]
-  # shellcheck disable=SC2329
+  # shellcheck disable=SC2317,SC2329
   agent_github_revoke_token() { return 1; }
   if permissions=$(agent_github_token_permissions dispatcher example/repo 2>/dev/null); then
     echo 'ERROR: permission probe accepted failed revocation' >&2

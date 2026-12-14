@@ -5,6 +5,9 @@
     "ghcr.io/vnzzzz/agentic-development-toolkit/agent-dev:1": {}
   },
   "remoteUser": "vscode",
+  "runArgs": [
+    "--security-opt=seccomp=unconfined"
+  ],
   "updateContentCommand": "bash .devcontainer/setup-go.sh && npm install --global @devcontainers/cli@0.88.0",
   "customizations": {
     "vscode": {

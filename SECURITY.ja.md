@@ -54,7 +54,7 @@ GitHub App private keyはcontainer-localな次のpathへ配置します。
 
 ## Release supply chain
 
-- Claude Code / Codex CLIの既定versionを固定する。
+- Claude Code / Codex CLIの既定はnpm `latest` dist-tag。再現可能なbuildにはexact versionを選択し、検証時は実際の導入versionを記録する。
 - Node.js / GitHub CLIは公式Dev Container Featureから導入する。
 - 外部GitHub Actionsはfull commit SHAへ固定する。
 - release workflowは`contents: read`と`packages: write`だけを使用し、個人PATを使わない。
@@ -65,6 +65,8 @@ release behaviorは[共通Dev Container Feature](docs/dev-container-feature.ja.m
 ## Authoring boundary
 
 repository自身の`.devcontainer/`は公開済みFeatureだけを利用し、編集中のFeature sourceを自己参照しません。実container testのためにdistributed FeatureへDocker socket mountやprivileged設定を追加しません。
+
+Toolkit自身の `.devcontainer/devcontainer.json` ではCodex Linux bubblewrapのため外側Docker seccompを明示的に無効化する。trusted開発環境限定の判断であり、配布Featureの既定値にはしない。**container内の全process** の防御層が一つ減る。privileged、SYS_ADMIN追加、AppArmor上書き、setuid bubblewrap、Docker socketによる補償は行わない。非root実行・credential scope・Codex内部sandboxを維持する。CLI/runtimeの関連変更後はsandboxの実動作と書込/network制限を確認し、無制限実行へ自動fallbackしない。[OpenAI upstreamの判断](https://github.com/openai/codex/pull/17547) を参照。
 
 ## Reporting
 

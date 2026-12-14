@@ -54,7 +54,7 @@ See [GitHub Agent identity](docs/github-agent-identity.md) for usage and GitHub 
 
 ## Release supply chain
 
-- Pin the default Claude Code / Codex CLI versions.
+- Claude Code / Codex CLI default to the npm `latest` dist-tag; select exact versions for reproducible builds and record the installed versions for validation.
 - Install Node.js and GitHub CLI from official Dev Container Features.
 - Pin external GitHub Actions to full commit SHAs.
 - Release workflows use only `contents: read` and `packages: write`, and do not use personal PATs.
@@ -65,6 +65,8 @@ See [GitHub Agent identity](docs/github-agent-identity.md) for usage and GitHub 
 ## Authoring boundary
 
 The repository's own `.devcontainer/` uses only a published Feature and does not self-reference the Feature source under development. Do not add Docker socket mounts or privileged settings to the distributed Feature for real-container tests.
+
+The Toolkit repository explicitly opts out of the outer Docker seccomp filter in its own `.devcontainer/devcontainer.json` to support Codex Linux bubblewrap. This is a trusted-development-container decision, not a default of the distributed Feature. It removes a defense-in-depth layer for **all** container processes. Do not add privileged mode, SYS_ADMIN, an AppArmor override, setuid bubblewrap or a Docker socket to compensate. Keep non-root execution, scoped credentials and the Codex internal sandbox enabled. Verify actual sandbox operation and write/network restrictions after relevant CLI or runtime changes; do not automatically fall back to unrestricted execution. See [OpenAI upstream rationale](https://github.com/openai/codex/pull/17547).
 
 ## Reporting
 

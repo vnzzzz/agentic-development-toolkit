@@ -49,6 +49,8 @@ GitHub App private keyはcontainer-localな次のpathへ配置します。
 - authenticated Git operationは別のAuthorization header / credential helperを検出したらtoken発行前に拒否する。
 - GitHub SSH、interactive credential promptへfallbackしない。
 - GitHub App API通信はuser curl configを読み込まずHTTPSだけを使用する。
+- Bearer headerはcurlの標準入力から渡し、外部processの引数に含めない。`gh`子processには環境変数でtokenを渡すため、同一UIDからの保護ではなく露出削減である。
+- 通常のGit/gh操作後にtoken失効を確認できなくても操作のexit codeは維持し、raw errorやsecretを含まない固定警告を出す。これを理由にremote writeを再実行しない。preflight失効はfail-closedのまま。強制終了時はcleanupできない場合がある。
 
 これらはcredentialの誤利用を防ぐworkflow guardであり、同一user processをsandboxする機構ではありません。Agent processはprivate keyを読めるため、private key compromise時の最終的なrepository boundaryはGitHub App installation scopeです。runtime tokenのrepository scopeはdefense-in-depthです。
 

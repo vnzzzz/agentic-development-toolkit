@@ -537,6 +537,12 @@ func runWithContainerLock(dir string, wait time.Duration, handshake *startupHand
 	if !allowed(dir, p) {
 		return errStopped
 	}
+	// Keep signal handling active until terminal lifecycle metadata is saved.
+	// The launcher may signal the child while aborting failed readiness.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithDeadline(ctx, p.Expires)
+	defer cancel()
 	stats := &transportStats{}
 	finalStatus := "NOT_ATTEMPTED"
 	if handshake != nil {
@@ -548,6 +554,9 @@ func runWithContainerLock(dir string, wait time.Duration, handshake *startupHand
 		if err := saveLifecycle(dir, lifecycle); err != nil {
 			return err
 		}
+		// A failed preflight must save its terminal phase before closing
+		// readiness: EOF can cause the launcher to signal this process.
+		defer handshake.close()
 		defer func() {
 			lifecycle.Phase = "EXITED"
 			if runErr != nil {
@@ -560,16 +569,11 @@ func runWithContainerLock(dir string, wait time.Duration, handshake *startupHand
 				runErr = err
 			}
 		}()
-		defer handshake.close()
 	}
 	if taskLimitReached(p, j) {
 		fmt.Println("TASK_LIMIT_REACHED")
 		return nil
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	ctx, cancel := context.WithDeadline(ctx, p.Expires)
-	defer cancel()
 	if handshake != nil {
 		// EOF on the launcher acknowledgement pipe cancels owned preflight
 		// commands even if readiness has not yet been sent.

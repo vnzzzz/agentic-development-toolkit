@@ -11,11 +11,11 @@ import (
 // A work item has one explicitly authorized, existing PR and branch. The
 // coordinator creates or reuses it once; this adapter never creates refs/PRs.
 type PRPublication struct {
-	PR            int64  `json:"pr"`
-	Branch        string `json:"branch"`
-	Base          string `json:"base"`
+	PR            int64    `json:"pr"`
+	Branch        string   `json:"branch"`
+	Base          string   `json:"base"`
 	Profiles      []string `json:"profiles"`
-	BootstrapHead string `json:"bootstrap_head,omitempty"`
+	BootstrapHead string   `json:"bootstrap_head,omitempty"`
 }
 
 type PRAdvance struct {

@@ -8,7 +8,7 @@
 
 ## 現行contract
 
-Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。現行は設定済み1 repository/Issueとexact workspace HEADに対応する。限定worktree sessionは固定local commit catalogまたは明示承認branch scopeを利用できる。限定worktree sessionでnamed execution profileを利用できる。下記Codex read-only adapterとlocal development candidate profileは実環境検証前のcandidate。旧試作のjournalを再利用・resetしない。
+Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。現行は設定済み1 repository/Issueとexact workspace HEADに対応する。限定worktree sessionは固定local commit catalogまたは明示承認branch scopeを利用できる。限定worktree sessionでnamed execution profileを利用できる。Claude実装・同一PR公開は実機pilot証跡あり。新Codex実装と協働設定は新たな実機検証が必要。旧試作のjournalを再利用・resetしない。
 
 実行ファイルはLinux単一processで既存Git・Claude・GitHub App wrapperを利用する。導入・build・releaseは[Feature contract](dev-container-feature.ja.md)、credential範囲・trust boundaryは[GitHub App認証](github-agent-identity.ja.md)と[Security](../SECURITY.ja.md)を正本とする。同一UID実行・CLI permissionはOS sandboxではない。別sessionの子孫停止は保証しない。
 
@@ -43,7 +43,7 @@ Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。�
 | `goal-readonly`（既定） | Claude Goal、Read | 120秒、6 turn |
 | `goal-validation` | 通常の制限付きprint、Read/Glob/Grepとlocal literal許可rule付きBash | `max_seconds` 1〜14400、`max_turns` 1〜200、`validation_commands` 1〜32 |
 
-両profileでexact origin/HEAD、tracked/index差分・untracked pathを確認するが、ignored scratch・既存untracked内容は対象外。validationはEdit/Writeなし、許可commandをwrapperやredirectなしで個別実行する。CLIのuser/project/managed設定・hookの実効監査は別途必要。readonlyはvalidation command・上限拡張不可。permission denialは `UNCERTAIN` / `PERMISSION_DENIED` と記録し、先行副作用なしとは見なさない。結果投稿・自動再試行なし。
+両profileでexact origin/HEAD、tracked/index差分・untracked pathを確認するが、ignored scratch・既存untracked内容は対象外。validationはEdit/Writeなし、許可commandをwrapperやredirectなしで個別実行する。CLIのuser/project/managed設定・hookの実効監査は別途必要。readonlyはvalidation command不可。時間・turn上限は明示local設定で変更可能。permission denialは `UNCERTAIN` / `PERMISSION_DENIED` と記録し、先行副作用なしとは見なさない。結果投稿・自動再試行なし。
 
 ## Operator workflow
 
@@ -73,7 +73,7 @@ checkは非変更検査で、credential・CLI実効設定監査の代替では�
 
 ### ローカル実行カタログ
 
-限定worktree sessionでは任意の `profiles` に1〜32件のローカル名と明示 `mode`（`goal-readonly`、`goal-validation`、`command`）およびmode別上限を定義できる。トップレベルの `profile`、`max_seconds`、`max_turns`、`validation_commands` との併用不可。既存taskの `profile` で名前を厳密に指定し、`inspect` は名前のみ表示する。`command` は `max_seconds` と信頼済み絶対実行ファイルを先頭とする固定 `argv` が必須で、可視本文は下記の固定validation形式のみ。Dispatcherによるremote引数置換・shell解釈なし。実行ファイルおよび呼び出すcheckout内コードはoperatorが信頼する必要がある。非zeroを含む通常終了は `COMMAND_EXITED` と明示 `exit_code`（成功判定ではない）。timeout・signal・出力上限超過・worktree driftはuncertain。argv/標準出力のdigest、byte数、標準出力末尾1024byteを記録し、stderr・全stdoutは保存しない。`publish_text` は安全な技術出力のみに明示許可する。任意 `source_path` は実task worktree内のcanonical directoryにPYTHONPATHを固定し、ambient PYTHONPATHの継承・変更を行わない。依存関係は自動導入せず、locked環境実行等の具体的コマンドをローカル承認する。任意env map・credential拡張・write profile・sandbox追加なし。
+限定worktree sessionでは任意の `profiles` に1〜32件のローカル名と明示 `mode`（`goal-readonly`、`goal-validation`、`goal-development`、`command`）およびmode別上限を定義できる。トップレベルの `profile`、`max_seconds`、`max_turns`、`validation_commands` との併用不可。既存taskの `profile` で名前を厳密に指定し、`inspect` は名前のみ表示する。`command` は `max_seconds` と信頼済み絶対実行ファイルを先頭とする固定 `argv` が必須で、可視本文は下記の固定validation形式のみ。Dispatcherによるremote引数置換・shell解釈なし。実行ファイルおよび呼び出すcheckout内コードはoperatorが信頼する必要がある。非zeroを含む通常終了は `COMMAND_EXITED` と明示 `exit_code`（成功判定ではない）。timeout・signal・出力上限超過・worktree driftはuncertain。argv/標準出力のdigest、byte数、標準出力末尾1024byteを記録し、stderr・全stdoutは保存しない。`publish_text` は安全な技術出力のみに明示許可する。任意 `source_path` は実task worktree内のcanonical directoryにPYTHONPATHを固定し、ambient PYTHONPATHの継承・変更を行わない。依存関係は自動導入せず、locked環境実行等の具体的コマンドをローカル承認する。任意env map・credential拡張なし。
 
 ```markdown
 ## ▶️ Run validation
@@ -83,6 +83,18 @@ checkは非変更検査で、credential・CLI実効設定監査の代替では�
 **Input:** `EXACT_SHA`
 
 Execute the locally authorized fixed command. No remote arguments.
+```
+
+`collaboration_language: "ja"` の固定requestは下記と完全一致させる。
+
+```markdown
+## ▶️ 検証を実行
+
+**プロファイル:** `PROFILE`
+
+**入力:** `EXACT_SHA`
+
+ローカルで許可された固定コマンドを実行する。リモート引数は指定しない。
 ```
 
 
@@ -98,35 +110,57 @@ status writerはcancel可能なgateで直列化し、metadata accessはnetwork I
 
 結果は `agent-dispatch-result/v3` の単一hidden metadataと可視Markdown。実行outcome、profile、入力SHA、exit/turn、candidate・PR、元task link、次の対応を表示し、実行と受入を区別する。既定はdigest・実行証跡のみ。 `publish_text` を明示有効化した場合だけ技術報告をMarkdownで表示する。raw resultのdigest (`result_sha256`) と可視本文全体のdigest (`display_sha256`) は別。HTML・mention・画像構文を無害化し、表示上限を超える部分は省略する。秘密/保護dataは投稿禁止（secret scannerではない）。metadataに報告本文は複製しない。immutable全commentとexact readbackを維持する。調整側のcontractは[受入・差し戻し](dispatcher-acceptance.ja.md)。
 
-### 任意のCodex read-only profile
+### 協働言語・実装担当
 
-限定named catalogの `mode: "codex-readonly"` は `max_seconds` (1〜14400)、信頼済み絶対 `codex_executable`、anchor workspace外のcanonical private (0700) `codex_home` を必須とする。argv、source_path、validation_commands、max_turnsなし。opt-in前にoperatorが専用homeの認証と実効user/project/managed設定・rules・plugin・hook・MCPを監査し、未監査の通常interactive homeを流用しない。Dispatcherはcredentialを複製/発行しない。`codex exec --json --sandbox read-only --ephemeral -c 'approval_policy="never"' -` に限定promptをstdinで渡し、明示CODEX_HOMEと既存最小agent環境（CLAUDE_CONFIG_DIR、ambient GitHub/API tokenなし）を使用。CLI設定は実効動作に影響し得る。独立sandboxではなくread-only command sandboxも外部tool副作用なしの証明ではない。bypass flag・auto approval・write modeなし。[公式CLI reference](https://developers.openai.com/codex/cli/reference)・[upstream JSONL event types](https://github.com/openai/codex/blob/main/codex-rs/exec/src/exec_events.rs)参照。
+local `collaboration_language` は `ja` または `en`（省略時英語）、他値は拒否。可視status・result・固定command形式に適用し、agentにも同言語での協働・報告を指示する。識別子・source・log・証跡原文を保持し、モデルの遵守は保証しない。通常の議論・進捗・報告・GitHub `@codex review` はlocal workerを起動しない。承認済み投稿者による厳密な先頭task envelopeのみadmission対象。
 
-制限内final message、error/declined command/未対応外部・write itemなしの完結single-turn JSONL、CLI正常exit 0、exact workspace不変のときのみ `CODEX_CLI_OK` とする。品質受入・全command合格の証明ではない。不正/未知event・timeout・signal・drift・不明結果は既存journal規則で停止。transcript検査は実行後証跡であり予防隔離ではない。unit fixtureと導入CLI help検査は実認証model/sandbox testではない。採用前に信頼済みconsumerで実効設定・sandbox enforcementを検証する。local development/write adapter・自動commit/pushは追加しない。
+named development profileの `agent` で `claude`（既定）または `codex` を選択。任意のliteral local `model`・`effort` はremote引数ではない。対応pairは導入CLIが決め、省略時CLI既定。resultには要求設定を記録するが、実model選択の独立確認ではない。固定command profileでは指定不可。部分policy例：
+
+```json
+{
+  "collaboration_language": "ja",
+  "profiles": {
+    "develop-claude": {
+      "mode": "goal-development", "agent": "claude",
+      "model": "sonnet", "effort": "medium",
+      "max_seconds": 900, "max_turns": 40, "write_paths": ["src/"]
+    },
+    "develop-codex": {
+      "mode": "goal-development", "agent": "codex",
+      "model": "YOUR_APPROVED_CODEX_MODEL", "effort": "high",
+      "max_seconds": 900, "write_paths": ["src/"],
+      "codex_executable": "/absolute/codex",
+      "codex_home": "/private/codex-home"
+    }
+  }
+}
+```
+
+Codex実装は時間上限・明示write paths・信頼済み絶対実行ファイル・anchor外canonical private (0700) CODEX_HOME必須。max_turns・validation_commands・argv・source_path不可。認証・設定・rules・plugin・hook・MCPを別途準備・監査しcredentialを複製しない。`codex exec --json --sandbox workspace-write --ephemeral -c 'approval_policy="never"' -c sandbox_workspace_write.network_access=false` に任意のliteral model/effort flagを追加し、stdinでtask promptを渡す。sandbox bypass・fallbackなし。未知/外部tool event・permission denialは停止し、完結terminal streamと成功workspace操作証跡を要求する。candidate captureは実delta・scopeを独立検査し、操作成功だけを編集成功・品質受入としない。local Codexは実装担当、独立reviewは公開PRのexact headをGitHub Codexで行う。bwrap namespace拒否を観測済みのためDevContainer実sandbox動作は未検証。
 
 ### Local development candidate profile（opt-in）
 
-限定named catalogで `mode: "goal-development"` を明示し、`max_seconds` (1〜14400)、`max_turns` (1〜200)、`write_paths` (1〜64、exact相対file pathまたは末尾slash付きdirectory prefix)、任意のlocal literal `validation_commands` (0〜32) を設定する。既存Claude print/permission contractにEdit/Writeを追加。scopeは実行後のexport検査であり予防filesystem sandboxではない。operatorが実効設定・信頼済みcommand、Git filter、codeを監査する。legacy top-level development modeなし。保護data・本番権限を使わない。workerはtask worktreeを受理SHAのdetached状態、実index不変で保持し、commit/push/ref変更しない。
+限定named catalogで `mode: "goal-development"` を明示し、`max_seconds` (1〜14400)、`max_turns` (1〜200)、`write_paths` (1〜64、exact相対file pathまたは末尾slash付きdirectory prefix)、任意のlocal literal `validation_commands` (0〜32) を設定する。Claudeは既存print/permission contractにEdit/Writeを追加。Codexは上記の別上限を適用する。scopeは実行後のexport検査であり予防filesystem sandboxではない。operatorが実効設定・信頼済みcommand、Git filter、codeを監査する。legacy top-level development modeなし。保護data・本番権限を使わない。workerはtask worktreeを受理SHAのdetached状態、実index不変で保持し、commit/push/ref変更しない。
 
 CLI正常完了後、Dispatcherが観測したtracked/untracked変更をlocal scopeと照合（ignored untrackedはexport対象外）、regular fileに限定（128 file、各2 MiB、合計16 MiB、diff上限）、別temporary indexで対象pathのみstageし実delta検査、exact inputを唯一のparentとするcandidate commitを生成、`refs/agent-dispatcher/candidates/<task_id>` にcreate-only update-refとreadbackで保持する。固定local candidate identityはOwner/GitHub App identityではない。capture自体は元HEAD/index・anchor workspaceを意図的に変更しない。不明時もlocal object/worktree/refを保全、reset/replayしない。信頼済みGit設定・同一UID実行のため他副作用なしの証明ではない。[git commit-tree](https://git-scm.com/docs/git-commit-tree)・[git read-tree](https://git-scm.com/docs/git-read-tree)参照。
 
-`DEVELOPMENT_READY` はcandidate SHA/tree/ref/diff digest/file件数をresultに含み、raw sourceやremote output SHAではない。`DEVELOPMENT_NO_CHANGE` はcandidateなし。受入判定ではない。capture失敗は不明として後続停止。自動push・PR作成・patch伝送・新GitHub権限なし。別途承認されたpublication手順ができるまでChatGPTはGitHub経由でlocal candidateを独立検査できないため、当面はOwner明示のlocal確認/転送とする。release前に実agent/edit permission・candidate整合・resourceをconsumerで検証する。
+`DEVELOPMENT_READY` はcandidate SHA/tree/ref/diff digest/file件数をresultに含み、raw sourceやremote output SHAではない。`DEVELOPMENT_NO_CHANGE` はcandidateなし。受入判定ではない。capture失敗は不明として後続停止。既定captureはlocal-onlyでPR作成・patch伝送・新GitHub権限なし。下記の明示承認 `pr_publication` のみexact candidateの限定pushを許可し、それ以外はOwner明示のlocal確認/転送とする。release前に実agent/edit permission・candidate整合・resourceをconsumerで検証する。
 
 candidate captureは特殊index flag・intent-to-addを拒否し、clean filter適用後の実stage blob type/sizeを検査、既存symbolic candidate refを拒否して非dereferenceで保持する。candidate namespaceに外部同時ref writerがいない前提であり、悪意ある同一UID processからの隔離ではない。
 
 ### 既存PRへの継続作業（opt-in）
 
-原則1 Issue/work item・1 PR・1 remote作業branch。複数task UUID・local worktree/candidate refは内部証跡でありremote branchではない。coordinatorがbranch/PRを初回のみ作成または再利用する。承認済みbranch sessionでlocal `pr_publication` に `pr`、`branch`、`base`、named development `profile` を明示する。例: `{ "pr": 101, "branch": "feat/work", "base": "main", "profile": "develop" }`。他のdevelopment taskはこのsessionで拒否。validationは通常の承認済みinput scopeを利用。default公開なし、Dispatcherによるremote branch/PR新規作成なし。Ownerは限定sessionを初回承認し、各advanceの承認を要求しない。
+原則1 Issue/work item・1 PR・1 remote作業branch。複数task UUID・local worktree/candidate refは内部証跡でありremote branchではない。coordinatorがbranch/PRを初回のみ作成または再利用する。承認済みbranch sessionでlocal `pr_publication` に `pr`、`branch`、`base`、named development `profiles` のallowlist を明示する。例: `{ "pr": 101, "branch": "feat/work", "base": "main", "profiles": ["develop-claude", "develop-codex"] }`。他のdevelopment taskはこのsessionで拒否。validationは通常の承認済みinput scopeを利用。default公開なし、Dispatcherによるremote branch/PR新規作成なし。Ownerは限定sessionを初回承認し、各advanceの承認を要求しない。
 
 実行前・mutation前に既存open同一repository PR、exact head/base ref、default branch除外、server head SHAを確認する。candidate raw commitの唯一のparentがold SHAであることを検査。単一認証push前にold/new SHAの `ADVANCING` intentを永続化し、exact candidate SHAをbound branchへpush。Gitの明示 `--force-with-lease=<ref>:<old>` はold SHA preconditionに使用し、独立した唯一parent検査でfast-forwardのみ許容、履歴書換えは許可しない。設定済みpush optionと、既存App wrapperが付加する2つのexact SSH-only mapping（固定HTTPS公開URLにはmatchしない）以外のURL rewriteを拒否しhook/tag/recursive submodule/redirectを無効化。成功/応答消失時にexact PR/refをreadbackし意図したnew SHAのみ確認、その後 `pr_advance` 付きresultを投稿。不明/衝突/old状態では停止、復旧はGETのみでpush再試行なし。fallback branch・自動mergeなし。PR状態とref CASは単一atomic transactionではなくrepository ruleset・信頼済み排他的調整（同時close/retarget/mergeなし）が必要。opt-in前にApp Contents write/PR read・Git設定監査・実認証E2E確認が必要。導入による権限変更なし。既存PRの各exact new headをreviewし、独立変更は別work itemの明示判断とする。[Git push](https://git-scm.com/docs/git-push)参照。
 
 ### 既存PRのない新規開発（opt-in）
 
-coordinatorが意図したinput SHAに通常の作業branchを1本だけ作成し、Ownerが同じ限定sessionを初回承認する。`pr_publication.pr: 0` とexact開始SHAの `bootstrap_head`（上記branch/base/profileも指定）を設定。setup時にPR・dummy commit・task別branchは不要。最初の実質candidate advance前にbranchが開始SHAのまま、open PRなしを確認する。同じdurable expected-old push経路を利用しbootstrap resultは `pr_advance.pr: 0`。coordinatorが公開SHAを検証し承認済みbaseへ1つの実PRを作成する。以後のdevelopmentはPRがない間reservation前に待機し、最初の公開SHAでexact branchのopen同一repo PRを1件だけ発見、head/base照合し番号をprivate journalの `bound_pr` に永続固定する。固定policyは変更しない。後続advanceはそのPR番号のみ、close/drift/曖昧時に再探索・代替PR作成しない。no-change taskは初回advanceを消費しないが通常task上限を消費。不明pushは停止し再試行しない。DispatcherはPR自動作成をしない。初回branch/PRはcoordinatorが既存GitHub accessで管理する。repo write/read権限・実環境検証は引き続き明示前提。
+coordinatorが意図したinput SHAに通常の作業branchを1本だけ作成し、Ownerが同じ限定sessionを初回承認する。`pr_publication.pr: 0` とexact開始SHAの `bootstrap_head`（上記branch/base/profilesも指定）を設定。setup時にPR・dummy commit・task別branchは不要。最初の実質candidate advance前にbranchが開始SHAのまま、open PRなしを確認する。同じdurable expected-old push経路を利用しbootstrap resultは `pr_advance.pr: 0`。coordinatorが公開SHAを検証し承認済みbaseへ1つの実PRを作成する。以後のdevelopmentはPRがない間reservation前に待機し、最初の公開SHAでexact branchのopen同一repo PRを1件だけ発見、head/base照合し番号をprivate journalの `bound_pr` に永続固定する。固定policyは変更しない。後続advanceはそのPR番号のみ、close/drift/曖昧時に再探索・代替PR作成しない。no-change taskは初回advanceを消費しないが通常task上限を消費。不明pushは停止し再試行しない。DispatcherはPR自動作成をしない。初回branch/PRはcoordinatorが既存GitHub accessで管理する。repo write/read権限・実環境検証は引き続き明示前提。
 
 ### 準備予算と失敗診断
 
-既定では従来通りtask timeoutは準備と実行を含む。限定worktree policyで `preparation_seconds`（1–300、未指定/0は従来挙動）を明示可能。PREPARING/RUNNING通知・branch取得・checkoutを別予算で行い、準備成功後に元の実行timeoutを開始する。絶対task/session期限・STOPは双方に適用しpublication/acceptance規則は変えない。不明実行時にprivate journalへ固定stage/reasonと経過msを保持（stderr、raw設定、任意error textなし）。観測した失敗段階であり根本原因の証明ではない。最終metadata通知は独立45秒。transport-only status失敗後も同一bound commentを再確認して最終通知を1回試行できるが、sticky admission failureを解除しない。identity conflictは上書きしない。remote障害ではstale statusが残り得るためlocal証跡を正本とし、不明sessionのreset/replayは禁止。
+既定では従来通りtask timeoutは準備と実行を含む。限定worktree policyで `preparation_seconds`（1–300、未指定/0は従来挙動）を明示可能。PREPARING/RUNNING通知・branch取得・checkoutを別予算で行い、準備成功後に元の実行timeoutを開始する。絶対task/session期限・STOPは双方に適用しpublication/acceptance規則は変えない。不明実行時にprivate journalへ固定stage/reasonと経過msを保持（stderr、raw設定、任意error textなし）。観測した失敗段階であり根本原因の証明ではない。最終metadata通知は独立90秒（API 1試行45秒）。transport-only status失敗後も同一bound commentを再確認して最終通知を1回試行できるが、sticky admission failureを解除しない。identity conflictは上書きしない。remote障害ではstale statusが残り得るためlocal証跡を正本とし、不明sessionのreset/replayは禁止。
 
 ### 通信の信頼性と照合復旧
 

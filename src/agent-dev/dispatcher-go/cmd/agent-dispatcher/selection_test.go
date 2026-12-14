@@ -56,3 +56,24 @@ func TestJapaneseCanonicalStatus(t *testing.T) {
 		t.Fatal("modified Japanese status accepted")
 	}
 }
+
+func TestOrdinaryConversationDoesNotAdmitTask(t *testing.T) {
+	_, p, j, head := fixture(t)
+	task := comment(p, head)
+	ordinary := []Comment{}
+	for i, body := range []string{"設計方針を確認してください", "@codex review", "進捗報告\n" + task.Body, "Implementation complete"} {
+		c := task
+		c.ID, c.Body = int64(110+i), body
+		ordinary = append(ordinary, c)
+	}
+	untrusted := task
+	untrusted.ID, untrusted.User.ID = 120, p.Publisher
+	ordinary = append(ordinary, untrusted)
+	if got, err := selectTask(ordinary, j, p, head, time.Now()); err != nil || got != nil || len(j.Records) != 0 || len(j.Rejections) != 0 {
+		t.Fatal("ordinary conversation must not reserve or reject tasks", got, err)
+	}
+	got, err := selectTask(append(ordinary, task), j, p, head, time.Now())
+	if err != nil || got == nil || got.CommentID != task.ID {
+		t.Fatal("explicit authorized task not selected", got, err)
+	}
+}

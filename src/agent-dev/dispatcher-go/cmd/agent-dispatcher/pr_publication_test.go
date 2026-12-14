@@ -335,3 +335,28 @@ func TestAdvanceGitConfigWithAppWrapperMappings(t *testing.T) {
 		t.Fatal("clean effective configuration rejected", err)
 	}
 }
+
+func TestPRPublicationMultipleApprovedProfiles(t *testing.T) {
+	_, p, _, head := publicationFixture(t)
+	p.Profiles["develop-alt"] = p.Profiles["develop"]
+	p.Profiles["unapproved"] = p.Profiles["develop"]
+	p.PRPublication.Profiles = []string{"develop", "develop-alt"}
+	if err := validatePRPublication(p); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range p.PRPublication.Profiles {
+		task, err := parseTask(prTaskComment(p, head, taskID, name, 101), p, head, time.Now())
+		if err != nil || !publicationTask(p, task) {
+			t.Fatal("approved profile rejected", name, err)
+		}
+	}
+	if _, err := parseTask(prTaskComment(p, head, taskID, "unapproved", 101), p, head, time.Now()); err == nil {
+		t.Fatal("unapproved development profile accepted")
+	}
+	for _, names := range [][]string{{"develop", "develop"}, {"develop", "check"}, {"unknown"}} {
+		p.PRPublication.Profiles = names
+		if validatePRPublication(p) == nil {
+			t.Fatal("invalid publication profile list accepted", names)
+		}
+	}
+}

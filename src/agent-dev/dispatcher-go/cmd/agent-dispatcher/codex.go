@@ -102,11 +102,11 @@ func parseCodexTerminal(data []byte) (Terminal, error) {
 			Type     string `json:"type"`
 			ThreadID string `json:"thread_id"`
 			Item     struct {
-				ID     string `json:"id"`
-				Type   string `json:"type"`
-				Text   string `json:"text"`
-				Status string `json:"status"`
-				Exit   *int   `json:"exit_code"`
+				ID      string `json:"id"`
+				Type    string `json:"type"`
+				Text    string `json:"text"`
+				Status  string `json:"status"`
+				Exit    *int   `json:"exit_code"`
 				Changes []struct {
 					Path string `json:"path"`
 					Kind string `json:"kind"`

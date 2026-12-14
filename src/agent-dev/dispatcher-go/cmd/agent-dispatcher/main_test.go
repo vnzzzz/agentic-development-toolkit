@@ -513,6 +513,15 @@ func TestPolicyCheckIsNonMutating(t *testing.T) {
 	if err := checkPolicy(old, p); err == nil {
 		t.Fatal("existing state accepted")
 	}
+	p.StateStorage = "persistent"
+	if err := checkPolicy(dir, p); err != nil {
+		t.Fatal("declared persistent storage rejected", err)
+	}
+	p.StateStorage = "invalid"
+	if err := checkPolicy(dir, p); err == nil {
+		t.Fatal("invalid storage accepted")
+	}
+	p.StateStorage = ""
 	p.MaxTasks = -1
 	if err := checkPolicy(dir, p); err == nil {
 		t.Fatal("negative cap accepted")

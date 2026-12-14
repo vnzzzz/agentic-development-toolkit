@@ -349,6 +349,9 @@ func TestDetachedPreflightFailurePersistsHalted(t *testing.T) {
 	if err != nil || state == nil || state.Phase != "HALTED" || state.EndedAt.IsZero() {
 		t.Fatal("failed startup did not persist terminal lifecycle", state, err)
 	}
+	if state.DispatcherResources == nil || !validResourceEvidence(state.DispatcherResources) {
+		t.Fatal("missing Dispatcher self resource evidence", state.DispatcherResources)
+	}
 }
 
 func TestDetachedHaltedChildHelper(t *testing.T) {

@@ -47,6 +47,8 @@ type Policy struct {
 	LiveStatus            bool                        `json:"live_status,omitempty"`
 	PRPublication         *PRPublication              `json:"pr_publication,omitempty"`
 	PreparationSeconds    int64                       `json:"preparation_seconds,omitempty"`
+	// Operator declaration, not proof of a persistent mount. Empty is legacy/unknown.
+	StateStorage string `json:"state_storage,omitempty"`
 	// Dedicated, operator-provisioned Claude configuration directory for the
 	// Dispatcher worker. Never copied from the interactive home.
 	ClaudeConfigDir string `json:"claude_config_dir,omitempty"`
@@ -66,6 +68,8 @@ type Record struct {
 	RemoteID  int64        `json:"remote_id,omitempty"`
 	Advance   *PRAdvance   `json:"advance,omitempty"`
 	Failure   *TaskFailure `json:"failure,omitempty"`
+
+	Execution *ExecutionEvidence `json:"execution,omitempty"`
 }
 
 // Rejected comments never reached reservation. Store only identity and a fixed reason.
@@ -191,6 +195,9 @@ func writeJournal(dir string, j *Journal) error {
 }
 
 func validatePolicy(p Policy, dir string) error {
+	if p.StateStorage != "" && p.StateStorage != "volatile" && p.StateStorage != "persistent" {
+		return errors.New("invalid declared state storage")
+	}
 	if !validLanguage(p.CollaborationLanguage) {
 		return errors.New("unsupported collaboration language")
 	}
@@ -342,7 +349,7 @@ func loadState(dir string) (Policy, *Journal, error) {
 			return p, nil, errors.New("invalid journal record")
 		}
 		seen[r.CommentID] = true
-		if !validTaskFailure(r) {
+		if !validTaskFailure(r) || !validExecutionEvidence(r) {
 			return p, nil, errors.New("invalid task failure metadata")
 		}
 		if err := validateAdvanceRecord(publicationForRecord(p, &j, r), r); err != nil {

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"syscall"
 	"time"
 )
 
@@ -104,4 +105,103 @@ func validTaskFailure(r Record) bool {
 		return true
 	}
 	return false
+}
+
+// ExecutionEvidence records adapter invocation intent, not proof a subprocess
+// was started. A nil wall time means no return was durably observed.
+type ExecutionEvidence struct {
+	WallMS   *int64 `json:"wall_ms"`
+	ExitCode *int   `json:"exit_code"`
+}
+
+func validExecutionEvidence(r Record) bool {
+	e := r.Execution
+	if e == nil {
+		return true // legacy records have unknown execution evidence
+	}
+	if e.WallMS == nil {
+		return e.ExitCode == nil && (r.State == "RESERVED" || r.State == "UNCERTAIN")
+	}
+	return *e.WallMS >= 0 && (e.ExitCode == nil || (*e.ExitCode >= 0 && *e.ExitCode <= 255))
+}
+
+func declaredStorage(p Policy) string {
+	if p.StateStorage == "" {
+		return "unknown"
+	}
+	return p.StateStorage
+}
+
+type executionSummary struct {
+	ReservedTasks      int   `json:"reserved_tasks"`
+	LaunchIntents      int   `json:"launch_intents"`
+	AdapterReturns     int   `json:"adapter_returns"`
+	ZeroExits          int   `json:"zero_exits"`
+	NonzeroExits       int   `json:"nonzero_exits"`
+	UnknownExitCodes   int   `json:"unknown_exit_codes"`
+	ExecutionDeadlines int   `json:"execution_deadlines"`
+	UnknownLaunches    int   `json:"unknown_launches"`
+	ObservedWallMS     int64 `json:"observed_wall_ms"`
+	Published          int   `json:"published"`
+	Uncertain          int   `json:"uncertain"`
+}
+
+// Counts are cumulative for the immutable policy/journal, not a quality
+// acceptance verdict or a measurement of every descendant process.
+func summarizeExecution(j *Journal) executionSummary {
+	s := executionSummary{ReservedTasks: len(j.Records)}
+	for _, r := range j.Records {
+		if r.State == "PUBLISHED" {
+			s.Published++
+		}
+		if r.State == "UNCERTAIN" || r.State == "RESERVED" {
+			s.Uncertain++
+		}
+		if r.Failure != nil && r.Failure.Stage == "EXECUTE" && r.Failure.Reason == "DEADLINE" {
+			s.ExecutionDeadlines++
+		}
+		e := r.Execution
+		if e == nil {
+			s.UnknownLaunches++
+			s.UnknownExitCodes++
+			continue
+		}
+		s.LaunchIntents++
+		if e.WallMS != nil {
+			s.AdapterReturns++
+			s.ObservedWallMS += *e.WallMS
+		}
+		switch {
+		case e.ExitCode == nil:
+			s.UnknownExitCodes++
+		case *e.ExitCode == 0:
+			s.ZeroExits++
+		default:
+			s.NonzeroExits++
+		}
+	}
+	return s
+}
+
+// Linux RUSAGE_SELF: this Dispatcher process only, never the worker tree.
+type resourceEvidence struct {
+	UserCPUMS   int64 `json:"user_cpu_ms"`
+	SystemCPUMS int64 `json:"system_cpu_ms"`
+	PeakRSSKiB  int64 `json:"peak_rss_kib"`
+}
+
+func validResourceEvidence(r *resourceEvidence) bool {
+	return r == nil || (r.UserCPUMS >= 0 && r.SystemCPUMS >= 0 && r.PeakRSSKiB >= 0)
+}
+
+func dispatcherResources() *resourceEvidence {
+	var r syscall.Rusage
+	if syscall.Getrusage(syscall.RUSAGE_SELF, &r) != nil {
+		return nil
+	}
+	return &resourceEvidence{
+		UserCPUMS:   r.Utime.Nano() / int64(time.Millisecond),
+		SystemCPUMS: r.Stime.Nano() / int64(time.Millisecond),
+		PeakRSSKiB:  r.Maxrss,
+	}
 }

@@ -140,6 +140,12 @@ func TestDirectCommandExitAndJournal(t *testing.T) {
 		!strings.Contains(record.Body, `"exit_code":7`) || !strings.Contains(record.Result, digest([]byte("measured"))) {
 		t.Fatal("actual command result missing")
 	}
+	if record.Execution == nil || record.Execution.WallMS == nil || record.Execution.ExitCode == nil || *record.Execution.ExitCode != 7 {
+		t.Fatal("durable execution evidence missing", record.Execution)
+	}
+	if summary := summarizeExecution(j); summary.LaunchIntents != 1 || summary.AdapterReturns != 1 || summary.NonzeroExits != 1 || summary.Published != 1 {
+		t.Fatal("unexpected execution summary", summary)
+	}
 	second := catalogComment(p, head, "pass", "run")
 	second.ID = 102
 	second.Body = strings.Replace(second.Body, taskID, "6b90c027-ea3c-4b82-96d7-121220260011", 1)

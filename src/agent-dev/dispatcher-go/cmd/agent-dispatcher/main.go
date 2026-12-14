@@ -736,7 +736,7 @@ func policyExample(profile string) (Policy, error) {
 	p := Policy{Version: 2, Repo: "OWNER/REPO", Issue: 1, Author: 1, Publisher: 2,
 		After: 1, Workspace: "/absolute/worktree", Claude: "/absolute/claude",
 		ClaudeConfigDir: "/absolute/private-claude-config",
-		Expires: time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), Profile: profile, MaxTasks: 1, CollaborationLanguage: "en"}
+		Expires:         time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), Profile: profile, MaxTasks: 1, CollaborationLanguage: "en"}
 	switch profile {
 	case "goal-readonly":
 	case "command":

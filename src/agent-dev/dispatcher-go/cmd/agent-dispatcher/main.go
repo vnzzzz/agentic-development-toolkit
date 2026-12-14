@@ -747,7 +747,6 @@ func policyExample(profile string) (Policy, error) {
 		}
 	case "goal-validation":
 		p.MaxSeconds = 900
-		p.MaxTurns = 16
 		p.ValidationCommands = []string{"git status --short"}
 	default:
 		return p, errors.New("unknown profile")

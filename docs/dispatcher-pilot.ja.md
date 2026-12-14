@@ -40,10 +40,10 @@ Feature 1.3.0のGo v2で限定readonly・validationの往復を実証済み。�
 
 | Profile | 動作 | Local上限 |
 |---|---|---|
-| `goal-readonly`（既定） | Claude Goal、Read | 120秒、6 turn |
-| `goal-validation` | 通常の制限付きprint、Read/Glob/Grepとlocal literal許可rule付きBash | `max_seconds` 1〜14400、`max_turns` 1〜200、`validation_commands` 1〜32 |
+| `goal-readonly`（既定） | Claude Goal、Read | 120秒 |
+| `goal-validation` | 通常の制限付きprint、Read/Glob/Grepとlocal literal許可rule付きBash | `max_seconds` 1〜14400、`validation_commands` 1〜32 |
 
-両profileでexact origin/HEAD、tracked/index差分・untracked pathを確認するが、ignored scratch・既存untracked内容は対象外。validationはEdit/Writeなし、許可commandをwrapperやredirectなしで個別実行する。CLIのuser/project/managed設定・hookの実効監査は別途必要。readonlyはvalidation command不可。時間・turn上限は明示local設定で変更可能。permission denialは `UNCERTAIN` / `PERMISSION_DENIED` と記録し、先行副作用なしとは見なさない。結果投稿・自動再試行なし。
+両profileでexact origin/HEAD、tracked/index差分・untracked pathを確認するが、ignored scratch・既存untracked内容は対象外。validationはEdit/Writeなし、許可commandをwrapperやredirectなしで個別実行する。CLIのuser/project/managed設定・hookの実効監査は別途必要。readonlyはvalidation command不可。時間上限は明示local設定で変更可能。turn数は証跡として記録し、Dispatcherで制限しない。permission denialは `UNCERTAIN` / `PERMISSION_DENIED` と記録し、先行副作用なしとは見なさない。結果投稿・自動再試行なし。
 
 ## Operator workflow
 
@@ -73,7 +73,7 @@ checkは非変更検査で、credential・CLI実効設定監査の代替では�
 
 ### ローカル実行カタログ
 
-限定worktree sessionでは任意の `profiles` に1〜32件のローカル名と明示 `mode`（`goal-readonly`、`goal-validation`、`goal-development`、`command`）およびmode別上限を定義できる。トップレベルの `profile`、`max_seconds`、`max_turns`、`validation_commands`、`model`、`effort` との併用不可。既存taskの `profile` で名前を厳密に指定し、`inspect` は名前のみ表示する。`command` は `max_seconds` と信頼済み絶対実行ファイルを先頭とする固定 `argv` が必須で、可視本文は下記の固定validation形式のみ。Dispatcherによるremote引数置換・shell解釈なし。実行ファイルおよび呼び出すcheckout内コードはoperatorが信頼する必要がある。非zeroを含む通常終了は `COMMAND_EXITED` と明示 `exit_code`（成功判定ではない）。timeout・signal・出力上限超過・worktree driftはuncertain。argv/標準出力のdigest、byte数、標準出力末尾1024byteを記録し、stderr・全stdoutは保存しない。`publish_text` は安全な技術出力のみに明示許可する。任意 `source_path` は実task worktree内のcanonical directoryにPYTHONPATHを固定し、ambient PYTHONPATHの継承・変更を行わない。依存関係は自動導入せず、locked環境実行等の具体的コマンドをローカル承認する。任意env map・credential拡張なし。
+限定worktree sessionでは任意の `profiles` に1〜32件のローカル名と明示 `mode`（`goal-readonly`、`goal-validation`、`goal-development`、`command`）およびmode別上限を定義できる。トップレベルの `profile`、`max_seconds`、`validation_commands`、`model`、`effort` との併用不可。既存taskの `profile` で名前を厳密に指定し、`inspect` は名前のみ表示する。`command` は `max_seconds` と信頼済み絶対実行ファイルを先頭とする固定 `argv` が必須で、可視本文は下記の固定validation形式のみ。Dispatcherによるremote引数置換・shell解釈なし。実行ファイルおよび呼び出すcheckout内コードはoperatorが信頼する必要がある。非zeroを含む通常終了は `COMMAND_EXITED` と明示 `exit_code`（成功判定ではない）。timeout・signal・出力上限超過・worktree driftはuncertain。argv/標準出力のdigest、byte数、標準出力末尾1024byteを記録し、stderr・全stdoutは保存しない。`publish_text` は安全な技術出力のみに明示許可する。任意 `source_path` は実task worktree内のcanonical directoryにPYTHONPATHを固定し、ambient PYTHONPATHの継承・変更を行わない。依存関係は自動導入せず、locked環境実行等の具体的コマンドをローカル承認する。任意env map・credential拡張なし。
 
 ```markdown
 ## ▶️ Run validation
@@ -148,7 +148,7 @@ named development profileの `agent` で `claude`（既定）または `codex` �
     "develop-claude": {
       "mode": "goal-development", "agent": "claude",
       "model": "sonnet", "effort": "medium",
-      "max_seconds": 900, "max_turns": 40, "write_paths": ["src/"]
+      "max_seconds": 900, "write_paths": ["src/"]
     },
     "develop-codex": {
       "mode": "goal-development", "agent": "codex",
@@ -161,11 +161,11 @@ named development profileの `agent` で `claude`（既定）または `codex` �
 }
 ```
 
-Codex実装は時間上限・明示write paths・信頼済み絶対実行ファイル・anchor外canonical private (0700) CODEX_HOME必須。max_turns・validation_commands・argv・source_path不可。認証・設定・rules・plugin・hook・MCPを別途準備・監査しcredentialを複製しない。`codex exec --json --sandbox workspace-write --ephemeral -c 'approval_policy="never"' -c sandbox_workspace_write.network_access=false` に任意のliteral model/effort flagを追加し、stdinでtask promptを渡す。sandbox bypass・fallbackなし。未知/外部tool event・permission denialは停止し、完結terminal streamと成功workspace操作証跡を要求する。candidate captureは実delta・scopeを独立検査し、操作成功だけを編集成功・品質受入としない。local Codexは実装担当、独立reviewは公開PRのexact headをGitHub Codexで行う。Toolkit自身のDevContainerではbubblewrapのため外側Docker seccompを明示的に無効化するが、配布Featureの既定にはしない。リスクは[Security](../SECURITY.ja.md#authoring-boundary)参照。この構成での実sandbox動作は要検証。内部sandboxを維持し、起動できなければ停止する。
+Codex実装は時間上限・明示write paths・信頼済み絶対実行ファイル・anchor外canonical private (0700) CODEX_HOME必須。validation_commands・argv・source_path不可。認証・設定・rules・plugin・hook・MCPを別途準備・監査しcredentialを複製しない。`codex exec --json --sandbox workspace-write --ephemeral -c 'approval_policy="never"' -c sandbox_workspace_write.network_access=false` に任意のliteral model/effort flagを追加し、stdinでtask promptを渡す。sandbox bypass・fallbackなし。未知/外部tool event・permission denialは停止し、完結terminal streamと成功workspace操作証跡を要求する。candidate captureは実delta・scopeを独立検査し、操作成功だけを編集成功・品質受入としない。local Codexは実装担当、独立reviewは公開PRのexact headをGitHub Codexで行う。Toolkit自身のDevContainerではbubblewrapのため外側Docker seccompを明示的に無効化するが、配布Featureの既定にはしない。リスクは[Security](../SECURITY.ja.md#authoring-boundary)参照。この構成での実sandbox動作は要検証。内部sandboxを維持し、起動できなければ停止する。
 
 ### Local development candidate profile（opt-in）
 
-限定named catalogで `mode: "goal-development"` を明示する。Claudeは `max_seconds` (1〜14400)、`max_turns` (1〜200)、`write_paths` (1〜64、exact相対file pathまたは末尾slash付きdirectory prefix)、任意のlocal literal `validation_commands` (0〜32) を許可し、`agent` は省略または `claude`、`model` と `effort` は任意。Codexは `max_seconds` (1〜14400)、`write_paths` (1〜64)、任意の `model` と `effort` を許可し、`agent: "codex"`、`codex_executable`、private `codex_home` が必須。Codexでは `max_turns`、`validation_commands`、`argv`、`source_path` は不可。named catalogはtop-level `profile`、`max_seconds`、`max_turns`、`validation_commands`、`model`、`effort` と併用不可。Claudeは既存print/permission contractにEdit/Writeを追加し、Codexには別上限を適用する。scopeは実行後のexport検査であり予防filesystem sandboxではない。operatorが実効設定・信頼済みcommand、Git filter、codeを監査する。legacy top-level development modeなし。保護data・本番権限を使わない。workerはtask worktreeを受理SHAのdetached状態、実index不変で保持し、commit/push/ref変更しない。
+限定named catalogで `mode: "goal-development"` を明示する。Claudeは `max_seconds` (1〜14400)、`write_paths` (1〜64、exact相対file pathまたは末尾slash付きdirectory prefix)、任意のlocal literal `validation_commands` (0〜32) を許可し、`agent` は省略または `claude`、`model` と `effort` は任意。Codexは `max_seconds` (1〜14400)、`write_paths` (1〜64)、任意の `model` と `effort` を許可し、`agent: "codex"`、`codex_executable`、private `codex_home` が必須。Codexでは `validation_commands`、`argv`、`source_path` は不可。named catalogはtop-level `profile`、`max_seconds`、`validation_commands`、`model`、`effort` と併用不可。Claudeは既存print/permission contractにEdit/Writeを追加し、Codexには別上限を適用する。scopeは実行後のexport検査であり予防filesystem sandboxではない。operatorが実効設定・信頼済みcommand、Git filter、codeを監査する。legacy top-level development modeなし。保護data・本番権限を使わない。workerはtask worktreeを受理SHAのdetached状態、実index不変で保持し、commit/push/ref変更しない。
 
 CLI正常完了後、Dispatcherが観測したtracked/untracked変更をlocal scopeと照合（ignored untrackedはexport対象外）、regular fileに限定（128 file、各2 MiB、合計16 MiB、diff上限）、別temporary indexで対象pathのみstageし実delta検査、exact inputを唯一のparentとするcandidate commitを生成、`refs/agent-dispatcher/candidates/<task_id>` にcreate-only update-refとreadbackで保持する。固定local candidate identityはOwner/GitHub App identityではない。capture自体は元HEAD/index・anchor workspaceを意図的に変更しない。不明時もlocal object/worktree/refを保全、reset/replayしない。信頼済みGit設定・同一UID実行のため他副作用なしの証明ではない。[git commit-tree](https://git-scm.com/docs/git-commit-tree)・[git read-tree](https://git-scm.com/docs/git-read-tree)参照。
 
@@ -189,7 +189,7 @@ coordinatorが意図したinput SHAに通常の作業branchを1本だけ作成�
 
 ### 通信の信頼性と照合復旧
 
-API一試行は45秒上限。GETのみtimeout・CLI非ゼロ終了・不明process後に1回再試行できる。不正応答・identity conflictは停止し、POST/PATCH/pushを無条件に反復しない。結果投稿は独立240秒上限でsession期限・STOPを維持し、永続化した単一POST intentの後最大3回GETで正確な結果を確認する。結果未観測は未送信の証明ではない。元taskと既存published historyも照合する。PATCH応答消失は完全一致GETでのみ確認し、最終通知全体の独立期限は90秒（1試行45秒）。detached lifecycleにwrapper呼出回数・経過時間・固定分類の直近失敗・最終通知成否、journalに結果投稿失敗段階を保存する。wrapper回数はtoken発行・失効やHTTP回数の実測ではなく、CLI_EXITもHTTP status/認証原因の証明ではない。crash時には古いlifecycle/集計が残り得る。raw stderrは保存しない。Ownerが既存App wrapperで明示的に `agent-github-auth dispatcher -- /absolute/candidate reconcile --state /absolute/private-state` を実行すると、既存PUBLISHING intentのみGET照合し、task受付や書込再試行をせず、有効policy内の完全一致時のみjournal更新する。過去HALTED lifecycleは履歴として保持する。長いClaude read-only調査ではmax_seconds（1–14400）とmax_turns（1–200）を両方ローカル指定可能、未指定は120秒/6turnsのまま。tool追加やvalidation commandの許可はしない。
+API一試行は45秒上限。GETのみtimeout・CLI非ゼロ終了・不明process後に1回再試行できる。不正応答・identity conflictは停止し、POST/PATCH/pushを無条件に反復しない。結果投稿は独立240秒上限でsession期限・STOPを維持し、永続化した単一POST intentの後最大3回GETで正確な結果を確認する。結果未観測は未送信の証明ではない。元taskと既存published historyも照合する。PATCH応答消失は完全一致GETでのみ確認し、最終通知全体の独立期限は90秒（1試行45秒）。detached lifecycleにwrapper呼出回数・経過時間・固定分類の直近失敗・最終通知成否、journalに結果投稿失敗段階を保存する。wrapper回数はtoken発行・失効やHTTP回数の実測ではなく、CLI_EXITもHTTP status/認証原因の証明ではない。crash時には古いlifecycle/集計が残り得る。raw stderrは保存しない。Ownerが既存App wrapperで明示的に `agent-github-auth dispatcher -- /absolute/candidate reconcile --state /absolute/private-state` を実行すると、既存PUBLISHING intentのみGET照合し、task受付や書込再試行をせず、有効policy内の完全一致時のみjournal更新する。過去HALTED lifecycleは履歴として保持する。長いClaude read-only調査ではmax_seconds（1–14400）をローカル指定可能、未指定は120秒。tool追加やvalidation commandの許可はしない。全agent taskは時間・session期限・出力・認可で制限し、Dispatcherのturn上限は設けない。
 
 ### 公開権限の事前検証
 

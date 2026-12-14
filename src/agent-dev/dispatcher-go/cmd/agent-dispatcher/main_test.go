@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"context"
 	"encoding/json"
 	"errors"
@@ -227,7 +228,6 @@ func TestValidationPolicyAndArgs(t *testing.T) {
 	_, p, _, head := fixture(t)
 	p.Profile = "goal-validation"
 	p.MaxSeconds = 3600
-	p.MaxTurns = 40
 	p.ValidationCommands = []string{"make dispatcher-check", "git status --short"}
 	if err := validateProfile(p); err != nil {
 		t.Fatal(err)
@@ -243,7 +243,7 @@ func TestValidationPolicyAndArgs(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := strings.Join(args, "\n")
-	for _, want := range []string{"Read,Glob,Grep,Bash", "Bash(make dispatcher-check)", "Bash(git status --short)", "40", "verbatim and alone", "Do not add redirects", "\n\nTask:\n" + task.Prompt} {
+	for _, want := range []string{"Read,Glob,Grep,Bash", "Bash(make dispatcher-check)", "Bash(git status --short)", "verbatim and alone", "Do not add redirects", "\n\nTask:\n" + task.Prompt} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %s", want)
 		}
@@ -269,13 +269,19 @@ func TestValidationPolicyAndArgs(t *testing.T) {
 	}
 }
 
-func TestValidationBoundedResult(t *testing.T) {
-	data := []byte("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":25,\"result\":\"ok\"}")
-	if _, err := parseTerminal(data); err == nil {
-		t.Fatal("read-only turn limit ignored")
+func TestTerminalTurnsAreEvidenceNotBudget(t *testing.T) {
+	for _, turns := range []int{1, 25, 201, 1000} {
+		data := []byte(fmt.Sprintf(`{"type":"result","subtype":"success","is_error":false,"num_turns":%d,"result":"ok"}`, turns))
+		got, err := parseTerminal(data)
+		if err != nil || got.Turns != turns {
+			t.Fatal("valid terminal rejected or turn evidence lost", turns, err)
+		}
 	}
-	if _, err := parseTerminalBound(data, 40); err != nil {
-		t.Fatal(err)
+	for _, turns := range []int{0, -1} {
+		data := []byte(fmt.Sprintf(`{"type":"result","subtype":"success","is_error":false,"num_turns":%d,"result":"ok"}`, turns))
+		if _, err := parseTerminal(data); err == nil {
+			t.Fatal("invalid turn evidence accepted", turns)
+		}
 	}
 }
 
@@ -283,7 +289,6 @@ func TestValidationSubprocessAndWorkspaceDrift(t *testing.T) {
 	dir, p, _, head := fixture(t)
 	p.Profile = "goal-validation"
 	p.MaxSeconds = 30
-	p.MaxTurns = 40
 	p.ValidationCommands = []string{"git status --short"}
 	p.Claude = filepath.Join(dir, "fake-claude")
 	task := Task{Profile: p.Profile, BaseSHA: head, Timeout: 10, Prompt: "Validate"}

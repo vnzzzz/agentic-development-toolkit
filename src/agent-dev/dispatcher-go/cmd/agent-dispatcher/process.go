@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -268,7 +267,7 @@ func execute(ctx context.Context, p Policy, t Task) (Terminal, error) {
 				err = verifyClaudeInit(data, claudeToolList(args))
 			}
 			if err == nil {
-				result, err = parseTerminalBound(data, profileTurns(worker))
+				result, err = parseTerminal(data)
 			}
 		}
 	}
@@ -291,9 +290,7 @@ func execute(ctx context.Context, p Policy, t Task) (Terminal, error) {
 	return result, nil
 }
 
-func parseTerminal(data []byte) (Terminal, error) { return parseTerminalBound(data, 6) }
-
-func parseTerminalBound(data []byte, maxTurns int) (Terminal, error) {
+func parseTerminal(data []byte) (Terminal, error) {
 	var terminal Terminal
 	count := 0
 	lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
@@ -314,7 +311,7 @@ func parseTerminalBound(data []byte, maxTurns int) (Terminal, error) {
 		return terminal, errPermissionDenied
 	}
 	if count != 1 || terminal.Subtype != "success" || terminal.Error == nil || *terminal.Error ||
-		terminal.Turns < 1 || terminal.Turns > maxTurns ||
+		terminal.Turns < 1 ||
 		len(terminal.Result) > 16384 || strings.TrimSpace(terminal.Result) == "" {
 		return terminal, fmt.Errorf("invalid CLI result")
 	}
@@ -335,13 +332,6 @@ func profileSeconds(p Policy) int64 {
 	return 120
 }
 
-func profileTurns(p Policy) int {
-	if p.MaxTurns != 0 {
-		return p.MaxTurns
-	}
-	return 6
-}
-
 func validateProfile(p Policy) error {
 	if !validAgentSelection(p.Model, p.Effort) {
 		return errors.New("invalid agent model or effort")
@@ -351,12 +341,11 @@ func validateProfile(p Policy) error {
 		if len(p.ValidationCommands) != 0 {
 			return errors.New("read-only profile cannot authorize validation commands")
 		}
-		if (p.MaxSeconds != 0 || p.MaxTurns != 0) &&
-			(p.MaxSeconds < 1 || p.MaxSeconds > 14400 || p.MaxTurns < 1 || p.MaxTurns > 200) {
+		if p.MaxSeconds < 0 || p.MaxSeconds > 14400 {
 			return errors.New("invalid read-only bounds")
 		}
 	case "goal-validation", "goal-development":
-		if p.MaxSeconds < 1 || p.MaxSeconds > 14400 || p.MaxTurns < 1 || p.MaxTurns > 200 ||
+		if p.MaxSeconds < 1 || p.MaxSeconds > 14400 ||
 			(policyProfile(p) == "goal-validation" && len(p.ValidationCommands) < 1) || len(p.ValidationCommands) > 32 {
 			return errors.New("invalid validation bounds")
 		}
@@ -428,7 +417,7 @@ func claudeArgs(p Policy, t Task) ([]string, error) {
 	args = append(args, "--setting-sources", "user,project", "--settings", claudeWorkerSettings)
 	args = append(args, "--allowedTools")
 	args = append(args, allowed...)
-	return append(args, "--mcp-config", claudeNoMCP, "--strict-mcp-config", "--max-turns", strconv.Itoa(profileTurns(p)),
+	return append(args, "--mcp-config", claudeNoMCP, "--strict-mcp-config",
 		"--output-format", "stream-json", "--verbose", prompt), nil
 }
 

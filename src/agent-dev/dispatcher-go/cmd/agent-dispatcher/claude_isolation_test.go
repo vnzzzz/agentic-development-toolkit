@@ -11,7 +11,7 @@ import (
 )
 
 func TestClaudeArgsWorkerIsolation(t *testing.T) {
-	p := Policy{Profile: "goal-validation", MaxSeconds: 60, MaxTurns: 5, ValidationCommands: []string{"make validate"}}
+	p := Policy{Profile: "goal-validation", MaxSeconds: 60, ValidationCommands: []string{"make validate"}}
 	args, err := claudeArgs(p, Task{Profile: p.Profile, Timeout: 30, Prompt: "Check"})
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +48,7 @@ func TestClaudeArgsWorkerIsolation(t *testing.T) {
 	}
 	// No blanket bare mode (it drops project instructions and skills), no
 	// permission bypass, and nothing that would disable skills or slash commands.
-	for _, banned := range []string{"--bare", "--dangerously-skip-permissions", "--disable-slash-commands", "--allow-dangerously-skip-permissions"} {
+	for _, banned := range []string{"--max-turns", "--bare", "--dangerously-skip-permissions", "--disable-slash-commands", "--allow-dangerously-skip-permissions"} {
 		if strings.Contains(joined, "\n"+banned+"\n") {
 			t.Fatal("banned flag", banned)
 		}

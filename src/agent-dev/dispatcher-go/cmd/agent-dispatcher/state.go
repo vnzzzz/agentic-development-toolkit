@@ -40,7 +40,6 @@ type Policy struct {
 	Profile               string                      `json:"profile,omitempty"`
 	ValidationCommands    []string                    `json:"validation_commands,omitempty"`
 	MaxSeconds            int64                       `json:"max_seconds,omitempty"`
-	MaxTurns              int                         `json:"max_turns,omitempty"`
 	MaxTasks              int                         `json:"max_tasks,omitempty"`
 	ApprovedHeads         []string                    `json:"approved_heads,omitempty"`
 	ApprovedBranches      []string                    `json:"approved_branches,omitempty"`

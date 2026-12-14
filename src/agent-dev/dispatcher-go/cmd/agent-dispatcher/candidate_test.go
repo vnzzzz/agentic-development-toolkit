@@ -33,7 +33,7 @@ func candidateFixture(t *testing.T) (string, Policy, *Journal, string) {
 	p.MaxTasks = 1
 	p.PublishText = false
 	p.Profiles = map[string]ExecutionProfile{
-		"develop": {Mode: "goal-development", MaxSeconds: 30, MaxTurns: 3, WritePaths: []string{"README.md", "src/"}},
+		"develop": {Mode: "goal-development", MaxSeconds: 30, WritePaths: []string{"README.md", "src/"}},
 	}
 	dir := old + "-candidate"
 	if err := initState(dir, p); err != nil {

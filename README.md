@@ -30,7 +30,7 @@ See [GitHub App authentication for agents](docs/github-agent-identity.md) for co
 
 ## Optional delegated development
 
-The Dispatcher is an optional workflow for bounded, locally authorized agent tasks. Installing the Feature does not enable delegation or start a daemon. See [Dispatcher](docs/dispatcher-pilot.md) for the contract and operator instructions, and [detached lifecycle](docs/dispatcher-lifecycle.md) for optional background operation.
+The Dispatcher is an optional workflow for bounded, locally authorized agent tasks. Installing the Feature does not enable delegation or start a daemon. For setup and operation, see the [Dispatcher operations guide](docs/dispatcher-lifecycle.md); for policy and task/result formats, see the [Dispatcher reference](docs/dispatcher-pilot.md).
 
 ## Documentation
 

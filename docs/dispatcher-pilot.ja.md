@@ -8,9 +8,9 @@
 
 ## 現行contract
 
-Go Dispatcherは先行pilotで限定readonly・validationの往復を実証済み。Feature 2.0.0はworker・用途別transport・送信前scanの公開済みcontractを含む。現行は設定済み1 repository/Issueとexact workspace HEADに対応する。限定worktree sessionは固定local commit catalogまたは明示承認branch scopeを利用できる。限定worktree sessionでnamed execution profileを利用できる。Claude実装・同一PR公開は実機pilot証跡あり。新Codex実装と協働設定は新たな実機検証が必要。旧試作のjournalを再利用・resetしない。
+この文書は当該source revisionのDispatcher（Feature 2.1.0で追加した機能を含む）を説明する。source revisionはFeatureの公開済みを意味しない。`agent-dispatcher --version` で導入済みversionを確認し、旧versionは対応するsource revisionを参照する。現行は設定済み1 repository/Issueとexact workspace HEADに対応する。限定worktree sessionは固定local commit catalogまたは明示承認branch scopeを利用できる。限定worktree sessionでnamed execution profileを利用できる。Claude実装・同一PR公開は実機pilot証跡あり。新Codex実装と協働設定は新たな実機検証が必要。旧試作のjournalを再利用・resetしない。
 
-実行ファイルはLinux単一processで既存Git・Claude・GitHub App wrapperを利用する。導入・build・releaseは[Feature contract](dev-container-feature.ja.md)、credential範囲・trust boundaryは[GitHub App認証](github-agent-identity.ja.md)と[Security](../SECURITY.ja.md)を正本とする。同一UID実行・CLI permissionはOS sandboxではない。別sessionの子孫停止は保証しない。Toolkit DevContainerでCodex 0.177.4のworkspace-write sandbox基本probeを実施し、workspace書込成功、workspace外と`.git`配下への書込拒否、network拒否を確認した。これは当該version・環境での証跡であり、他環境や実効Codex設定を保証しない。
+DispatcherはLinux executableであり、既存Git・GitHub App wrapperと、任意のClaudeまたはCodex adapterを利用する。導入・build・releaseは[Feature contract](dev-container-feature.ja.md)、credential範囲・trust boundaryは[GitHub App認証](github-agent-identity.ja.md)と[Security](../SECURITY.ja.md)を正本とする。同一UID実行・CLI permissionはOS sandboxではない。別sessionの子孫停止は保証しない。Toolkit DevContainerでCodex 0.177.4のworkspace-write sandbox基本probeを実施し、workspace書込成功、workspace外と`.git`配下への書込拒否、network拒否を確認した。これは当該version・環境での証跡であり、他環境や実効Codex設定を保証しない。
 
 ### 承認・失敗時の扱い
 
@@ -47,29 +47,22 @@ Go Dispatcherは先行pilotで限定readonly・validationの往復を実証済�
 
 ## Operator workflow
 
-以下は公開済みFeature 2.0.0のoperator commandを用いる。`agent-dispatcher --version` で導入済み実行ファイルを確認する。policy例は実行ファイルとversion一致し、意図的に期限切れplaceholderを含む。
+起動準備、stateの保存先、foreground/detached起動、確認・停止は[Dispatcherの起動と運用](dispatcher-lifecycle.ja.md)を正本とする。
 
-```sh
-agent-dispatcher policy-example goal-validation > policy.json
-# repo、Issue、actor ID、comment下限、canonical workspace、
-# executable、期限、local許可commandを編集する。
-agent-dispatcher check-policy --state /absolute/new-state --policy policy.json
-agent-dispatcher init --state /absolute/new-state --policy policy.json
-AGENT_GITHUB_APP_STORAGE=persistent agent-dispatcher start --state /absolute/new-state --wait 30m
-agent-dispatcher inspect --state /absolute/new-state
-```
+## ローカルpolicyと実行条件
 
-`check-policy`は静的policy検査に加え、合成dataによる有界scanner preflightを実行する。stateは作成せず、credential・CLI実効設定監査の代替ではない。`start`もtask受理前にscanner preflightを実行する。`init`は静的検査のみ。agent login・専用agent home不要のexact-head固定コマンドsessionには `policy-example command` を使い、意図的に期限切れのplaceholderを編集する。`start` は設定workspaceで既存App wrapper経由で実行し、fetch・worktree生成は行わない。既定はforeground実行。`start --detach` はbounded worktree session限定の明示detached起動で、readiness handshakeを行い、`status`/`inspect` 用のdetached lifecycle metadataを記録する。`stop` はlocalの永続STOP latchを設定する。remote cancelは未実装であり、detached descendantの停止も保証しない。必須policy fieldは `version` (2)、`repo`、`issue`、`author_id`、`publisher_id`、`after_comment_id`、`workspace` (絶対canonical root)、`claude` (絶対executable)、`expires_at` (RFC3339)、`publish_text` (boolean)、`claude_config_dir` (workspace外のcanonical private 0700 directory)。任意profile・上限は上記。`secret_scanner`は省略可で、同梱した絶対executableが既定（[Worker分離と送信前secret scan](#worker分離と送信前secret-scan)参照）。検証済みの非空bounded catalogが `command` profileのみで構成される場合、`claude` と `claude_config_dir` の両方を省略できる。片方でも指定する場合は両方が従来の検査を満たす必要がある。混在catalog・legacy policyでは両方必須。専用App identity、scanner、worktree、journalのgateは変更しない。
+共通必須fieldは `version` (2)、`repo`、`issue`、`author_id`、`publisher_id`、`after_comment_id`、`workspace`（絶対canonical root）、`expires_at`（RFC3339）、`publish_text`（boolean）。
 
-任意の `max_tasks` (1〜1000、0/省略は従来動作)で再起動をまたぐ永続reserve数を制限する。上限までPUBLISHEDでpolling終了。不明workは従来どおり停止または照合する。waitはpolling windowであり末尾で開始したtaskの強制終了期限ではない。policy期限は別途適用。waitなしのrunは1 taskまたは保留投稿1件まで。
-
-`status --state ABS` はjournal metadata、`inspect --state ABS` はlock・期限・上限・件数を表示し、task/result本文は表示しない。lock unavailableはPID稼働の証明ではない。`stop --state ABS` は永続STOP latchを設定する。期限・停止・signalはprocess groupをcancelする。不明workからの復旧のためにstateをresetせず、証跡を保全する。
+- `secret_scanner` は省略可。省略時は固定の同梱scannerを使う（[Worker分離と送信前secret scan](#worker分離と送信前secret-scan)）。
+- 検証済みの非空bounded catalogが `command` のみの場合、`claude` と `claude_config_dir` を両方省略できる。片方でも指定すれば両方の検査が必要。混在catalog・legacy policyでは絶対executableとworkspace外のcanonical private 0700 directoryが必須。
+- 専用App identity、scanner、journalのgateは必須。worktree sessionには追加制約を適用する。
+- `max_tasks`（1〜1000、0/省略は上限なし）は再起動をまたぐ永続reserve数を制限する。bounded worktree sessionでは1〜32を必須とする。上限までPUBLISHEDでpolling終了。不明workは停止または照合する。
 
 ### 限定worktree session
 
-任意の `approved_heads` に異なるexact local commit SHAを1〜32件、`max_tasks` を1〜32に設定する。既存workspaceはrepository anchorになり、現行HEADではなくcatalog内commitのみ受理する。reserveしたtaskごとにprivate state配下へ新規detached worktreeを作り、準備はtask期限に含め、workerはそのworkspaceで実行する。Git checkout hook・lazy fetchを無効化するが、信頼済みcheckout filter/configと同一UIDの制約は残る。remote fetch・force・reset・流用・自動cleanupなし。commit欠損・target path既存・不明準備は停止し、reserveと成果物を保全する。local catalogは固定で既存単一profile/command policyを利用し、このmodeで新SHAは別session承認が必要。
+任意の `approved_heads` に異なるexact local commit SHAを1〜32件、`max_tasks` を1〜32に設定する。既存workspaceはrepository anchorになり、現行HEADではなくcatalog内commitのみ受理する。reserveしたtaskごとにprivate state配下へ新規detached worktreeを作り、準備はtask期限に含め、workerはそのworkspaceで実行する。Git checkout hook・lazy fetchを無効化するが、信頼済みcheckout filter/configと同一UIDの制約は残る。remote fetch・force・reset・流用・自動cleanupなし。commit欠損・target path既存・不明準備は停止し、reserveと成果物を保全する。承認済みcommit catalogとlocal execution profileは固定し、このmodeで新SHAは別session承認が必要。
 
-代替として `approved_branches`（exact branch名または末尾slashのnamespace prefixを1〜32、`approved_heads` と排他）と `max_tasks` 1〜32を指定できる。このmodeのtaskのみMarkdown envelopeに文字列 `branch` を1 field追加する。local scope内branchのGitHub refが要求exact SHAと一致することを検査し、reserve後に固定repoから既存App Git wrapperで当該branchだけを新規task refへfetch（Contents: read必須）、SHA照合後checkoutする。tag/prune/configured refspec mapping/FETCH_HEAD書込/URL rewrite/redirectなし。branch移動・取得失敗は証跡保全して停止。信頼済みlocal Git config/filter前提、任意refspec/remote URL・権限拡張・worker Git権限追加なし。目標構成の全体実現ではない。
+代替として `approved_branches`（exact branch名または末尾slashのnamespace prefixを1〜32、`approved_heads` と排他）と `max_tasks` 1〜32を指定できる。このmodeのtaskのみMarkdown envelopeに文字列 `branch` を1 field追加する。local scope内branchのGitHub refが要求exact SHAと一致することを検査し、reserve後に固定repoから既存App Git wrapperで当該branchだけを新規task refへfetch（Contents: read必須）、SHA照合後checkoutする。tag/prune/configured refspec mapping/FETCH_HEAD書込/URL rewrite/redirectなし。branch移動・取得失敗は証跡保全して停止。信頼済みlocal Git config/filter前提、任意refspec/remote URL・権限拡張・worker Git権限追加なし。
 
 ### ローカル実行カタログ
 
@@ -104,11 +97,7 @@ Execute the locally authorized fixed command. No remote arguments.
 
 ### 稼働状態付き限定session
 
-限定worktree sessionでのみ `live_status: true` を設定できる（catalog例では有効）。private journalにrandom session IDと単一のbot作成・更新可能な `agent-dispatch-status/v2` commentを結び付ける。POST前に作成intentを永続化し、応答喪失はGETで照合し再POSTしない。人間可読な見出し・進捗表・次actionとhidden metadataを同じcommentに保持する。immutable task/resultとは別にphase、session/policy identity、heartbeat、最終queue poll成功時刻、その時点の候補数（検証済みqueue件数ではない）、取得可能な実行task/SHA、件数、最終結果comment IDを保持する。prompt・command・report本文は含めない。同じcommentを遷移時と5分間隔（長時間task中も）で更新する。task実行中は最終pollが古くてもよい。heartbeatが10分を超えたらstale/unknownとし、稼働や成功の証明としない。STOP/期限後はmetadataのみの最終状態更新を1回行えるが、新task権限は付与しない。状態更新失敗で新規実行を停止し、reserve済みの不明実行はuncertain、永続化済み結果は既存journal規則で復旧する。crash時はstaleになり得る。更新前にcomment identityを確認し、不一致・欠損・作成不明は再作成せず停止。remote cancel・自動detached起動は未実装（明示 `start --detach` は利用可能）。
-
-idle pollも全comment snapshotと公開済みimmutable task/result証跡を照合するが、未処理task候補がある場合だけGit workspaceを検査する。待機間隔は30〜35秒、60〜65秒、以降120秒、実行後にreset。reserve前の読取失敗のみ制限付きbackoff、連続3回で停止。不明実行・result POSTの再試行なし。常駐採用前にconsumerでAPI token発行頻度・idle/active resourceを実測する。目標は明示opt-inのDevContainer内軽量daemonであり、新規server・DB service・Docker socketを追加しない。ChatGPTのactive turnによる証跡確認と任意の定期通知は受入判定とは別とする。
-
-status writerはcancel可能なgateで直列化し、metadata accessはnetwork I/Oを待たない。task期限はstatus writer待機とstatus requestの双方に適用する。
+live status、heartbeat、pollingと失敗時の扱いは[Dispatcherの起動と運用](dispatcher-lifecycle.ja.md#稼働状態付き限定session)を参照。
 
 ### Worker分離と送信前secret scan
 

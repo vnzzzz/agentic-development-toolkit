@@ -101,7 +101,7 @@ make validate
 make test
 ```
 
-The published 2.0.0 release includes the new Dispatcher policy contract (required dedicated Claude configuration and scanner, explicit auth purposes, no `max_turns`). It is a breaking change for existing Dispatcher policies; the major version reflects that change. Existing `agent-dev:1` references remain on the published 1.x series; adopting 2.x requires an explicit consumer Feature reference change after publication.
+Feature 2.0.0 introduced the breaking Dispatcher policy contract (dedicated Claude configuration and explicit scanner, scoped auth purposes, no `max_turns`). The 2.1.0 source retains that contract while bundling the scanner and permitting omission of Claude configuration for validated command-only catalogs. See the [policy contract](dispatcher-pilot.md) and check the installed Feature before using 2.1.0 capabilities. Existing `agent-dev:1` references remain on the published 1.x series; adopting 2.x requires an explicit consumer Feature reference change after publication.
 
 For release-bearing changes, update the Feature version and merge only after `feature-ci` and `security` succeed. Publishing is performed by manually running `.github/workflows/release-feature.yml` from `main`.
 

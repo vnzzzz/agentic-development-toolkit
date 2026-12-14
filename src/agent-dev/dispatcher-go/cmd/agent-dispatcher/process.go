@@ -300,6 +300,9 @@ func profileTurns(p Policy) int {
 }
 
 func validateProfile(p Policy) error {
+	if !validAgentSelection(p.Model, p.Effort) {
+		return errors.New("invalid agent model or effort")
+	}
 	switch policyProfile(p) {
 	case "goal-readonly":
 		if len(p.ValidationCommands) != 0 {
@@ -365,7 +368,17 @@ func claudeArgs(p Policy, t Task) ([]string, error) {
 	if t.Profile == "goal-development" {
 		prompt = "Develop only inside this isolated task worktree and the locally specified candidate path scope. Do not stage, commit, push, change refs, use external services, or modify other workspaces. Leave edits for Dispatcher candidate capture. No production operations.\n\n" + prompt
 	}
-	args := []string{"--print", "--permission-mode", "dontAsk", "--tools", tools, "--allowedTools"}
+	args := []string{"--print", "--permission-mode", "dontAsk", "--tools", tools}
+	if p.Model != "" {
+		args = append(args, "--model", p.Model)
+	}
+	if p.Effort != "" {
+		args = append(args, "--effort", p.Effort)
+	}
+	if p.CollaborationLanguage != "" {
+		args = append(args, "--append-system-prompt", reportLanguage(p.CollaborationLanguage))
+	}
+	args = append(args, "--allowedTools")
 	args = append(args, allowed...)
 	return append(args, "--strict-mcp-config", "--max-turns", strconv.Itoa(profileTurns(p)),
 		"--output-format", "stream-json", "--verbose", prompt), nil

@@ -16,6 +16,8 @@ import (
 // a task. The wire profile field selects one exact name; no remote arguments.
 type ExecutionProfile struct {
 	Mode               string   `json:"mode"`
+	Model              string   `json:"model,omitempty"`
+	Effort             string   `json:"effort,omitempty"`
 	MaxSeconds         int64    `json:"max_seconds,omitempty"`
 	MaxTurns           int      `json:"max_turns,omitempty"`
 	ValidationCommands []string `json:"validation_commands,omitempty"`
@@ -31,6 +33,7 @@ var profileNameRE = regexp.MustCompile("^[a-z][a-z0-9-]{0,63}$")
 func (s ExecutionProfile) legacy(p Policy) Policy {
 	p.Profiles = nil
 	p.Profile = s.Mode
+	p.Model, p.Effort = s.Model, s.Effort
 	p.MaxSeconds = s.MaxSeconds
 	p.MaxTurns = s.MaxTurns
 	p.ValidationCommands = s.ValidationCommands
@@ -50,7 +53,7 @@ func resolveProfile(p Policy, name string) (ExecutionProfile, error) {
 			return ExecutionProfile{}, errors.New("unknown profile")
 		}
 		return ExecutionProfile{Mode: policyProfile(p), MaxSeconds: p.MaxSeconds,
-			MaxTurns: p.MaxTurns, ValidationCommands: p.ValidationCommands}, nil
+			MaxTurns: p.MaxTurns, ValidationCommands: p.ValidationCommands, Model: p.Model, Effort: p.Effort}, nil
 	}
 	s, ok := p.Profiles[name]
 	if !ok {
@@ -89,7 +92,7 @@ func validateCatalog(p Policy) error {
 		return errors.New("empty execution catalog")
 	}
 	if !sessionMode(p) || len(p.Profiles) > 32 || p.Profile != "" ||
-		p.MaxSeconds != 0 || p.MaxTurns != 0 || len(p.ValidationCommands) != 0 {
+		p.MaxSeconds != 0 || p.MaxTurns != 0 || len(p.ValidationCommands) != 0 || p.Model != "" || p.Effort != "" {
 		return errors.New("catalog requires bounded worktree session and no legacy profile")
 	}
 	for name, s := range p.Profiles {
@@ -129,6 +132,9 @@ func validateCatalog(p Policy) error {
 				return errors.New("catalog mode required")
 			}
 			continue
+		}
+		if s.Model != "" || s.Effort != "" {
+			return errors.New("model and effort require an agent profile")
 		}
 		if s.MaxSeconds < 1 || s.MaxSeconds > 14400 || s.MaxTurns != 0 ||
 			len(s.ValidationCommands) != 0 || len(s.Argv) < 1 || len(s.Argv) > 32 ||

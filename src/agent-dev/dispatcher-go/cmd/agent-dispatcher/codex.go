@@ -15,6 +15,9 @@ import (
 // does not configure or elevate the user's ordinary Codex installation.
 // The operator must audit effective project/user/managed configuration.
 func validateCodexProfile(p Policy, s ExecutionProfile) error {
+	if !validAgentSelection(s.Model, s.Effort) {
+		return errors.New("invalid agent model or effort")
+	}
 	if s.MaxSeconds < 1 || s.MaxSeconds > 14400 || s.MaxTurns != 0 ||
 		len(s.ValidationCommands) != 0 || len(s.Argv) != 0 || s.SourcePath != "" ||
 		!filepath.IsAbs(s.CodexExecutable) || filepath.Clean(s.CodexExecutable) != s.CodexExecutable {
@@ -34,9 +37,16 @@ func validateCodexProfile(p Policy, s ExecutionProfile) error {
 	return nil
 }
 
-func codexArgs() []string {
-	return []string{"exec", "--json", "--sandbox", "read-only", "--ephemeral",
-		"-c", `approval_policy="never"`, "-"}
+func codexArgs(s ExecutionProfile) []string {
+	args := []string{"exec", "--json", "--sandbox", "read-only", "--ephemeral",
+		"-c", `approval_policy="never"`}
+	if s.Model != "" {
+		args = append(args, "--model", s.Model)
+	}
+	if s.Effort != "" {
+		args = append(args, "-c", `model_reasoning_effort="`+s.Effort+`"`)
+	}
+	return append(args, "-")
 }
 
 func codexEnv(env []string, home string) []string {
@@ -56,8 +66,11 @@ func executeCodex(ctx context.Context, p Policy, t Task, s ExecutionProfile, env
 	}
 	// Never interpolate a remote prompt into flags or a shell command.
 	prompt := "Inspect the exact checked-out commit. Do not edit files, use external services, request elevated permissions, or change Git state. Report findings and evidence, including failures.\n\nTask:\n" + t.Prompt
+	if p.CollaborationLanguage != "" {
+		prompt = reportLanguage(p.CollaborationLanguage) + "\n\n" + prompt
+	}
 	data, err := runCommand(ctx, time.Duration(t.Timeout)*time.Second, 16<<20,
-		p.Workspace, codexEnv(env, s.CodexHome), []byte(prompt), s.CodexExecutable, codexArgs()...)
+		p.Workspace, codexEnv(env, s.CodexHome), []byte(prompt), s.CodexExecutable, codexArgs(s)...)
 	if err != nil {
 		return Terminal{}, err
 	}

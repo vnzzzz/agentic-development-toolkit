@@ -34,6 +34,7 @@ type Task struct {
 	ID        string
 	BaseSHA   string
 	Branch    string
+	Language  string
 	Prompt    string
 	Profile   string
 	Timeout   int64
@@ -97,7 +98,7 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	}
 	s := func(k string) string { v, _ := m[k].(string); return v }
 	n := func(k string) int64 { v, _ := m[k].(int64); return v }
-	t = Task{ID: s("task_id"), BaseSHA: s("base_sha"), Branch: s("branch"), Prompt: prompt, Timeout: n("timeout_seconds"),
+	t = Task{ID: s("task_id"), BaseSHA: s("base_sha"), Branch: s("branch"), Language: p.CollaborationLanguage, Prompt: prompt, Timeout: n("timeout_seconds"),
 		Priority: n("priority"), Profile: s("profile"), CommentID: c.ID, SHA: digest([]byte(c.Body))}
 	// Require the priority field even if it is zero.
 	_, priorityOK := m["priority"].(int64)

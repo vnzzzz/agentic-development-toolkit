@@ -445,7 +445,12 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 			outcome = "DEVELOPMENT_READY"
 		}
 	}
+	selection, err := resolveProfile(p, t.Profile)
+	if err != nil {
+		return false, err
+	}
 	m := resultMetadata{Version: 3, Repo: p.Repo, TaskID: t.ID, CommentID: t.CommentID,
+		Language: p.CollaborationLanguage, RequestedModel: selection.Model, RequestedEffort: selection.Effort,
 		TaskSHA: t.SHA, Profile: t.Profile, State: "COMPLETED", Outcome: outcome, NumTurns: terminal.Turns,
 		ResultSHA: digest([]byte(terminal.Result)), BaseSHA: t.BaseSHA, PolicySHA: j.PolicySHA,
 		Branch: t.Branch, ExitCode: terminal.CommandExit, Candidate: terminal.Candidate}
@@ -819,7 +824,7 @@ func cli(args []string) error {
 			"profile": displayedProfile(p), "expires_at": p.Expires, "publish_text": p.PublishText,
 			"policy_sha256": j.PolicySHA, "max_tasks": p.MaxTasks, "records": counts,
 			"lock": lockStatus, "policy_active": allowed(*dir, p), "last_detached_lifecycle": lifecycle,
-			"pr_publication": p.PRPublication, "bound_pr": j.BoundPR, "preparation_seconds": p.PreparationSeconds, "task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p), "live_status": j.Status,
+			"pr_publication": p.PRPublication, "bound_pr": j.BoundPR, "preparation_seconds": p.PreparationSeconds, "task_limit_reached": taskLimitReached(p, j), "approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches, "profile_names": profileNames(p), "live_status": j.Status, "collaboration_language": effectiveLanguage(p.CollaborationLanguage),
 		})
 	case "status":
 		if *policy != "" || *wait != 0 {

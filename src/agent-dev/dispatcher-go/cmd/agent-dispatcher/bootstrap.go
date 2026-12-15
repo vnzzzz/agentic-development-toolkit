@@ -105,7 +105,7 @@ func admitPublication(ctx context.Context, dir string, p Policy, j *Journal, t T
 			return p, false, errors.New("bootstrap task input must equal approved starting SHA")
 		}
 		if err := requireNoBootstrapPR(ctx, p, t.BaseSHA, api); err != nil {
-			return p, false, err
+			return p, false, admissionReadError(ctx, dir, p, err)
 		}
 		return p, true, nil
 	}
@@ -118,13 +118,19 @@ func admitPublication(ctx context.Context, dir string, p Policy, j *Journal, t T
 	}
 	number, err := lookup.discoverPR(ctx, p, first.Advance.NewSHA)
 	if err != nil {
-		return p, false, err
+		return p, false, admissionReadError(ctx, dir, p, err)
 	}
 	if number == 0 {
 		// No reservation and no mutation while the coordinator prepares PR.
 		return p, false, nil
 	}
-	if number < 1 || ctx.Err() != nil || !allowed(dir, p) {
+	if number < 1 {
+		return p, false, errors.New("invalid PR binding")
+	}
+	if ctx.Err() != nil || !allowed(dir, p) {
+		if p.GrantID != "" {
+			return p, false, errStopped
+		}
 		return p, false, errors.New("PR binding outside active policy")
 	}
 	j.BoundPR = number

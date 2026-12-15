@@ -118,7 +118,7 @@ func recoverGrantPublication(root, id string, publishReady bool) error {
 		if err := supervisorIdentity(i); err != nil {
 			return err
 		}
-		if err := validatePolicyEnvironment(p); err != nil {
+		if err := validateGrantRecoveryEnvironment(p, publishReady); err != nil {
 			return err
 		}
 		var pending *Record
@@ -128,14 +128,26 @@ func recoverGrantPublication(root, id string, publishReady bool) error {
 				pending = &copy
 			}
 		}
-		if pending == nil {
+		statusPending := j.Status != nil && j.Status.Intent && j.Status.CommentID == 0
+		if pending == nil && (publishReady || !statusPending) {
 			return errors.New("no unresolved publication intent")
+		}
+		if publishReady && statusPending {
+			return errors.New("reconcile status creation before READY publication")
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), resultPublicationBudget)
 		defer cancel()
 		api := github{p: p}
-		if err := api.verify(ctx); err != nil {
+		if err := api.verifyScope(ctx, publishReady); err != nil {
 			return err
+		}
+		if !publishReady && statusPending {
+			if err := reconcileGrantStatus(ctx, g, api); err != nil {
+				return err
+			}
+			if pending == nil {
+				return nil
+			}
 		}
 		r := *pending
 		if publishReady {
@@ -149,6 +161,42 @@ func recoverGrantPublication(root, id string, publishReady bool) error {
 		}
 		return reconcileGrantReadback(ctx, g, r, api)
 	})
+}
+
+func validateGrantRecoveryEnvironment(p Policy, publishReady bool) error {
+	if publishReady {
+		return validatePolicyEnvironment(p)
+	}
+	return validateTransportWorkspace(p)
+}
+
+// Reuse the same publisher/session/policy identity checks as live startup,
+// but never enter the observer's POST/PATCH path during explicit recovery.
+func reconcileGrantStatus(ctx context.Context, g retainedGrant, api remote) error {
+	p, j := g.Policy, g.Journal
+	if err := validateStatusBinding(p, j.Status); err != nil {
+		return err
+	}
+	b := j.Status
+	if b == nil || !b.Intent || b.CommentID != 0 {
+		return errors.New("no unresolved status creation intent")
+	}
+	all, err := api.comments(ctx)
+	if err != nil {
+		return err
+	}
+	id, err := findStatus(all, p, b, initialStatusSnapshot(p, j))
+	if err != nil {
+		return err
+	}
+	if id == 0 {
+		return errors.New("status creation not observed; no repost")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	b.CommentID = id
+	return writeJournal(g.Dir, j)
 }
 
 func reconcileGrantReadback(ctx context.Context, g retainedGrant, r Record, api remote) error {

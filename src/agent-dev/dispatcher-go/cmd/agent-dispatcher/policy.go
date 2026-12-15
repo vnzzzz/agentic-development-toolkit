@@ -115,9 +115,8 @@ func validatePolicyEnvironment(p Policy) error {
 	if err := validateCatalogEnvironment(p); err != nil {
 		return err
 	}
-	root, err := filepath.EvalSymlinks(p.Workspace)
-	if err != nil || root != p.Workspace {
-		return errors.New("canonical workspace required")
+	if err := validateTransportWorkspace(p); err != nil {
+		return err
 	}
 	if err := validateScanner(p.scannerPath()); err != nil {
 		return err
@@ -130,6 +129,18 @@ func validatePolicyEnvironment(p Policy) error {
 		if err := canonicalDir(p.ClaudeConfigDir); err != nil {
 			return errors.New("canonical private Claude config directory required")
 		}
+	}
+	return nil
+}
+
+func validateTransportWorkspace(p Policy) error {
+	root, err := filepath.EvalSymlinks(p.Workspace)
+	if err != nil || root != p.Workspace {
+		return errors.New("canonical workspace required")
+	}
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		return errors.New("transport workspace unavailable")
 	}
 	return nil
 }

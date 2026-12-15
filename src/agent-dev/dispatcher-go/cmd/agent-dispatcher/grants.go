@@ -235,8 +235,15 @@ func grantHistory(grants []retainedGrant, current string) (*replayHistory, error
 			}
 			return nil
 		}
-		if !g.Abandoned && g.Journal.Status != nil && g.Journal.Status.Intent && g.Journal.Status.CommentID == 0 {
-			return nil, errors.New("unresolved live status creation; owner review required")
+		if b := g.Journal.Status; b != nil {
+			if !g.Abandoned && b.Intent && b.CommentID == 0 {
+				return nil, errors.New("unresolved live status creation; owner review required")
+			}
+			if b.CommentID > 0 {
+				if err := add("", b.CommentID); err != nil {
+					return nil, err
+				}
+			}
 		}
 		for _, r := range g.Journal.Records {
 			if r.State != "PUBLISHED" && !g.Abandoned {

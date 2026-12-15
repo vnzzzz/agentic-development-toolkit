@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -191,5 +192,68 @@ func TestSupervisorInvalidEnrollmentDoesNotPoisonExistingState(t *testing.T) {
 	_, grants, err := snapshotInventory(root)
 	if err != nil || len(grants) != 1 {
 		t.Fatalf("invalid enrollment damaged inventory: %v", err)
+	}
+}
+
+type retiringBootstrapRemote struct {
+	fakePRRemote
+	retire func()
+}
+
+func (r *retiringBootstrapRemote) discoverPR(context.Context, Policy, string) (int64, error) {
+	r.retire()
+	return 0, errors.New("canceled bootstrap read")
+}
+
+func TestSupervisorBootstrapRetirementContinuesOtherGrant(t *testing.T) {
+	dir, p, _, head := bootstrapFixture(t)
+	p.StateStorage = "persistent"
+	root := dir + "-supervisor"
+	first, err := initSupervisor(root, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Issue++
+	second, err := enrollGrant(root, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, grants, err := snapshotInventory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := 0
+	visited := []string{}
+	worked, _, err := supervisorPass(context.Background(), grants, &next,
+		func(ctx context.Context, g retainedGrant, prior *replayHistory) (bool, error) {
+			visited = append(visited, g.Policy.GrantID)
+			if g.Policy.GrantID == second {
+				return false, nil
+			}
+			c := prTaskComment(g.Policy, head, taskID, "develop", 101)
+			var fields map[string]any
+			if err := json.Unmarshal(fixtureMetadata(c.Body, taskMarker), &fields); err != nil {
+				t.Fatal(err)
+			}
+			fields["grant_id"] = first
+			body, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Body = joinComment(taskMarker, body, fixturePrompt(c.Body))
+			api := &retiringBootstrapRemote{fakePRRemote: fakePRRemote{fakeRemote: fakeRemote{p: g.Policy, list: []Comment{c}}, head: head},
+				retire: func() {
+					if err := stopState(g.Dir); err != nil {
+						t.Fatal(err)
+					}
+				}}
+			return runCycleWithHistory(ctx, g.Dir, g.Policy, g.Journal, api,
+				func(context.Context, Policy, Task) (Terminal, error) {
+					t.Fatal("bootstrap retirement launched task")
+					return Terminal{}, nil
+				}, nil, prior)
+		})
+	if err != nil || worked || len(visited) != 2 || visited[1] != second || len(grants[0].Journal.Records) != 0 {
+		t.Fatalf("bootstrap retirement blocked other grant: %v %v %v", visited, worked, err)
 	}
 }

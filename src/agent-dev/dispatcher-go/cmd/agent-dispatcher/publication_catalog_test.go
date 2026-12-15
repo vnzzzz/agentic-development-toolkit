@@ -11,8 +11,9 @@ import (
 
 type catalogPRRemote struct {
 	fakeRemote
-	heads map[string]string
+	heads  map[string]string
 	pushes []PRAdvance
+	lost   bool
 }
 
 func (f *catalogPRRemote) prHead(_ context.Context, p Policy) (string, error) {
@@ -32,6 +33,9 @@ func (f *catalogPRRemote) pushAdvance(ctx context.Context, p Policy, a PRAdvance
 		return errors.New("wrong catalog lease")
 	}
 	f.pushes = append(f.pushes, a)
+	if f.lost {
+		return advanceFailure("PUSH_CLI_EXIT")
+	}
 	f.heads[a.Branch] = a.NewSHA
 	return nil
 }
@@ -194,5 +198,43 @@ func TestPublicationCatalogScopeAndRecovery(t *testing.T) {
 		if validatePRPublication(bad) == nil {
 			t.Fatal("invalid catalog accepted")
 		}
+	}
+}
+
+func TestPublicationCatalogUnknownPushDoesNotReplay(t *testing.T) {
+	dir, p, j, head := catalogPRFixture(t)
+	api := &catalogPRRemote{
+		fakeRemote: fakeRemote{p: p},
+		heads:      map[string]string{"feat/work": head, "feat/other": head},
+		lost:       true,
+	}
+	api.list = append(api.list, catalogPRComment(t, p, "feat/other", head, taskID, "develop", 101))
+	if worked, err := runCycle(context.Background(), dir, p, j, api, execute); err == nil || worked || len(api.pushes) != 1 {
+		t.Fatal("uncertain push not retained", err)
+	}
+	_, j, err := loadHistory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := j.Records[taskID]
+	if r.State != "ADVANCING" || r.Advance == nil || r.Advance.PR != 102 || r.Failure == nil {
+		t.Fatal("missing exact uncertain intent")
+	}
+	if worked, err := runCycle(context.Background(), dir, p, j, api, execute); err == nil || worked || len(api.pushes) != 1 {
+		t.Fatal("uncertain advance replayed", err)
+	}
+	// Matching readback on the other branch is insufficient. Only the
+	// authorized branch/PR's exact new SHA can establish this advance.
+	api.heads["feat/work"] = r.Advance.NewSHA
+	if worked, err := runCycle(context.Background(), dir, p, j, api, execute); err == nil || worked || len(api.pushes) != 1 {
+		t.Fatal("foreign branch resolved uncertain advance", err)
+	}
+	api.heads["feat/other"] = r.Advance.NewSHA
+	if worked, err := runCycle(context.Background(), dir, p, j, api, execute); err != nil || !worked || len(api.pushes) != 1 || api.posts != 1 {
+		t.Fatal("exact readback did not publish without a push", err)
+	}
+	_, j, err = loadHistory(dir)
+	if err != nil || j.Records[taskID].State != "PUBLISHED" {
+		t.Fatal("readback not durably resolved", err)
 	}
 }

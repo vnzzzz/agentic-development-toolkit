@@ -110,7 +110,7 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	}
 	m, err := protocol.DecodeFlat(metadata)
 	if err != nil {
-		return t, errors.New("invalid task schema")
+		return t, rejectSchema
 	}
 	// Preserve an unambiguous UUID for rejection journaling even when the
 	// decoded object has the wrong field count. Never accept that schema.
@@ -119,7 +119,7 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	if p.GrantID != "" {
 		expectedFields++
 		if m["grant_id"] != p.GrantID {
-			return t, errors.New("task outside grant")
+			return t, rejectScope
 		}
 	}
 	if len(p.ApprovedBranches) != 0 {
@@ -148,7 +148,7 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 		}
 	}
 	if _, hiddenPrompt := m["prompt"]; hiddenPrompt || len(m) != expectedFields {
-		return t, errors.New("invalid task schema")
+		return t, rejectSchema
 	}
 	s := func(k string) string { v, _ := m[k].(string); return v }
 	n := func(k string) int64 { v, _ := m[k].(int64); return v }
@@ -157,17 +157,20 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	// Require the priority field even if it is zero.
 	_, priorityOK := m["priority"].(int64)
 	spec, profileErr := resolveProfile(p, t.Profile)
+	if profileErr != nil {
+		return t, rejectProfile
+	}
 	if hasVariant != (t.CommandVariant != "") || !validCommandSelection(spec, t.CommandVariant) {
-		return t, errors.New("command variant outside local profile")
+		return t, rejectVariant
 	}
 	if hasArtifactTask != (t.ArtifactTaskID != "") || hasArtifactSHA != (t.ArtifactSHA != "") ||
 		!validArtifactSelection(spec, t) {
-		return t, errors.New("artifact input outside local profile")
+		return t, rejectArtifact
 	}
 	if grantLifetimeBudget(p) && !hasTimeout {
 		t.Timeout = profileTimeoutLimit(p, spec)
 	} else if t.Timeout < 1 {
-		return t, errors.New("invalid explicit task timeout")
+		return t, rejectTiming
 	}
 	if grantLifetimeBudget(p) && !hasExpiry {
 		t.Expires = p.Expires
@@ -175,15 +178,22 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 		t.Expires, err = time.Parse(time.RFC3339, s("expires_at"))
 	}
 	if grantLifetimeBudget(p) && t.Expires.After(p.Expires) {
-		return t, errors.New("task expiry outside grant lifetime")
+		return t, rejectTiming
 	}
-	if err != nil || n("version") != 3 || s("repo") != p.Repo || profileErr != nil ||
-		!idRE.MatchString(t.ID) || !shaRE.MatchString(t.BaseSHA) ||
-		!priorityOK || t.Priority < 0 || t.Priority > 100 || !validTaskTimeout(p, spec, t.Timeout) ||
-		(spec.Mode == "command" && t.Prompt != commandPrompt(t)) ||
+	if err != nil || !validTaskTimeout(p, spec, t.Timeout) {
+		return t, rejectTiming
+	}
+	if n("version") != 3 || !idRE.MatchString(t.ID) || !shaRE.MatchString(t.BaseSHA) ||
+		!priorityOK || t.Priority < 0 || t.Priority > 100 {
+		return t, rejectSchema
+	}
+	if s("repo") != p.Repo {
+		return t, rejectScope
+	}
+	if (spec.Mode == "command" && t.Prompt != commandPrompt(t)) ||
 		len(t.Prompt) > 4000 || strings.TrimSpace(t.Prompt) == "" ||
 		strings.HasPrefix(strings.TrimSpace(t.Prompt), "/") || strings.ContainsRune(t.Prompt, 0) {
-		return t, errors.New("invalid task fields or stale HEAD")
+		return t, rejectBody
 	}
 	// Policy expiry and task expiry are checked independently at launch.
 	if !now.Before(p.Expires) {
@@ -194,7 +204,7 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	}
 	if p.PRPublication != nil && spec.Mode == "goal-development" &&
 		(!p.PRPublication.allowsProfile(t.Profile) || t.Branch != p.PRPublication.Branch) {
-		return t, errors.New("development task outside bound PR")
+		return t, rejectScope
 	}
 	if grantLifetimeBudget(p) {
 		for key := range m {
@@ -202,20 +212,20 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 			case "version", "task_id", "repo", "profile", "base_sha", "priority", "timeout_seconds", "expires_at", "command_variant", "artifact_task_id", "artifact_sha256":
 			case "grant_id":
 				if p.GrantID == "" {
-					return t, errors.New("unexpected grant field")
+					return t, rejectSchema
 				}
 			case "branch":
 				if len(p.ApprovedBranches) == 0 {
-					return t, errors.New("unexpected branch field")
+					return t, rejectSchema
 				}
 			default:
-				return t, errors.New("unknown task field")
+				return t, rejectSchema
 			}
 		}
 	}
 	if len(p.ApprovedBranches) != 0 {
 		if !approvedBranch(p, t.Branch) {
-			return t, errors.New("branch outside local scope")
+			return t, rejectScope
 		}
 	} else if !approvedHead(p, head, t.BaseSHA) {
 		return t, errStaleHead

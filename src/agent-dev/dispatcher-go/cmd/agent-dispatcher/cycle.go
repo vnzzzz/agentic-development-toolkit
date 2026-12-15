@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"time"
 )
 
@@ -95,15 +96,29 @@ func runCycleWithHistory(ctx context.Context, dir string, p Policy, j *Journal, 
 	if p.GrantID != "" && (ctx.Err() != nil || !allowed(dir, p)) {
 		return false, errStopped
 	}
-	before := len(j.Rejections)
+	// Selection may encounter an integrity conflict after adding a
+	// rejection to memory. Final telemetry must never expose tentative
+	// entries when the selection or durable journal write fails.
+	retainedRejections := maps.Clone(j.Rejections)
+	before := len(retainedRejections)
 	t, err := selectTaskWithHistory(all, j, p, head, time.Now(), prior)
 	if err != nil {
+		j.Rejections = retainedRejections
 		return false, err
 	}
 	// Persist rejections before reserving any executable task, even if none remain.
 	if len(j.Rejections) != before {
 		if err := writeJournal(dir, j); err != nil {
+			j.Rejections = retainedRejections
 			return false, err
+		}
+		// Publish a batch of newly rejected instructions before any
+		// reservation so a disclosure scan failure cannot create an
+		// uncertain reservation for an otherwise valid instruction.
+		if t != nil && p.PublishScope {
+			if err := obs.phase(ctx, j, "IDLE", nil, ""); err != nil {
+				return false, admissionReadError(ctx, dir, p, err)
+			}
 		}
 	}
 	if t == nil {

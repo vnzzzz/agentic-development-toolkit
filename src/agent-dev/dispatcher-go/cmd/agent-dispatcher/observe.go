@@ -47,29 +47,30 @@ func validateStatusBinding(p Policy, b *StatusBinding) error {
 }
 
 type statusSnapshot struct {
-	Version         int          `json:"version"`
-	GrantID         string       `json:"grant_id,omitempty"`
-	Language        string       `json:"collaboration_language,omitempty"`
-	Repo            string       `json:"repo"`
-	Issue           int64        `json:"issue"`
-	SessionID       string       `json:"session_id"`
-	PolicySHA       string       `json:"policy_sha256"`
-	Phase           string       `json:"phase"`
-	HeartbeatAt     string       `json:"heartbeat_at"`
-	LastPollAt      string       `json:"last_successful_poll_at,omitempty"`
-	Candidates      int          `json:"candidates_at_last_poll"`
-	TaskID          string       `json:"task_id,omitempty"`
-	TaskCommentID   int64        `json:"task_comment_id,omitempty"`
-	TaskProfile     string       `json:"task_profile,omitempty"`
-	BaseSHA         string       `json:"base_sha,omitempty"`
-	StartedAt       string       `json:"task_started_at,omitempty"`
-	MaxTasks        int          `json:"max_tasks"`
-	Published       int          `json:"published"`
-	Rejected        int          `json:"rejected"`
-	LastResult      int64        `json:"last_result_comment_id,omitempty"`
-	Reason          string       `json:"reason,omitempty"`
-	PolicyExpiresAt string       `json:"policy_expires_at"`
-	Scope           *statusScope `json:"scope,omitempty"`
+	Version          int               `json:"version"`
+	GrantID          string            `json:"grant_id,omitempty"`
+	Language         string            `json:"collaboration_language,omitempty"`
+	Repo             string            `json:"repo"`
+	Issue            int64             `json:"issue"`
+	SessionID        string            `json:"session_id"`
+	PolicySHA        string            `json:"policy_sha256"`
+	Phase            string            `json:"phase"`
+	HeartbeatAt      string            `json:"heartbeat_at"`
+	LastPollAt       string            `json:"last_successful_poll_at,omitempty"`
+	Candidates       int               `json:"candidates_at_last_poll"`
+	TaskID           string            `json:"task_id,omitempty"`
+	TaskCommentID    int64             `json:"task_comment_id,omitempty"`
+	TaskProfile      string            `json:"task_profile,omitempty"`
+	BaseSHA          string            `json:"base_sha,omitempty"`
+	StartedAt        string            `json:"task_started_at,omitempty"`
+	MaxTasks         int               `json:"max_tasks"`
+	Published        int               `json:"published"`
+	Rejected         int               `json:"rejected"`
+	LastResult       int64             `json:"last_result_comment_id,omitempty"`
+	Reason           string            `json:"reason,omitempty"`
+	PolicyExpiresAt  string            `json:"policy_expires_at"`
+	Scope            *statusScope      `json:"scope,omitempty"`
+	RecentRejections []statusRejection `json:"recent_rejections,omitempty"`
 }
 
 type statusRemote interface {
@@ -407,7 +408,21 @@ func (o *liveObserver) setPhase(ctx context.Context, j *Journal, phase string, t
 		return errSupervisorReadUnavailable
 	}
 	before := o.snapshot
+	recent := recentRejections(o.p, j)
+	if !reflect.DeepEqual(before.RecentRejections, recent) {
+		// The writer gate remains held, but do not hold the metadata
+		// mutex across the scanner process. Never publish unscanned IDs.
+		projection := before
+		projection.Rejected, projection.RecentRejections = len(j.Rejections), recent
+		o.mu.Unlock()
+		if err := scanRejectionProjection(ctx, o.p, projection); err != nil {
+			return o.fail(false)
+		}
+		o.mu.Lock()
+		before = o.snapshot
+	}
 	s := &o.snapshot
+	s.RecentRejections = recent
 	s.Phase, s.Reason = phase, reason
 	s.Published, s.Rejected = 0, len(j.Rejections)
 	for _, r := range j.Records {
@@ -436,7 +451,7 @@ func (o *liveObserver) setPhase(ctx context.Context, j *Journal, phase string, t
 			s.BaseSHA = t.BaseSHA
 		}
 	}
-	unchanged := before == *s && phase != "STARTING"
+	unchanged := reflect.DeepEqual(before, *s) && phase != "STARTING"
 	o.mu.Unlock()
 	if unchanged {
 		return ctx.Err()

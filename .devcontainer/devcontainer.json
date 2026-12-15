@@ -5,6 +5,13 @@
     "ghcr.io/vnzzzz/agentic-development-toolkit/agent-dev:2": {}
   },
   "remoteUser": "vscode",
+  "mounts": [
+    {
+      "source": "agentic-dev-dispatcher-state-${devcontainerId}",
+      "target": "/var/lib/agentic-dev/dispatcher-state",
+      "type": "volume"
+    }
+  ],
   "runArgs": [
     "--security-opt=seccomp=unconfined"
   ],

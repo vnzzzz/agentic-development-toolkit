@@ -101,7 +101,7 @@ make validate
 make test
 ```
 
-The published 2.0.0 release includes the new Dispatcher policy contract (required dedicated Claude configuration and scanner, explicit auth purposes, no `max_turns`). It is a breaking change for existing Dispatcher policies; the major version reflects that change. Existing `agent-dev:1` references remain on the published 1.x series; adopting 2.x requires an explicit consumer Feature reference change after publication.
+Feature 2.0.0 introduced the breaking Dispatcher policy contract (dedicated Claude configuration and explicit scanner, scoped auth purposes, no `max_turns`). The 2.1.0 source retains that contract while bundling the scanner and permitting omission of Claude configuration for validated command-only catalogs. See the [policy contract](dispatcher-pilot.md) and check the installed Feature before using 2.1.0 capabilities. Existing `agent-dev:1` references remain on the published 1.x series; adopting 2.x requires an explicit consumer Feature reference change after publication.
 
 For release-bearing changes, update the Feature version and merge only after `feature-ci` and `security` succeed. Publishing is performed by manually running `.github/workflows/release-feature.yml` from `main`.
 
@@ -122,7 +122,7 @@ make validate          # all repository validation
 make test              # build and real Feature integration test
 ```
 
-Run these in the Toolkit Dev Container. To update Go, change the exact patch version in go.mod, rerun the bootstrap (or rebuild the Dev Container), run validation, review release notes/security and open a PR. Old user-local SDK versions are not removed automatically. Generated binaries are ignored by Git and recreated by the existing release workflow; consumers receive the pinned Feature artifact, not a source build. The repository's own agent-dev lock remains on a published version until the Owner updates it after release.
+Run these in the Toolkit Dev Container. For the real-scanner controls, install the pinned scanner into a private directory with `bash scripts/install-gitleaks.sh /absolute/private/bin`; from `src/agent-dev/dispatcher-go` run `AGENT_DISPATCHER_GITLEAKS=/absolute/private/bin/gitleaks go test -run '^TestRealGitleaks' -v ./cmd/agent-dispatcher`. Without the scanner these controls are skipped, not passed. Security CI runs them with the pinned executable. To update Go, change the exact patch version in go.mod, rerun the bootstrap (or rebuild the Dev Container), run validation, review release notes/security and open a PR. Old user-local SDK versions are not removed automatically. Generated binaries are ignored by Git and recreated by the existing release workflow; consumers receive the pinned Feature artifact, not a source build. The repository's own agent-dev lock remains on a published version until the Owner updates it after release.
 
 ## References
 

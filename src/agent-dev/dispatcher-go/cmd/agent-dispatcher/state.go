@@ -21,42 +21,6 @@ var (
 	errStopped = errors.New("owner stopped or policy expired")
 )
 
-// Local policy is an explicit, expiring delegation, never inferred from a
-// GitHub actor. Validation commands are locally authorized, not remote flags.
-type Policy struct {
-	Version               int                         `json:"version"`
-	Repo                  string                      `json:"repo"`
-	Issue                 int64                       `json:"issue"`
-	Author                int64                       `json:"author_id"`
-	Publisher             int64                       `json:"publisher_id"`
-	After                 int64                       `json:"after_comment_id"`
-	Workspace             string                      `json:"workspace"`
-	Claude                string                      `json:"claude,omitempty"`
-	Expires               time.Time                   `json:"expires_at"`
-	CollaborationLanguage string                      `json:"collaboration_language,omitempty"`
-	Model                 string                      `json:"model,omitempty"`
-	Effort                string                      `json:"effort,omitempty"`
-	PublishText           bool                        `json:"publish_text"`
-	Profile               string                      `json:"profile,omitempty"`
-	ValidationCommands    []string                    `json:"validation_commands,omitempty"`
-	MaxSeconds            int64                       `json:"max_seconds,omitempty"`
-	MaxTasks              int                         `json:"max_tasks,omitempty"`
-	ApprovedHeads         []string                    `json:"approved_heads,omitempty"`
-	ApprovedBranches      []string                    `json:"approved_branches,omitempty"`
-	Profiles              map[string]ExecutionProfile `json:"profiles,omitempty"`
-	LiveStatus            bool                        `json:"live_status,omitempty"`
-	PRPublication         *PRPublication              `json:"pr_publication,omitempty"`
-	PreparationSeconds    int64                       `json:"preparation_seconds,omitempty"`
-	// Operator declaration, not proof of a persistent mount. Empty is legacy/unknown.
-	StateStorage string `json:"state_storage,omitempty"`
-	// Dedicated, operator-provisioned Claude configuration directory for the
-	// Dispatcher worker. Never copied from the interactive home.
-	ClaudeConfigDir string `json:"claude_config_dir,omitempty"`
-	// Optional absolute path to a trusted fixed-version Gitleaks executable.
-	// Empty selects the bundled scanner; no PATH lookup or fallback.
-	SecretScanner string `json:"secret_scanner,omitempty"`
-}
-
 type Record struct {
 	TaskID    string       `json:"task_id"`
 	CommentID int64        `json:"comment_id"`
@@ -192,84 +156,6 @@ func writeJournal(dir string, j *Journal) error {
 		return err
 	}
 	return syncDir(dir)
-}
-
-func validatePolicy(p Policy, dir string) error {
-	if p.StateStorage != "" && p.StateStorage != "volatile" && p.StateStorage != "persistent" {
-		return errors.New("invalid declared state storage")
-	}
-	if !validLanguage(p.CollaborationLanguage) {
-		return errors.New("unsupported collaboration language")
-	}
-	if p.Version != 2 || p.MaxTasks < 0 || p.MaxTasks > 1000 || !repoRE.MatchString(p.Repo) || p.Issue < 1 ||
-		p.Author < 1 || p.Publisher < 1 || p.Author == p.Publisher || p.After < 1 ||
-		!filepath.IsAbs(p.Workspace) || p.Expires.IsZero() {
-		return errors.New("invalid local policy")
-	}
-	if err := validateSession(p); err != nil {
-		return err
-	}
-	if p.PreparationSeconds < 0 || p.PreparationSeconds > 300 || (p.PreparationSeconds != 0 && !sessionMode(p)) {
-		return errors.New("invalid preparation budget")
-	}
-	if p.LiveStatus && !sessionMode(p) {
-		return errors.New("live status requires bounded worktree session")
-	}
-	if err := validateCatalog(p); err != nil {
-		return err
-	}
-	if err := validatePRPublication(p); err != nil {
-		return err
-	}
-	root, err := filepath.EvalSymlinks(p.Workspace)
-	if err != nil || root != p.Workspace {
-		return errors.New("canonical workspace required")
-	}
-	rel, err := filepath.Rel(root, dir)
-	if err != nil || (rel != ".." && !startsOutside(rel)) {
-		return errors.New("state must be outside workspace")
-	}
-	if err := validateScanner(p.scannerPath()); err != nil {
-		return err
-	}
-	// Only an already validated, nonempty command-only catalog can omit
-	// both Claude fields. Mixed and legacy policies keep the existing gate.
-	if !commandOnly(p) || p.Claude != "" || p.ClaudeConfigDir != "" {
-		info, err := os.Stat(p.Claude)
-		if !filepath.IsAbs(p.Claude) || err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
-			return errors.New("invalid trusted Claude executable")
-		}
-		if err := canonicalDir(p.ClaudeConfigDir); err != nil {
-			return errors.New("canonical private Claude config directory required")
-		}
-		rel, err = filepath.Rel(root, p.ClaudeConfigDir)
-		if err != nil || (rel != ".." && !startsOutside(rel)) {
-			return errors.New("Claude config directory must be outside workspace")
-		}
-	}
-	return nil
-}
-
-func startsOutside(rel string) bool {
-	return len(rel) >= 3 && rel[:3] == "../"
-}
-
-func checkPolicy(dir string, p Policy) error {
-	parent := filepath.Dir(dir)
-	real, err := filepath.EvalSymlinks(parent)
-	if err != nil || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || real != parent {
-		return errors.New("canonical state parent required")
-	}
-	if err := validatePolicy(p, dir); err != nil {
-		return err
-	}
-	if !time.Now().Before(p.Expires) {
-		return errStopped
-	}
-	if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
-		return errors.New("state path must not exist")
-	}
-	return nil
 }
 
 func initState(dir string, p Policy) error {

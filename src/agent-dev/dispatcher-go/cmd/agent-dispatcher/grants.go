@@ -183,6 +183,11 @@ func enrollGrant(root string, p Policy) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return enrollGrantLocked(root, i, p)
+}
+
+// Caller holds inventory.lock throughout validation and enrollment.
+func enrollGrantLocked(root string, i grantInventory, p Policy) (string, error) {
 	if p.GrantID != "" || !i.matches(p) || len(i.Grants) >= maxGrants {
 		return "", errors.New("grant outside supervisor identity or capacity")
 	}

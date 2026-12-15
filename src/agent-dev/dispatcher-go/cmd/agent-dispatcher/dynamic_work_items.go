@@ -106,11 +106,22 @@ func validateDynamicJournal(p Policy, j *Journal) error {
 	return validateCatalogJournal(dynamicCatalog(p, j), j)
 }
 
+// A confirmed pre-reservation SHA mismatch is correctable. Never use this
+// sentinel for failed reads, invalid identities or uncertain mutations.
+var errDynamicStartStale = errors.New("dynamic start SHA no longer current")
+
 func checkDynamicAdmission(p Policy, j *Journal, t Task) error {
 	if !dynamicBranch(p, t.Branch) || !dynamicProfile(p, t.Profile) {
 		return rejectScope
 	}
-	if _, ok := j.DynamicItems[t.Branch]; ok {
+	if start, ok := j.DynamicItems[t.Branch]; ok {
+		_, advanced, err := initialAdvance(bootstrapJournalView(j, t.Branch))
+		if err != nil {
+			return err
+		}
+		if !advanced && t.BaseSHA != start {
+			return errDynamicStartStale
+		}
 		return nil
 	}
 	if remainingWorkItems(p, j) == 0 || t.Branch != dynamicNamespace(p)+t.ID {
@@ -130,8 +141,12 @@ func registerDynamicWorkItem(ctx context.Context, dir string, p Policy, j *Journ
 	if err := checkDynamicAdmission(p, j, t); err != nil {
 		return err
 	}
-	if _, ok := j.DynamicItems[t.Branch]; ok {
-		return nil
+	_, registered := j.DynamicItems[t.Branch]
+	if registered {
+		_, advanced, err := initialAdvance(bootstrapJournalView(j, t.Branch))
+		if err != nil || advanced {
+			return err
+		}
 	}
 	prover, ok := api.(dynamicStartRemote)
 	if !ok {
@@ -142,6 +157,9 @@ func registerDynamicWorkItem(ctx context.Context, dir string, p Policy, j *Journ
 	}
 	if ctx.Err() != nil || !allowed(dir, p) {
 		return errStopped
+	}
+	if registered {
+		return nil // reverified existing immutable starting SHA
 	}
 	before := j.DynamicItems
 	j.DynamicItems = maps.Clone(before)
@@ -177,14 +195,16 @@ func (g github) proveDynamicStart(ctx context.Context, p Policy, branch, sha str
 	if repo.DefaultBranch == "" || branch == repo.DefaultBranch {
 		return errors.New("dynamic default branch forbidden")
 	}
+	stale := false
 	for _, name := range []string{p.DynamicWorkItems.Base, branch} {
 		var ref branchReference
 		if err := g.call(ctx, "contents-read", nil, &ref, "--method", "GET", "repos/"+p.Repo+"/git/ref/heads/"+name); err != nil {
 			return err
 		}
-		if ref.Ref != "refs/heads/"+name || ref.Object.Type != "commit" || ref.Object.SHA != sha {
-			return errors.New("dynamic start must equal exact current base and branch")
+		if ref.Ref != "refs/heads/"+name || ref.Object.Type != "commit" || !shaRE.MatchString(ref.Object.SHA) {
+			return errors.New("dynamic ref identity invalid")
 		}
+		stale = stale || ref.Object.SHA != sha
 	}
 	owner, _, _ := strings.Cut(p.Repo, "/")
 	query := url.Values{"state": {"all"}, "head": {owner + ":" + branch}, "per_page": {"2"}}
@@ -194,6 +214,9 @@ func (g github) proveDynamicStart(ctx context.Context, p Policy, branch, sha str
 	}
 	if prs == nil || len(prs) != 0 {
 		return errors.New("dynamic branch has existing PR history")
+	}
+	if stale {
+		return errDynamicStartStale
 	}
 	return nil
 }

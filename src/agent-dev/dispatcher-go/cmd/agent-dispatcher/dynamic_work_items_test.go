@@ -15,8 +15,11 @@ type dynamicTestRemote struct {
 }
 
 func (f *dynamicTestRemote) proveDynamicStart(_ context.Context, p Policy, branch, sha string) error {
-	if !dynamicBranch(p, branch) || f.base != sha || f.heads[branch] != sha || f.prs[branch] != 0 {
+	if !dynamicBranch(p, branch) || f.prs[branch] != 0 || !shaRE.MatchString(f.base) || !shaRE.MatchString(f.heads[branch]) {
 		return errors.New("dynamic proof mismatch")
+	}
+	if f.base != sha || f.heads[branch] != sha {
+		return errDynamicStartStale
 	}
 	return nil
 }
@@ -203,5 +206,65 @@ func TestDynamicScopeProjection(t *testing.T) {
 	p.PublishScope = false
 	if disclosedWorkItems(p, j) != nil || disclosedScope(p) != nil {
 		t.Fatal("non-opt-in scope disclosed")
+	}
+}
+
+func TestDynamicStaleStartRejectedWithoutReservation(t *testing.T) {
+	dir, p, j, head := dynamicFixture(t)
+	staleBranch := dynamicNamespace(p) + taskID
+	nextID := "6b90c027-ea3c-4b82-96d7-121220260171"
+	freshBranch := dynamicNamespace(p) + nextID
+	staleSHA := "1111111111111111111111111111111111111111"
+	api := &dynamicTestRemote{
+		bootstrapCatalogRemote: bootstrapCatalogRemote{
+			catalogPRRemote: catalogPRRemote{fakeRemote: fakeRemote{p: p}, heads: map[string]string{staleBranch: staleSHA, freshBranch: head}},
+			prs:             map[string]int64{},
+		},
+		dir:  dir,
+		base: head,
+	}
+	bad := catalogPRComment(t, p, staleBranch, staleSHA, taskID, "develop", 101)
+	good := catalogPRComment(t, p, freshBranch, head, nextID, "develop", 102)
+	api.list = append(api.list, bad, good)
+	api.postBase = 199
+	if worked, err := runCycle(context.Background(), dir, p, j, api, execute); err != nil || !worked {
+		t.Fatal("valid work item blocked by stale start", err)
+	}
+	if len(j.DynamicItems) != 1 || j.DynamicItems[freshBranch] != head || remainingWorkItems(p, j) != 1 ||
+		len(j.Records) != 1 || len(api.pushes) != 1 || j.Records[nextID].State != "PUBLISHED" ||
+		j.Rejections[bad.ID].Reason != "STALE_DYNAMIC_START" {
+		t.Fatal("stale instruction consumed capacity or was not rejected")
+	}
+	_, j, err := loadHistory(dir)
+	if err != nil || j.Rejections[bad.ID].BodySHA != digest([]byte(bad.Body)) {
+		t.Fatal("rejection not durable", err)
+	}
+	api.list[0].Body += "\nchanged"
+	if _, err := runCycle(context.Background(), dir, p, j, api, execute); err == nil || len(api.pushes) != 1 {
+		t.Fatal("edited stale instruction accepted")
+	}
+}
+
+func TestDynamicRegisteredStartRecheckedBeforeReservation(t *testing.T) {
+	dir, p, j, head := dynamicFixture(t)
+	branch := dynamicNamespace(p) + taskID
+	api := &dynamicTestRemote{
+		bootstrapCatalogRemote: bootstrapCatalogRemote{
+			catalogPRRemote: catalogPRRemote{fakeRemote: fakeRemote{p: p}, heads: map[string]string{branch: head}},
+			prs:             map[string]int64{},
+		},
+		dir:  dir,
+		base: head,
+	}
+	task := Task{ID: taskID, Branch: branch, Profile: "develop", BaseSHA: head}
+	if err := registerDynamicWorkItem(context.Background(), dir, p, j, task, api); err != nil {
+		t.Fatal(err)
+	}
+	api.base = "1111111111111111111111111111111111111111"
+	api.list = append(api.list, catalogPRComment(t, p, branch, head, taskID, "develop", 101))
+	if worked, err := runCycle(context.Background(), dir, p, j, api, execute); err != nil || worked ||
+		len(j.Records) != 0 || len(api.pushes) != 0 || len(j.DynamicItems) != 1 || remainingWorkItems(p, j) != 1 ||
+		j.Rejections[101].Reason != "STALE_DYNAMIC_START" {
+		t.Fatal("registered stale start did not remain immutable and unreserved", err)
 	}
 }

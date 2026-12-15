@@ -128,6 +128,35 @@ func runCycleWithHistory(ctx context.Context, dir string, p Policy, j *Journal, 
 			continue
 		}
 		effective, ready, err := prepareAdmittedTask(ctx, dir, p, j, api, obs, head, t)
+		if p.DynamicWorkItems != nil && errors.Is(err, errDynamicStartStale) {
+			// prepareAdmittedTask has re-fetched and verified this exact
+			// comment. No worker reservation or mutation has occurred.
+			if ctx.Err() != nil || !allowed(dir, p) {
+				return false, errStopped
+			}
+			if _, exists := j.Records[t.ID]; exists {
+				return false, errors.New("cannot reject reserved dynamic task")
+			}
+			if _, exists := j.Rejections[t.CommentID]; exists {
+				return false, errors.New("cannot replace durable rejection")
+			}
+			retained := maps.Clone(j.Rejections)
+			if j.Rejections == nil {
+				j.Rejections = map[int64]Rejection{}
+			}
+			j.Rejections[t.CommentID] = Rejection{CommentID: t.CommentID, TaskID: t.ID, BodySHA: t.SHA,
+				Reason: rejectionReason(err, p.PublishScope)}
+			if err := writeJournal(dir, j); err != nil {
+				j.Rejections = retained
+				return false, err
+			}
+			if p.PublishScope {
+				if err := obs.phase(ctx, j, "IDLE", nil, ""); err != nil {
+					return false, admissionReadError(ctx, dir, p, err)
+				}
+			}
+			continue
+		}
 		if err != nil {
 			return false, err
 		}
@@ -143,8 +172,9 @@ func runCycleWithHistory(ctx context.Context, dir string, p Policy, j *Journal, 
 	return false, admissionReadError(ctx, dir, p, obs.phase(ctx, j, "IDLE", nil, ""))
 }
 
-// A normal PR-creation wait is the only case in which another candidate
-// may be selected. All identity, read and mutation errors remain blocking.
+// A normal PR-creation wait or a confirmed pre-reservation dynamic
+// start mismatch permits another candidate. Identity, read and mutation
+// errors remain blocking.
 func prepareAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, api remote, obs *liveObserver, head string, t *Task) (Policy, bool, error) {
 	if err := obs.healthy(); err != nil {
 		return p, false, err

@@ -210,6 +210,10 @@ func runAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, api 
 		}
 	}
 	if err == nil && taskCtx.Err() == nil && allowed(dir, p) {
+		stage = "ARTIFACT_PREPARE"
+		err = prepareFileArtifactIO(taskCtx, dir, p, t)
+	}
+	if err == nil && taskCtx.Err() == nil && allowed(dir, p) {
 		stage = "RUNNING_STATUS"
 		err = obs.phase(taskCtx, j, "RUNNING", t, "")
 	}
@@ -308,9 +312,13 @@ func runAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, api 
 	if t.ArtifactTaskID != "" {
 		m.ArtifactInput = &artifactReference{TaskID: t.ArtifactTaskID, SHA256: t.ArtifactSHA}
 	}
-	if selection.StdoutArtifactMaxBytes > 0 && terminal.CommandExit != nil && *terminal.CommandExit == 0 {
+	if artifactOutputLimit(selection) > 0 && terminal.CommandExit != nil && *terminal.CommandExit == 0 {
 		artifactStarted := time.Now()
-		m.StdoutArtifact, err = storeStdoutArtifact(taskCtx, dir, p, *t, selection, terminal)
+		if selection.FileArtifactMaxBytes > 0 {
+			m.FileArtifact, err = retainFileArtifact(taskCtx, dir, p, *t, selection, terminal)
+		} else {
+			m.StdoutArtifact, err = storeStdoutArtifact(taskCtx, dir, p, *t, selection, terminal)
+		}
 		if err != nil {
 			r.State, r.Outcome = "UNCERTAIN", "EXECUTION_UNCERTAIN"
 			r.Failure = classifyTaskFailure("ARTIFACT_STORE", err, taskCtx.Err(), time.Since(artifactStarted))

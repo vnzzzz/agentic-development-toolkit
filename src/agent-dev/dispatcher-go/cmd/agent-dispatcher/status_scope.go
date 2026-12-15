@@ -19,6 +19,8 @@ type statusScope struct {
 }
 
 type statusScopeProfile struct {
+	FileArtifactMaxBytes   int64    `json:"file_artifact_max_bytes,omitempty"`
+	FileFromProfiles       []string `json:"file_from_profiles,omitempty"`
 	StdoutArtifactMaxBytes int64    `json:"stdout_artifact_max_bytes,omitempty"`
 	StdinFromProfiles      []string `json:"stdin_from_profiles,omitempty"`
 	Name                   string   `json:"name"`
@@ -39,7 +41,7 @@ func disclosedScope(p Policy) *statusScope {
 	}
 	for _, name := range profileNames(p) {
 		spec, _ := resolveProfile(p, name)
-		s.Profiles = append(s.Profiles, statusScopeProfile{Name: name, Mode: spec.Mode, MaxSeconds: profileTimeoutLimit(p, spec), CommandVariants: commandVariantNames(spec), StdoutArtifactMaxBytes: spec.StdoutArtifactMaxBytes, StdinFromProfiles: append([]string(nil), spec.StdinFromProfiles...)})
+		s.Profiles = append(s.Profiles, statusScopeProfile{Name: name, Mode: spec.Mode, MaxSeconds: profileTimeoutLimit(p, spec), CommandVariants: commandVariantNames(spec), StdoutArtifactMaxBytes: spec.StdoutArtifactMaxBytes, StdinFromProfiles: append([]string(nil), spec.StdinFromProfiles...), FileArtifactMaxBytes: spec.FileArtifactMaxBytes, FileFromProfiles: append([]string(nil), spec.FileFromProfiles...)})
 	}
 	return s
 }
@@ -77,7 +79,7 @@ func (s *statusScope) valid(maxTasks int) bool {
 			prior = name
 		}
 		last = v.Name
-		p.Profiles[v.Name] = ExecutionProfile{Mode: v.Mode, StdoutArtifactMaxBytes: v.StdoutArtifactMaxBytes, StdinFromProfiles: v.StdinFromProfiles}
+		p.Profiles[v.Name] = ExecutionProfile{Mode: v.Mode, StdoutArtifactMaxBytes: v.StdoutArtifactMaxBytes, StdinFromProfiles: v.StdinFromProfiles, FileArtifactMaxBytes: v.FileArtifactMaxBytes, FileFromProfiles: v.FileFromProfiles}
 	}
 	p.StateStorage = "persistent"
 	return validatePRPublication(p) == nil && validateArtifactCatalog(p) == nil
@@ -103,6 +105,12 @@ func (s *statusScope) markdown(language string) string {
 	for _, p := range s.Profiles {
 		if p.StdoutArtifactMaxBytes > 0 {
 			fmt.Fprintf(&b, tr(language, "| Artifact output for `%s` | stdout, max %d bytes |\n", "| `%s` の成果物出力 | stdout、最大 %d byte |\n"), p.Name, p.StdoutArtifactMaxBytes)
+		}
+		if p.FileArtifactMaxBytes > 0 {
+			fmt.Fprintf(&b, tr(language, "| Artifact output for `%s` | file, max %d bytes |\n", "| `%s` の成果物出力 | file、最大 %d byte |\n"), p.Name, p.FileArtifactMaxBytes)
+		}
+		if len(p.FileFromProfiles) != 0 {
+			fmt.Fprintf(&b, tr(language, "| File input for `%s` | `%s` |\n", "| `%s` のfile入力 | `%s` |\n"), p.Name, strings.Join(p.FileFromProfiles, "`, `"))
 		}
 		if len(p.StdinFromProfiles) != 0 {
 			fmt.Fprintf(&b, tr(language, "| Artifact input for `%s` | `%s` |\n", "| `%s` の成果物入力 | `%s` |\n"), p.Name, strings.Join(p.StdinFromProfiles, "`, `"))

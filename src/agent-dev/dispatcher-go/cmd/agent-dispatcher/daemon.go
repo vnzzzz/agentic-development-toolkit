@@ -19,12 +19,12 @@ const startupCleanupGrace = 20 * time.Second
 // No daemon PID is used as authority. The existing journal lock governs
 // execution, and STOP is the only operator cancellation mechanism.
 type daemonLifecycle struct {
-	PolicySHA   string            `json:"policy_sha256"`
-	Phase       string            `json:"phase"`
-	StartedAt   time.Time         `json:"started_at"`
-	EndedAt     time.Time         `json:"ended_at"`
-	Transport   *transportSummary `json:"transport,omitempty"`
-	FinalStatus string            `json:"final_status,omitempty"`
+	PolicySHA    string                `json:"policy_sha256"`
+	Phase        string                `json:"phase"`
+	StartedAt    time.Time             `json:"started_at"`
+	EndedAt      time.Time             `json:"ended_at"`
+	Transport    *transportSummary     `json:"transport,omitempty"`
+	FinalStatus  string                `json:"final_status,omitempty"`
 	ReadRecovery *readRecoveryEvidence `json:"read_recovery,omitempty"`
 
 	DispatcherResources *resourceEvidence `json:"dispatcher_resources,omitempty"`

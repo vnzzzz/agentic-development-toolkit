@@ -124,14 +124,14 @@ func findStatus(all []Comment, p Policy, binding *StatusBinding, s statusSnapsho
 }
 
 type liveObserver struct {
-	mu             sync.Mutex
-	gate           chan struct{}
-	api            statusRemote
-	p              Policy
-	id             int64
-	snapshot       statusSnapshot
-	failed         bool
-	identityFailed bool
+	mu              sync.Mutex
+	gate            chan struct{}
+	api             statusRemote
+	p               Policy
+	id              int64
+	snapshot        statusSnapshot
+	failed          bool
+	identityFailed  bool
 	idleReadBlocked bool
 }
 
@@ -230,8 +230,10 @@ func (o *liveObserver) healthy() error {
 // Recover only a failed pre-PATCH read in IDLE. No mutation was attempted.
 // Keep the status writer gate across the fresh read and identity check.
 func (o *liveObserver) recoverIdleRead(ctx context.Context) error {
-	if o == nil {
-		return nil
+	// Preserve the normal nonblocking health check; only an observed
+	// recoverable read failure needs to acquire the status writer gate.
+	if err := o.healthy(); !errors.Is(err, errSupervisorReadUnavailable) {
+		return err
 	}
 	if err := o.acquire(ctx); err != nil {
 		return err

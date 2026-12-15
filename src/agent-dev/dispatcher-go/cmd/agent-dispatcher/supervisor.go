@@ -488,6 +488,7 @@ func recoverSupervisor(root string) error {
 	}
 	if old != nil {
 		old.Phase, old.EndedAt = "EXITED", time.Now().UTC()
+		old.ReadRecovery = nil
 		if err := saveLifecycle(root, *old); err != nil {
 			return err
 		}

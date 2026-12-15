@@ -110,24 +110,24 @@ func (f *timeoutIdleStatus) fetch(ctx context.Context, id int64) (Comment, error
 }
 
 func TestIdleStatusGETTimeoutRecoversWithoutMutationReplay(t *testing.T) {
-	dir, p, j, _ := observedFixture(t)
-	api := &timeoutIdleStatus{statusFixture: &statusFixture{fakeRemote: &fakeRemote{p: p}}}
+	root, p, _, _ := grantFixture(t)
+	p.Issue++
+	p.LiveStatus = true
+	if _, err := enrollGrant(root, p); err != nil {
+		t.Fatal(err)
+	}
+	_, grants, err := snapshotInventory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := grants[1]
+	api := &timeoutIdleStatus{statusFixture: &statusFixture{fakeRemote: &fakeRemote{p: g.Policy}}}
 	ctx := context.Background()
-	o, err := openLiveObserver(ctx, dir, p, j, api)
+	o, err := openLiveObserver(ctx, g.Dir, g.Policy, g.Journal, api)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Exercise the managed-only idle recovery path. The observer identity
-	// is bound to the same synthetic grant on both sides.
-	o.p.GrantID = "0123456789abcdef0123456789abcdef"
-	o.snapshot.GrantID = o.p.GrantID
-	s := o.snapshot
-	body, err := s.body()
-	if err != nil {
-		t.Fatal(err)
-	}
-	api.list[0].Body = body
-	if err := o.phase(ctx, j, "IDLE", nil, ""); err != nil {
+	if err := o.phase(ctx, g.Journal, "IDLE", nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	patches := api.patches
@@ -149,5 +149,25 @@ func TestIdleStatusGETTimeoutRecoversWithoutMutationReplay(t *testing.T) {
 	api.fail = false
 	if err := o.recoverIdleRead(ctx); err == nil || o.healthy() == nil {
 		t.Fatal("ambiguous mutation cleared by recovery", err)
+	}
+}
+
+func TestReadRecoveryLifecycleRequiresExplicitRecoveryAfterCrash(t *testing.T) {
+	root, _, _, _ := grantFixture(t)
+	i, grants, err := snapshotInventory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycle := daemonLifecycle{PolicySHA: i.Identity, Phase: "ACTIVE", StartedAt: time.Now().UTC(),
+		ReadRecovery: &readRecoveryEvidence{ConsecutiveTimeouts: 5, RetryAfter: time.Now().UTC().Add(5 * time.Minute)}}
+	if err := saveLifecycle(root, lifecycle); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readLifecycle(root, i.Identity)
+	if err != nil || got.ReadRecovery == nil || got.ReadRecovery.ConsecutiveTimeouts != 5 {
+		t.Fatal("recovery diagnostics lost", err)
+	}
+	if err := supervisorReady(root, i, grants); err == nil {
+		t.Fatal("outage snapshot authorized automatic restart")
 	}
 }

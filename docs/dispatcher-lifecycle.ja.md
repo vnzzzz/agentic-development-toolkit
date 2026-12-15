@@ -75,7 +75,7 @@ detached起動は正のpolling window（最大24h）を必須とし、期限・t
 
 ## Detached起動と排他
 
-detached起動は独立Linux sessionを用い、排他lock、policy、不明workなし、用途別App認証、任意live statusのpreflightと起動元のack成功後にのみtaskを受理する。失敗・不明な起動はtaskを許可せず、所有subprocessのcleanupを試みるが全子孫終了は保証しない。常駐supervisor、systemd、cron、PID指定cancel、Docker socket、自動restartは追加しない。孤児processを回収するcontainer initを利用する。
+この節は従来の限定sessionのdetached起動（`start --detach`）を対象とする。detached起動は独立Linux sessionを用い、排他lock、policy、不明workなし、用途別App認証、任意live statusのpreflightと起動元のack成功後にのみtaskを受理する。失敗・不明な起動はtaskを許可せず、所有subprocessのcleanupを試みるが全子孫終了は保証しない。detachedの限定sessionはpolicy期限・polling window・task上限に制限され、常駐supervisorにはならない。systemd、cron、PID指定cancel、Docker socket、自動restartも追加しない。上記「Managed supervisor（Feature 2.2.0）」節の任意のmanaged supervisorは明示的な初期化・起動を要する別機構であり、同様にFeature既定hookやservice managerを導入しない。孤児processを回収するcontainer initを利用する。
 
 state lockに加え、同一container filesystem・実効UIDの固定private `/tmp/agent-dispatcher-<effective-uid>/lock` を使用し、異なるstate directoryからのDispatcher同時実行も拒否する。実行中にlockを削除しない。異なるUID・別 `/tmp` mountは対象外のため、consumerは単一の非特権dispatcher identityを使用する。
 

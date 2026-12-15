@@ -20,7 +20,7 @@ DispatcherはLinux executableであり、既存Git・GitHub App wrapperと、任
 
 正規のtaskは人間可読Markdown。先頭に厳密なHTML comment `<!-- agent-dispatch-task/v3`、単一行flat JSON、`-->`、空行を置き、その後の本文だけをagentへの指示とする。metadataは `version` (3)、`task_id`、`repo`、`profile`、`base_sha`、`timeout_seconds`、`priority`、`expires_at`（branch scopeのみ `branch` を追加）。隠しprompt・追加delimiter・旧形式は受理しない。本文を含む全commentのdigestを保持し、author・権限・期限・exact SHA検査は維持する。通常commentは起動しない。新sessionは新規journal (v3) とする。旧sessionは証跡として保全し再利用しない。
 
-2.2.0 managed supervisorのsource候補では、同じv3 task metadataに `grant_id`（local登録時に割り当てた32文字の小文字16進ID）を1つ追加必須とする。対応grantのtaskだけを候補とし、taskからgrant付与・延長はできない。従来の限定sessionのschemaは維持する。resultのpolicy digestがimmutable grantを結び付け、保持したtask/comment identityでgrant間のreplayを防止する。[managed supervisorの運用](dispatcher-lifecycle.ja.md)参照。
+managed supervisor（Feature 2.2.0以降）では、同じv3 task metadataに `grant_id`（local登録時に割り当てた32文字の小文字16進ID）を1つ追加必須とする。対応grantのtaskだけを候補とし、taskからgrant付与・延長はできない。従来の限定sessionのschemaは維持する。resultのpolicy digestがimmutable grantを結び付け、保持したtask/comment identityでgrant間のreplayを防止する。[managed supervisorの運用](dispatcher-lifecycle.ja.md)参照。
 
 ```markdown
 <!-- agent-dispatch-task/v3

@@ -1,0 +1,540 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func supervisorStopped(root string) bool {
+	_, err := os.Lstat(filepath.Join(root, "STOP"))
+	return !errors.Is(err, os.ErrNotExist)
+}
+
+func supervisorIdentity(i grantInventory) error {
+	if os.Getenv("AGENT_GITHUB_PROFILE") != "dispatcher" ||
+		os.Getenv("AGENT_GITHUB_REPOSITORY") != i.Repo ||
+		os.Getenv("AGENT_GITHUB_BOT_ID") != decimal(i.Publisher) ||
+		!strings.HasSuffix(os.Getenv("AGENT_GITHUB_BOT_LOGIN"), "[bot]") {
+		return errors.New("dedicated App session required")
+	}
+	for _, k := range []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"} {
+		if os.Getenv(k) != "" {
+			return errors.New("ambient token denied")
+		}
+	}
+	return nil
+}
+
+func supervisorReady(root string, i grantInventory, grants []retainedGrant) error {
+	if len(grants) == 0 || supervisorStopped(root) {
+		return errors.New("supervisor not initialized or stopped")
+	}
+	if _, err := grantHistory(grants, ""); err != nil {
+		return err
+	}
+	lifecycle, err := readLifecycle(root, i.Identity)
+	if err != nil {
+		return err
+	}
+	if lifecycle != nil && lifecycle.Phase != "EXITED" {
+		return errors.New("previous supervisor lifecycle not clean; owner recovery required")
+	}
+	return nil
+}
+
+func startSupervisor(root string, detach bool) error {
+	i, grants, err := snapshotInventory(root)
+	if err != nil {
+		return err
+	}
+	lock, err := lockState(root)
+	if errors.Is(err, errDispatcherLocked) {
+		lifecycle, readErr := readLifecycle(root, i.Identity)
+		if readErr == nil && lifecycle != nil && lifecycle.Phase == "ACTIVE" && !supervisorStopped(root) {
+			fmt.Println("SUPERVISOR_ALREADY_LOCKED; inspect status; no new process started")
+			return nil
+		}
+	}
+	if err != nil {
+		return err
+	}
+	if err := supervisorReady(root, i, grants); err != nil {
+		lock.Close()
+		return err
+	}
+	lock.Close()
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	wrapper := "/usr/local/bin/agent-github-auth"
+	args := []string{"dispatcher", "--", executable, "supervisor-run", "--state", root}
+	if detach {
+		cmd := exec.Command(wrapper, append(args, "--detached-child")...)
+		cmd.Dir = i.Workspace
+		if err := launchDetached(cmd, startupLimit); err != nil {
+			return err
+		}
+		fmt.Println("SUPERVISOR_START_ACCEPTED; inspect grants for readiness")
+		return nil
+	}
+	if err := os.Chdir(i.Workspace); err != nil {
+		return err
+	}
+	return syscall.Exec(wrapper, append([]string{wrapper}, args...), os.Environ())
+}
+
+// Cancellation of a grant does not cancel the supervisor. Both the root
+// and grant latches are also checked synchronously at mutation boundaries.
+func watchGate(ctx context.Context, cancel context.CancelFunc, open func() bool) {
+	go func() {
+		ticker := time.NewTicker(250 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			if !open() {
+				cancel()
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+}
+
+type activeGrant struct {
+	ctx           context.Context
+	cancel        context.CancelFunc
+	api           github
+	observer      *liveObserver
+	stopHeartbeat func()
+	journal       *Journal
+}
+
+func (g *activeGrant) close(err error, complete bool) error {
+	g.cancel()
+	if g.stopHeartbeat != nil {
+		g.stopHeartbeat()
+	}
+	return g.observer.finish(g.journal, err, complete)
+}
+
+type supervisorCycle func(context.Context, retainedGrant, *replayHistory) (bool, error)
+
+// A pass may examine several authorized routes, but only one task can be
+// reserved/executed. Reload the inventory before the next task; no stale
+// per-grant replay cache is authority.
+func supervisorPass(ctx context.Context, grants []retainedGrant, next *int, cycle supervisorCycle) (bool, bool, error) {
+	if _, err := grantHistory(grants, ""); err != nil {
+		return false, false, err
+	}
+	active := false
+	for n := 0; n < len(grants); n++ {
+		k := (*next + n) % len(grants)
+		g := grants[k]
+		if ctx.Err() != nil {
+			return false, active, errStopped
+		}
+		if !allowed(g.Dir, g.Policy) || taskLimitReached(g.Policy, g.Journal) {
+			continue
+		}
+		active = true
+		prior, err := grantHistory(grants, g.Policy.GrantID)
+		if err != nil {
+			return false, active, err
+		}
+		worked, err := cycle(ctx, g, prior)
+		if err != nil {
+			if errors.Is(err, errStopped) && !allowed(g.Dir, g.Policy) {
+				// A pre-reservation expiry/revocation is ordinary retirement.
+				// An uncertain effect or status intent still blocks all routes.
+				if _, historyErr := grantHistory(grants, ""); historyErr != nil {
+					return false, active, historyErr
+				}
+				continue
+			}
+			return false, active, err
+		}
+		if worked {
+			*next = (k + 1) % len(grants)
+			return true, active, nil
+		}
+	}
+	return false, active, nil
+}
+
+func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
+	containerLock, err := lockDispatcher()
+	if err != nil {
+		return err
+	}
+	defer containerLock.Close()
+	lock, err := lockState(root)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	i, grants, err := snapshotInventory(root)
+	if err != nil {
+		return err
+	}
+	if err := supervisorReady(root, i, grants); err != nil {
+		return err
+	}
+	if err := supervisorIdentity(i); err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	watchGate(ctx, cancel, func() bool { return !supervisorStopped(root) })
+	stats := &transportStats{}
+	lifecycle := daemonLifecycle{PolicySHA: i.Identity, Phase: "STARTING", StartedAt: time.Now().UTC()}
+	if err := saveLifecycle(root, lifecycle); err != nil {
+		return err
+	}
+	if handshake != nil {
+		defer handshake.close()
+		handshake.watch(ctx, cancel)
+	}
+	defer func() {
+		lifecycle.Phase = "EXITED"
+		if runErr != nil {
+			lifecycle.Phase = "HALTED"
+		}
+		lifecycle.EndedAt = time.Now().UTC()
+		lifecycle.Transport = stats.snapshot()
+		lifecycle.DispatcherResources = dispatcherResources()
+		if err := saveLifecycle(root, lifecycle); err != nil && runErr == nil {
+			runErr = err
+		}
+	}()
+	if handshake != nil {
+		if err := handshake.confirm(ctx); err != nil {
+			return err
+		}
+	}
+	if ctx.Err() != nil || supervisorStopped(root) {
+		return errStopped
+	}
+	lifecycle.Phase = "ACTIVE"
+	if err := saveLifecycle(root, lifecycle); err != nil {
+		return err
+	}
+
+	running := map[string]*activeGrant{}
+	defer func() {
+		for _, g := range running {
+			if err := g.close(runErr, taskLimitReached(g.api.p, g.journal)); err != nil && runErr == nil {
+				runErr = err
+			}
+		}
+	}()
+	cycle := func(_ context.Context, g retainedGrant, prior *replayHistory) (bool, error) {
+		lock, err := lockState(g.Dir)
+		if err != nil {
+			return false, err
+		}
+		defer lock.Close()
+		if !allowed(g.Dir, g.Policy) || ctx.Err() != nil {
+			return false, errStopped
+		}
+		if err := validatePolicyEnvironment(g.Policy); err != nil {
+			return false, err
+		}
+		r := running[g.Policy.GrantID]
+		if r == nil {
+			grantCtx, grantCancel := context.WithDeadline(ctx, g.Policy.Expires)
+			watchGate(grantCtx, grantCancel, func() bool { return allowed(g.Dir, g.Policy) })
+			r = &activeGrant{ctx: grantCtx, cancel: grantCancel, api: github{p: g.Policy, stats: stats}, journal: g.Journal}
+			// Keep the existing runtime, scanner and scoped App gates at
+			// activation of each new grant, not in the idle supervisor.
+			retire := func(err error) (bool, error) {
+				grantCancel()
+				if !allowed(g.Dir, g.Policy) {
+					return false, errStopped
+				}
+				return false, err
+			}
+			if err := scannerPreflight(grantCtx, g.Policy); err != nil {
+				return retire(err)
+			}
+			if err := r.api.verify(grantCtx); err != nil {
+				return retire(err)
+			}
+			r.observer, err = openLiveObserver(grantCtx, g.Dir, g.Policy, g.Journal, r.api)
+			if err != nil {
+				return retire(err)
+			}
+			if r.observer != nil {
+				r.stopHeartbeat = r.observer.heartbeat(grantCtx)
+			}
+			running[g.Policy.GrantID] = r
+		}
+		r.journal = g.Journal
+		if err := r.observer.healthy(); err != nil {
+			return false, err
+		}
+		if r.ctx.Err() != nil || !allowed(g.Dir, g.Policy) {
+			return false, errStopped
+		}
+		return runCycleWithHistory(r.ctx, g.Dir, g.Policy, g.Journal, r.api, execute, r.observer, prior)
+	}
+	next, idle, failures := 0, 0, 0
+	for ctx.Err() == nil {
+		current, grants, err := snapshotInventory(root)
+		if err != nil {
+			// A local enrollment may hold the inventory lock briefly.
+			// Do not admit anything from a previous snapshot on failure.
+			failures++
+			if failures >= 3 {
+				return err
+			}
+			if err := waitForRead(ctx, time.Second); err != nil {
+				break
+			}
+			continue
+		}
+		if current.Identity != i.Identity || current.Repo != i.Repo || current.Workspace != i.Workspace ||
+			current.Author != i.Author || current.Publisher != i.Publisher {
+			return errors.New("supervisor identity changed")
+		}
+		if _, err := grantHistory(grants, ""); err != nil {
+			return err
+		}
+		for _, g := range grants {
+			r := running[g.Policy.GrantID]
+			if r != nil && (!allowed(g.Dir, g.Policy) || taskLimitReached(g.Policy, g.Journal)) {
+				r.journal = g.Journal
+				delete(running, g.Policy.GrantID)
+				if err := r.close(errStopped, taskLimitReached(g.Policy, g.Journal)); err != nil {
+					return err
+				}
+			}
+		}
+		worked, active, err := supervisorPass(ctx, grants, &next, cycle)
+		if errors.Is(err, errStopped) && ctx.Err() != nil {
+			break
+		}
+		if errors.Is(err, errPollUnavailable) && ctx.Err() == nil {
+			failures++
+			if failures >= 3 {
+				return err
+			}
+			if err := waitForRead(ctx, pollDelay(failures-1, rand.IntN(6))); err != nil {
+				break
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		failures = 0
+		if worked {
+			idle = 0
+			continue
+		}
+		delay := 5 * time.Second // local enrollment check; no remote call without an active grant
+		if active {
+			delay = pollDelay(idle, rand.IntN(6))
+			idle = min(idle+1, 2)
+		}
+		if err := waitForRead(ctx, delay); err != nil {
+			break
+		}
+	}
+	_, grants, err = snapshotInventory(root)
+	if err != nil {
+		return err
+	}
+	_, err = grantHistory(grants, "")
+	return err
+}
+
+func supervisorStatus(root string) error {
+	i, grants, err := snapshotInventory(root)
+	if err != nil {
+		return err
+	}
+	lifecycle, err := readLifecycle(root, i.Identity)
+	if err != nil {
+		return err
+	}
+	_, blocked := grantHistory(grants, "")
+	rows := make([]map[string]any, 0, len(grants))
+	for _, g := range grants {
+		p, j := g.Policy, g.Journal
+		journalSHA, err := grantJournalDigest(g)
+		if err != nil {
+			return err
+		}
+		rows = append(rows, map[string]any{
+			"grant_id": p.GrantID, "issue": p.Issue, "policy_sha256": j.PolicySHA,
+			"expires_at": p.Expires, "authorization_gate_open": allowed(g.Dir, p) && !taskLimitReached(p, j),
+			"abandoned_unknown": g.Abandoned, "journal_sha256": journalSHA,
+			"max_tasks": p.MaxTasks, "reserved": len(j.Records), "profile_names": profileNames(p),
+			"approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches,
+			"after_comment_id": p.After, "live_status": j.Status, "execution_evidence": summarizeExecution(j),
+		})
+	}
+	lockStatus := "locked_or_unavailable"
+	if lock, err := lockState(root); err == nil {
+		lockStatus = "idle"
+		lock.Close()
+	}
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{
+		"repo": i.Repo, "identity": i.Identity, "grants": rows, "lifecycle": lifecycle,
+		"grant_capacity": maxGrants, "grant_slots_remaining": maxGrants - len(grants),
+		"lock": lockStatus, "stopped": supervisorStopped(root), "admission_blocked_by_history": blocked != nil,
+		"state_persistence_verified": false, "remaining_worker_processes": nil,
+	})
+}
+
+func revokeGrant(root, id string) error {
+	_, grants, err := snapshotInventory(root)
+	if err != nil {
+		return err
+	}
+	for _, g := range grants {
+		if g.Policy.GrantID == id {
+			return stopState(g.Dir)
+		}
+	}
+	return errors.New("unknown grant")
+}
+
+// Owner recovery is local and explicit. It never clears grant revocation,
+// unresolved records or replay history; preserve the old lifecycle first.
+func recoverSupervisor(root string) error {
+	containerLock, err := lockDispatcher()
+	if err != nil {
+		return err
+	}
+	defer containerLock.Close()
+	lock, err := lockState(root)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	i, grants, err := snapshotInventory(root)
+	if err != nil {
+		return err
+	}
+	if _, err := grantHistory(grants, ""); err != nil {
+		return err
+	}
+	old, err := readLifecycle(root, i.Identity)
+	if err != nil {
+		return err
+	}
+	id, err := randomGrantID()
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(map[string]any{"previous": old, "stopped": supervisorStopped(root), "recovered_at": time.Now().UTC()})
+	if err != nil {
+		return err
+	}
+	if err := writeNew(filepath.Join(root, "recovery-"+id+".json"), data); err != nil {
+		return err
+	}
+	if old != nil {
+		old.Phase, old.EndedAt = "EXITED", time.Now().UTC()
+		if err := saveLifecycle(root, *old); err != nil {
+			return err
+		}
+	}
+	path := filepath.Join(root, "STOP")
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		if err := privateInfo(path, 0600, false); err != nil {
+			return err
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+		return syncDir(root)
+	}
+	return nil
+}
+
+func supervisorCLI(command, root, policy, grant, journalSHA string, wait time.Duration, detach, child bool) error {
+	if wait != 0 || (detach && command != "supervisor-start") || (child && command != "supervisor-run") {
+		return errors.New("unexpected supervisor arguments")
+	}
+	if command == "grant-abandon" {
+		if policy != "" || !grantIDRE.MatchString(grant) || len(journalSHA) != 64 {
+			return errors.New("grant identity and expected journal digest required")
+		}
+		return abandonGrant(root, grant, journalSHA)
+	}
+	if journalSHA != "" {
+		return errors.New("unexpected journal digest")
+	}
+	switch command {
+	case "supervisor-reconcile", "supervisor-publish":
+		if policy != "" || !grantIDRE.MatchString(grant) {
+			return errors.New("grant identity required")
+		}
+		return recoverGrantPublication(root, grant, command == "supervisor-publish")
+	case "supervisor-init", "grant-add":
+		if policy == "" || grant != "" {
+			return errors.New("local policy required")
+		}
+		p, err := readPolicyFile(policy)
+		if err != nil {
+			return err
+		}
+		var id string
+		if command == "supervisor-init" {
+			id, err = initSupervisor(root, p)
+		} else {
+			id, err = enrollGrant(root, p)
+		}
+		if err == nil {
+			fmt.Println("GRANT_ID=" + id)
+		}
+		return err
+	case "grant-revoke":
+		if policy != "" || !grantIDRE.MatchString(grant) {
+			return errors.New("grant identity required")
+		}
+		return revokeGrant(root, grant)
+	}
+	if policy != "" || grant != "" {
+		return errors.New("unexpected supervisor parameters")
+	}
+	switch command {
+	case "supervisor-start":
+		return startSupervisor(root, detach)
+	case "supervisor-run":
+		if child {
+			h, err := inheritedHandshake()
+			if err != nil {
+				return err
+			}
+			defer h.close()
+			return runSupervisor(root, h)
+		}
+		return runSupervisor(root, nil)
+	case "supervisor-status":
+		return supervisorStatus(root)
+	case "supervisor-stop":
+		return stopState(root)
+	case "supervisor-recover":
+		return recoverSupervisor(root)
+	}
+	return errors.New("unknown supervisor command")
+}

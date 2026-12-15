@@ -10,7 +10,21 @@ func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote,
 	return runObservedCycle(ctx, dir, p, j, api, launch, nil)
 }
 
-func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote, launch func(context.Context, Policy, Task) (Terminal, error), obs *liveObserver) (worked bool, runErr error) {
+func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote, launch func(context.Context, Policy, Task) (Terminal, error), obs *liveObserver) (bool, error) {
+	return runCycleWithHistory(ctx, dir, p, j, api, launch, obs, nil)
+}
+
+// Ordinary grant retirement must not turn a canceled pre-reservation read
+// into a supervisor-wide transport failure. Integrity and durable-write
+// errors are not passed through this helper.
+func admissionReadError(ctx context.Context, dir string, p Policy, err error) error {
+	if err != nil && p.GrantID != "" && (ctx.Err() != nil || !allowed(dir, p)) {
+		return errStopped
+	}
+	return err
+}
+
+func runCycleWithHistory(ctx context.Context, dir string, p Policy, j *Journal, api remote, launch func(context.Context, Policy, Task) (Terminal, error), obs *liveObserver, prior *replayHistory) (worked bool, runErr error) {
 	if ctx.Err() != nil || !allowed(dir, p) {
 		return false, errStopped
 	}
@@ -48,7 +62,7 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 	}
 	all, err := api.comments(ctx)
 	if err != nil {
-		return false, errPollUnavailable
+		return false, admissionReadError(ctx, dir, p, errPollUnavailable)
 	}
 	if err := verifyPublishedHistory(all, j, p); err != nil {
 		return false, err
@@ -60,11 +74,14 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 	if pending > 0 {
 		head, _, err = workspaceState(ctx, p)
 		if err != nil {
-			return false, err
+			return false, admissionReadError(ctx, dir, p, err)
 		}
 	}
+	if p.GrantID != "" && (ctx.Err() != nil || !allowed(dir, p)) {
+		return false, errStopped
+	}
 	before := len(j.Rejections)
-	t, err := selectTask(all, j, p, head, time.Now())
+	t, err := selectTaskWithHistory(all, j, p, head, time.Now(), prior)
 	if err != nil {
 		return false, err
 	}
@@ -75,7 +92,7 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 		}
 	}
 	if t == nil {
-		return false, obs.phase(ctx, j, "IDLE", nil, "")
+		return false, admissionReadError(ctx, dir, p, obs.phase(ctx, j, "IDLE", nil, ""))
 	}
 	if err := obs.healthy(); err != nil {
 		return false, err
@@ -83,11 +100,14 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 	c, err := api.fetch(ctx, t.CommentID)
 	if err != nil {
 		if readRetryable(err) && ctx.Err() == nil {
-			return false, errPollUnavailable
+			return false, admissionReadError(ctx, dir, p, errPollUnavailable)
 		}
-		return false, err
+		return false, admissionReadError(ctx, dir, p, err)
 	}
 	fresh, err := parseTask(c, p, head, time.Now())
+	if p.GrantID != "" && errors.Is(err, errStopped) {
+		return false, errStopped
+	}
 	if err != nil || fresh != *t {
 		return false, errors.New("task changed before launch")
 	}
@@ -103,7 +123,7 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 			return false, err
 		}
 		if !ready {
-			return false, obs.phase(ctx, j, "IDLE", nil, "")
+			return false, admissionReadError(ctx, dir, p, obs.phase(ctx, j, "IDLE", nil, ""))
 		}
 	}
 	if ctx.Err() != nil || !allowed(dir, p) {

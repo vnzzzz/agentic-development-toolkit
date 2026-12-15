@@ -15,6 +15,13 @@ import (
 // does not configure or elevate the user's ordinary Codex installation.
 // The operator must audit effective project/user/managed configuration.
 func validateCodexProfile(p Policy, s ExecutionProfile) error {
+	if err := validateCodexProfileShape(p, s); err != nil {
+		return err
+	}
+	return validateCodexProfileEnvironment(s)
+}
+
+func validateCodexProfileShape(p Policy, s ExecutionProfile) error {
 	if !validAgentSelection(s.Model, s.Effort) {
 		return errors.New("invalid agent model or effort")
 	}
@@ -24,16 +31,23 @@ func validateCodexProfile(p Policy, s ExecutionProfile) error {
 		!filepath.IsAbs(s.CodexExecutable) || filepath.Clean(s.CodexExecutable) != s.CodexExecutable {
 		return errors.New("invalid Codex development bounds")
 	}
+	if !filepath.IsAbs(s.CodexHome) || filepath.Clean(s.CodexHome) != s.CodexHome {
+		return errors.New("canonical private Codex home required")
+	}
+	rel, err := filepath.Rel(p.Workspace, s.CodexHome)
+	if err != nil || (rel != ".." && !startsOutside(rel)) {
+		return errors.New("Codex home must be outside workspace")
+	}
+	return nil
+}
+
+func validateCodexProfileEnvironment(s ExecutionProfile) error {
 	info, err := os.Stat(s.CodexExecutable)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 		return errors.New("invalid trusted Codex executable")
 	}
 	if err := canonicalDir(s.CodexHome); err != nil {
 		return errors.New("canonical private Codex home required")
-	}
-	rel, err := filepath.Rel(p.Workspace, s.CodexHome)
-	if err != nil || (rel != ".." && !startsOutside(rel)) {
-		return errors.New("Codex home must be outside workspace")
 	}
 	return nil
 }

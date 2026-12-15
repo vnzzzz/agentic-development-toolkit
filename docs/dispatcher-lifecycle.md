@@ -25,7 +25,7 @@ agent-dispatcher inspect --state /absolute/new-state
 - `check-policy` performs static validation and a bounded synthetic scanner preflight. It creates no state and does not audit credentials or effective CLI settings. `init` performs static validation only.
 - `start` launches in the configured workspace through the existing App wrapper, repeating scanner preflight before task admission. Startup itself does not fetch or create a worktree.
 - Foreground is the default. For a bounded worktree session with explicitly approved finite task count and expiry, choose `--detach`. The wait flag limits polling, not execution of a task started near its end; policy expiry applies independently. Without wait, run handles at most one task or pending publication.
-- `status` exposes journal metadata and `inspect` exposes the state described below. Neither prints task/result text.
+- `status` exposes journal metadata and `inspect` exposes the state described below. Neither prints task/result text. In the 2.2.0 source, `status` validates retained policy/journal integrity without requiring the original workspace, executables or agent homes; this is historical evidence, not execution readiness.
 
 ```sh
 # Alternative to foreground start for an initialized session
@@ -35,6 +35,25 @@ agent-dispatcher stop --state /absolute/new-state
 ```
 
 `stop` sets the permanent local STOP latch. Expiry, stop and signal cancel the process group. Remote cancellation is not implemented; detached descendants are not guaranteed stopped.
+
+## Managed supervisor (2.2.0 source candidate)
+
+The opt-in supervisor keeps one execution process per container/UID across finite local grants in the same repository, workspace and App identity. Use the dedicated persistent volume described below. A grant is an existing bounded worktree policy with `state_storage: "persistent"`; its locally assigned ID, policy digest, route and retained journal bind execution. Set `live_status: true` to expose the grant ID in its existing status comment. The coordinator can switch among enrolled Issue/branch/profile scopes without starting another process. A single explicitly approved coordination Issue can carry tasks for multiple work items; separate PR publication scope is still required. No remote grant creation or extension.
+
+```sh
+# Initial local approval; use a fresh private root on the actual mount.
+agent-dispatcher supervisor-init --state /absolute/supervisor --policy /private/first-policy.json
+agent-dispatcher supervisor-start --state /absolute/supervisor --detach
+agent-dispatcher supervisor-status --state /absolute/supervisor
+# Explicit additional local authorization; no process restart.
+agent-dispatcher grant-add --state /absolute/supervisor --policy /private/next-policy.json
+```
+
+An operator may explicitly configure the start command as a consumer `postStartCommand` after initialization and review. Repeated start does not launch a second process when its execution lock is held and the lifecycle snapshot is ACTIVE. A lock/snapshot is not proof of liveness. No Feature default hook is installed; a stale STARTING/ACTIVE or HALTED snapshot requires explicit recovery. A grant's expiry/revocation/exhaustion stops admission under that grant, not the supervisor. With no eligible grant, it checks local enrollment only. The finite grant count, task caps and deadlines bound authorization; they are not OS CPU/RSS/disk quotas.
+
+`grant-revoke --state ROOT --grant ID` permanently stops that grant; `supervisor-stop --state ROOT` stops the supervisor and all admission. `supervisor-status` exposes authorization gates, lifecycle, lock and history metadata, not task text. An unresolved record blocks new admission across the root. In an explicitly authenticated App session in the configured workspace, `supervisor-reconcile --state ROOT --grant ID` reads back an existing status creation, result POST or PR advance intent only (the original worker, scanner and agent home are not required; the configured workspace and repository-scoped App read access are); `supervisor-publish` is a separate explicit action for an existing READY record under a still-active grant. Neither launches a worker or repeats a push. If readback cannot establish the outcome, preserve the evidence: after revocation and Owner review, `grant-abandon --state ROOT --grant ID --journal-sha256 HASH` records retirement of the exact journal with unknown effects, never erasing the task identities. `supervisor-recover --state ROOT` requires exclusive locks and no unacknowledged unresolved records; records prior lifecycle before clearing the root STOP latch and does not start a process.
+
+The inventory, policies and journals are retained together. Missing, unregistered or inconsistent grant state blocks execution. This candidate retains up to 32 grants in one root and does not automatically archive/delete journals or worktrees. Do not replace the root to bypass replay or uncertainty; safe long-term archival and resource measurements are acceptance work. Retained historical state is evidence, not renewed authorization.
 
 ## State storage and recovery
 

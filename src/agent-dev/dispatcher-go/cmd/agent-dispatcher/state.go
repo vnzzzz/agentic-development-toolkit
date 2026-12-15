@@ -199,6 +199,22 @@ func initState(dir string, p Policy) error {
 }
 
 func loadState(dir string) (Policy, *Journal, error) {
+	p, j, err := loadHistory(dir)
+	if err != nil {
+		return p, nil, err
+	}
+	if p.GrantID != "" {
+		return p, nil, errors.New("managed grant requires supervisor")
+	}
+	if err := validatePolicyEnvironment(p); err != nil {
+		return p, nil, err
+	}
+	return p, j, nil
+}
+
+// History is evidence, never execution authority. Keep the full journal
+// integrity checks even when a grant's runtime no longer exists.
+func loadHistory(dir string) (Policy, *Journal, error) {
 	var p Policy
 	var j Journal
 	if err := canonicalDir(dir); err != nil {
@@ -211,7 +227,7 @@ func loadState(dir string) (Policy, *Journal, error) {
 	if err = decodeStrict(raw, &p); err != nil {
 		return p, nil, err
 	}
-	if err = validatePolicy(p, dir); err != nil {
+	if err = validatePolicyShape(p, dir); err != nil {
 		return p, nil, err
 	}
 	data, err := readPrivate(filepath.Join(dir, "journal.json"), maxState)
@@ -287,11 +303,17 @@ func loadState(dir string) (Policy, *Journal, error) {
 	return p, &j, nil
 }
 
+var errDispatcherLocked = errors.New("dispatcher already active or lock unavailable")
+
 func lockState(dir string) (*os.File, error) {
+	return lockNamedState(dir, "lock")
+}
+
+func lockNamedState(dir, name string) (*os.File, error) {
 	if err := canonicalDir(dir); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, "lock")
+	path := filepath.Join(dir, name)
 	if err := privateInfo(path, 0600, false); err != nil {
 		return nil, err
 	}
@@ -302,6 +324,9 @@ func lockState(dir string) (*os.File, error) {
 	f := os.NewFile(uintptr(fd), path)
 	if err = syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errDispatcherLocked
+		}
 		return nil, errors.New("dispatcher already active or lock unavailable")
 	}
 	return f, nil
@@ -320,7 +345,19 @@ func stopState(dir string) error {
 
 func allowed(dir string, p Policy) bool {
 	_, err := os.Lstat(filepath.Join(dir, "STOP"))
-	return errors.Is(err, os.ErrNotExist) && time.Now().Before(p.Expires)
+	if !errors.Is(err, os.ErrNotExist) || !time.Now().Before(p.Expires) {
+		return false
+	}
+	// Apply the supervisor STOP gate at the final launch and publication
+	// checks as well as at the polling boundary.
+	if p.GrantID != "" {
+		if filepath.Base(dir) != "grant-"+p.GrantID {
+			return false
+		}
+		_, err = os.Lstat(filepath.Join(filepath.Dir(dir), "STOP"))
+		return errors.Is(err, os.ErrNotExist)
+	}
+	return true
 }
 
 func transition(dir string, j *Journal, r Record) error {

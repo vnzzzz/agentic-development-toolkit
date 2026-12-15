@@ -43,6 +43,12 @@ func (g github) call(ctx context.Context, purpose string, input []byte, out any,
 }
 
 func (g github) verify(ctx context.Context) error {
+	return g.verifyScope(ctx, true)
+}
+
+// Explicit readback needs repository-scoped read access, not an effective
+// write-permission probe. Execution keeps the original full preflight.
+func (g github) verifyScope(ctx context.Context, write bool) error {
 	p := g.p
 	if os.Getenv("AGENT_GITHUB_PROFILE") != "dispatcher" ||
 		os.Getenv("AGENT_GITHUB_REPOSITORY") != p.Repo ||
@@ -57,12 +63,14 @@ func (g github) verify(ctx context.Context) error {
 	}
 	// Require the scoped-helper contract even for validation-only sessions.
 	// Never fall back to an older helper or an unscoped token.
-	if p.PRPublication != nil {
-		if err := verifyPublicationPermissions(ctx, p); err != nil {
+	if write {
+		if p.PRPublication != nil {
+			if err := verifyPublicationPermissions(ctx, p); err != nil {
+				return err
+			}
+		} else if err := verifyCommentPermissions(ctx, p); err != nil {
 			return err
 		}
-	} else if err := verifyCommentPermissions(ctx, p); err != nil {
-		return err
 	}
 	var scope struct {
 		Count int `json:"total_count"`

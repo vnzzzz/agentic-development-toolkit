@@ -156,6 +156,65 @@ scanner_version=$("$scanner" version)
     echo "ERROR: stopped Dispatcher accepted execution" >&2
     exit 1
   fi
+  # Exercise the installed supervisor CLI without any real App credentials.
+  # All grants are revoked before starting the synthetic idle process, so
+  # this covers local lifecycle/STOP only, not authenticated task execution.
+  jq '.state_storage = "persistent"' "$probe/command.json" > "$probe/grant.json"
+  root="$probe/supervisor"
+  first=$(agent-dispatcher supervisor-init --state "$root" --policy "$probe/grant.json")
+  first=${first#GRANT_ID=}
+  [[ $first =~ ^[0-9a-f]{32}$ && $(stat -c %a "$root") == 700 ]]
+  jq '.issue = 2' "$probe/grant.json" > "$probe/next-grant.json"
+  second=$(agent-dispatcher grant-add --state "$root" --policy "$probe/next-grant.json")
+  second=${second#GRANT_ID=}
+  [[ $second =~ ^[0-9a-f]{32}$ && $first != "$second" ]]
+  agent-dispatcher supervisor-status --state "$root" | jq -e --arg first "$first" --arg second "$second" '
+    .repo == "example/repo" and .lock == "idle"
+    and [.grants[].grant_id] == [$first, $second]
+    and all(.grants[]; .authorization_gate_open and .reserved == 0)
+  ' >/dev/null
+  # A managed grant must not run through the old session entrypoint.
+  if agent-dispatcher run --state "$root/grant-$first" >/dev/null 2>&1; then
+    echo "ERROR: managed grant accepted legacy execution" >&2
+    exit 1
+  fi
+  if launch_output=$(GH_TOKEN=fixture-not-a-token agent-dispatcher supervisor-start --state "$root" 2>&1); then
+    echo "ERROR: supervisor accepted ambient credentials" >&2
+    exit 1
+  fi
+  grep -Fq 'ambient GitHub credential is set in GH_TOKEN' <<<"$launch_output"
+  agent-dispatcher grant-revoke --state "$root" --grant "$first"
+  agent-dispatcher grant-revoke --state "$root" --grant "$second"
+  env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN \
+    AGENT_GITHUB_PROFILE=dispatcher AGENT_GITHUB_REPOSITORY=example/repo \
+    AGENT_GITHUB_BOT_ID=2 'AGENT_GITHUB_BOT_LOGIN=fixture[bot]' \
+    timeout 20s agent-dispatcher supervisor-run --state "$root" &
+  supervisor_pid=$!
+  # Wait only for the local lifecycle snapshot; no external service.
+  ready=0
+  for _ in $(seq 1 50); do
+    if agent-dispatcher supervisor-status --state "$root" | jq -e '
+      .lifecycle.phase == "ACTIVE" and .lock == "locked_or_unavailable"
+      and all(.grants[]; (.authorization_gate_open | not))
+    ' >/dev/null; then
+      ready=1
+      break
+    fi
+    sleep 0.1
+  done
+  [[ $ready == 1 ]]
+  agent-dispatcher supervisor-stop --state "$root"
+  wait "$supervisor_pid"
+  agent-dispatcher supervisor-status --state "$root" | jq -e '
+    .stopped and .lock == "idle" and .lifecycle.phase == "EXITED"
+    and .lifecycle.transport.attempts == 0
+    and all(.grants[]; .reserved == 0 and (.authorization_gate_open | not))
+  ' >/dev/null
+  agent-dispatcher supervisor-recover --state "$root"
+  agent-dispatcher supervisor-status --state "$root" | jq -e '
+    (.stopped | not) and .lock == "idle"
+    and all(.grants[]; (.authorization_gate_open | not))
+  ' >/dev/null
 )
 
 export AGENT_GITHUB_API_URL=https://example.invalid

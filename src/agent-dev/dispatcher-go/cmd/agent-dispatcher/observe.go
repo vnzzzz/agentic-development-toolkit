@@ -47,6 +47,7 @@ func validateStatusBinding(p Policy, b *StatusBinding) error {
 
 type statusSnapshot struct {
 	Version         int    `json:"version"`
+	GrantID         string `json:"grant_id,omitempty"`
 	Language        string `json:"collaboration_language,omitempty"`
 	Repo            string `json:"repo"`
 	Issue           int64  `json:"issue"`
@@ -96,7 +97,7 @@ func statusIdentity(c Comment, p Policy, s statusSnapshot) bool {
 	got, err := parseStatus(c.Body)
 	return err == nil && c.ID > p.After && c.User.ID == p.Publisher && c.IssueURL == issueURL(p) &&
 		c.Created != "" && c.Updated != "" &&
-		got.Version == 2 && got.Language == s.Language && got.Repo == s.Repo && got.Issue == s.Issue &&
+		got.Version == 2 && got.GrantID == s.GrantID && got.Language == s.Language && got.Repo == s.Repo && got.Issue == s.Issue &&
 		got.SessionID == s.SessionID && got.PolicySHA == s.PolicySHA
 }
 
@@ -135,6 +136,12 @@ type liveObserver struct {
 
 func nowStamp() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 
+func initialStatusSnapshot(p Policy, j *Journal) statusSnapshot {
+	return statusSnapshot{Version: 2, GrantID: p.GrantID, Language: p.CollaborationLanguage, Repo: p.Repo, Issue: p.Issue, SessionID: j.Status.SessionID,
+		PolicySHA: j.PolicySHA, Phase: "STARTING", HeartbeatAt: nowStamp(),
+		PolicyExpiresAt: p.Expires.UTC().Format(time.RFC3339), MaxTasks: p.MaxTasks}
+}
+
 func openLiveObserver(ctx context.Context, dir string, p Policy, j *Journal, api statusRemote) (*liveObserver, error) {
 	if !p.LiveStatus {
 		return nil, nil
@@ -143,9 +150,7 @@ func openLiveObserver(ctx context.Context, dir string, p Policy, j *Journal, api
 		return nil, err
 	}
 	b := j.Status
-	s := statusSnapshot{Version: 2, Language: p.CollaborationLanguage, Repo: p.Repo, Issue: p.Issue, SessionID: b.SessionID,
-		PolicySHA: j.PolicySHA, Phase: "STARTING", HeartbeatAt: nowStamp(),
-		PolicyExpiresAt: p.Expires.UTC().Format(time.RFC3339), MaxTasks: p.MaxTasks}
+	s := initialStatusSnapshot(p, j)
 	all, err := api.comments(ctx)
 	if err != nil {
 		return nil, errStatusUnavailable

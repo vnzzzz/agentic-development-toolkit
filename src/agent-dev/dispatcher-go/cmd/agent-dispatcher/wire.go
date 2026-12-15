@@ -69,6 +69,26 @@ func issueURL(p Policy) string {
 	return "https://api.github.com/repos/" + p.Repo + "/issues/" + decimal(p.Issue)
 }
 
+// Managed tasks name an immutable local grant. Other generations on the
+// same Issue are not candidates, even when they are still unexpired.
+func taskForPolicy(c Comment, p Policy) bool {
+	if !strings.HasPrefix(c.Body, taskMarker) {
+		return false
+	}
+	if p.GrantID == "" {
+		return true
+	}
+	if len(c.Body) > 16000 {
+		return false
+	}
+	metadata, _, err := splitComment(c.Body, taskMarker)
+	if err != nil {
+		return false
+	}
+	m, err := protocol.DecodeFlat(metadata)
+	return err == nil && m["grant_id"] == p.GrantID
+}
+
 func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	var t Task
 	if c.ID <= p.After || c.User.ID != p.Author || c.IssueURL != issueURL(p) ||
@@ -90,6 +110,12 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	// decoded object has the wrong field count. Never accept that schema.
 	t.ID, _ = m["task_id"].(string)
 	expectedFields := 8
+	if p.GrantID != "" {
+		expectedFields++
+		if m["grant_id"] != p.GrantID {
+			return t, errors.New("task outside grant")
+		}
+	}
 	if len(p.ApprovedBranches) != 0 {
 		expectedFields++
 	}

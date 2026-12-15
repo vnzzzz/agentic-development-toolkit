@@ -107,6 +107,8 @@ func cli(args []string) error {
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	dir := fs.String("state", "", "absolute private state directory")
 	policy := fs.String("policy", "", "local policy JSON (check-policy or init)")
+	grant := fs.String("grant", "", "managed grant identity")
+	journalSHA := fs.String("journal-sha256", "", "expected journal digest for owner abandonment")
 	wait := fs.Duration("wait", 0, "bounded queue polling window, max 24h (start or run)")
 	detach := fs.Bool("detach", false, "explicit detached start of bounded worktree session")
 	child := fs.Bool("detached-child", false, "internal startup handshake")
@@ -115,6 +117,12 @@ func cli(args []string) error {
 	}
 	if *dir == "" || fs.NArg() != 0 || *wait < 0 || *wait > 24*time.Hour {
 		return errors.New("invalid arguments")
+	}
+	if strings.HasPrefix(args[0], "supervisor-") || strings.HasPrefix(args[0], "grant-") {
+		return supervisorCLI(args[0], *dir, *policy, *grant, *journalSHA, *wait, *detach, *child)
+	}
+	if *grant != "" || *journalSHA != "" {
+		return errors.New("unexpected grant identity")
 	}
 	if (*detach && args[0] != "start") || (*child && args[0] != "run") {
 		return errors.New("unexpected lifecycle arguments")
@@ -127,6 +135,9 @@ func cli(args []string) error {
 		p, err := readPolicyFile(*policy)
 		if err != nil {
 			return err
+		}
+		if p.GrantID != "" {
+			return errors.New("grant identity is assigned by local enrollment")
 		}
 		if args[0] == "check-policy" {
 			if err := checkPolicy(*dir, p); err != nil {
@@ -205,7 +216,7 @@ func cli(args []string) error {
 		if *policy != "" || *wait != 0 {
 			return errors.New("unexpected parameters")
 		}
-		_, j, err := loadState(*dir)
+		_, j, err := loadHistory(*dir)
 		if err != nil {
 			return err
 		}

@@ -66,6 +66,7 @@ type fakeRemote struct {
 	p         Policy
 	list      []Comment
 	posts     int
+	postBase  int64
 	lost      bool
 	committed bool
 }
@@ -81,7 +82,11 @@ func (f *fakeRemote) fetch(_ context.Context, id int64) (Comment, error) {
 }
 func (f *fakeRemote) post(_ context.Context, b string) (Comment, error) {
 	f.posts++
-	c := Comment{ID: 199 + int64(f.posts), Body: b, IssueURL: issueURL(f.p), Created: "x", Updated: "x"}
+	base := f.postBase
+	if base == 0 {
+		base = 199
+	}
+	c := Comment{ID: base + int64(f.posts), Body: b, IssueURL: issueURL(f.p), Created: "x", Updated: "x"}
 	c.User.ID = f.p.Publisher
 	if !f.lost || f.committed {
 		f.list = append(f.list, c)

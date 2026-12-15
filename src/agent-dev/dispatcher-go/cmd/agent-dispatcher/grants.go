@@ -31,9 +31,10 @@ type grantInventory struct {
 }
 
 type retainedGrant struct {
-	Dir     string
-	Policy  Policy
-	Journal *Journal
+	Dir       string
+	Policy    Policy
+	Journal   *Journal
+	Abandoned bool
 }
 
 func randomGrantID() (string, error) {
@@ -78,7 +79,12 @@ func readInventory(root string) (grantInventory, []retainedGrant, error) {
 		if err != nil || p.GrantID != entry.ID || !i.matches(p) || j.PolicySHA != entry.PolicySHA {
 			return i, nil, errors.New("retained grant missing, invalid or changed")
 		}
-		grants = append(grants, retainedGrant{Dir: dir, Policy: p, Journal: j})
+		g := retainedGrant{Dir: dir, Policy: p, Journal: j}
+		g.Abandoned, err = readGrantAbandonment(g)
+		if err != nil {
+			return i, nil, err
+		}
+		grants = append(grants, g)
 	}
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -223,15 +229,20 @@ func grantHistory(grants []retainedGrant, current string) (*replayHistory, error
 			}
 			return nil
 		}
-		if g.Journal.Status != nil && g.Journal.Status.Intent && g.Journal.Status.CommentID == 0 {
+		if !g.Abandoned && g.Journal.Status != nil && g.Journal.Status.Intent && g.Journal.Status.CommentID == 0 {
 			return nil, errors.New("unresolved live status creation; owner review required")
 		}
 		for _, r := range g.Journal.Records {
-			if r.State != "PUBLISHED" {
+			if r.State != "PUBLISHED" && !g.Abandoned {
 				return nil, errors.New("unresolved grant execution; owner review required")
 			}
 			if err := add(r.TaskID, r.CommentID); err != nil {
 				return nil, err
+			}
+			if r.RemoteID > 0 {
+				if err := add("", r.RemoteID); err != nil {
+					return nil, err
+				}
 			}
 		}
 		for _, r := range g.Journal.Rejections {

@@ -303,6 +303,8 @@ func loadHistory(dir string) (Policy, *Journal, error) {
 	return p, &j, nil
 }
 
+var errDispatcherLocked = errors.New("dispatcher already active or lock unavailable")
+
 func lockState(dir string) (*os.File, error) {
 	return lockNamedState(dir, "lock")
 }
@@ -322,6 +324,9 @@ func lockNamedState(dir, name string) (*os.File, error) {
 	f := os.NewFile(uintptr(fd), path)
 	if err = syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errDispatcherLocked
+		}
 		return nil, errors.New("dispatcher already active or lock unavailable")
 	}
 	return f, nil

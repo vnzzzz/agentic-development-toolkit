@@ -57,11 +57,19 @@ func startSupervisor(root string, detach bool) error {
 	if err != nil {
 		return err
 	}
-	if err := supervisorReady(root, i, grants); err != nil {
+	lock, err := lockState(root)
+	if errors.Is(err, errDispatcherLocked) {
+		lifecycle, readErr := readLifecycle(root, i.Identity)
+		if readErr == nil && lifecycle != nil && lifecycle.Phase == "ACTIVE" && !supervisorStopped(root) {
+			fmt.Println("SUPERVISOR_ALREADY_LOCKED; inspect status; no new process started")
+			return nil
+		}
+	}
+	if err != nil {
 		return err
 	}
-	lock, err := lockState(root)
-	if err != nil {
+	defer lock.Close()
+	if err := supervisorReady(root, i, grants); err != nil {
 		return err
 	}
 	lock.Close()
@@ -254,18 +262,22 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 			r = &activeGrant{ctx: grantCtx, cancel: grantCancel, api: github{p: g.Policy, stats: stats}, journal: g.Journal}
 			// Keep the existing runtime, scanner and scoped App gates at
 			// activation of each new grant, not in the idle supervisor.
-			if err := scannerPreflight(grantCtx, g.Policy); err != nil {
+			retire := func(err error) (bool, error) {
 				grantCancel()
+				if !allowed(g.Dir, g.Policy) {
+					return false, errStopped
+				}
 				return false, err
 			}
+			if err := scannerPreflight(grantCtx, g.Policy); err != nil {
+				return retire(err)
+			}
 			if err := r.api.verify(grantCtx); err != nil {
-				grantCancel()
-				return false, err
+				return retire(err)
 			}
 			r.observer, err = openLiveObserver(grantCtx, g.Dir, g.Policy, g.Journal, r.api)
 			if err != nil {
-				grantCancel()
-				return false, err
+				return retire(err)
 			}
 			if r.observer != nil {
 				r.stopHeartbeat = r.observer.heartbeat(grantCtx)
@@ -362,9 +374,14 @@ func supervisorStatus(root string) error {
 	rows := make([]map[string]any, 0, len(grants))
 	for _, g := range grants {
 		p, j := g.Policy, g.Journal
+		journalSHA, err := grantJournalDigest(g)
+		if err != nil {
+			return err
+		}
 		rows = append(rows, map[string]any{
 			"grant_id": p.GrantID, "issue": p.Issue, "policy_sha256": j.PolicySHA,
-			"expires_at": p.Expires, "active": blocked == nil && allowed(g.Dir, p) && !taskLimitReached(p, j),
+			"expires_at": p.Expires, "authorization_gate_open": allowed(g.Dir, p) && !taskLimitReached(p, j),
+			"abandoned_unknown": g.Abandoned, "journal_sha256": journalSHA,
 			"max_tasks": p.MaxTasks, "reserved": len(j.Records), "profile_names": profileNames(p),
 			"approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches,
 			"after_comment_id": p.After, "live_status": j.Status, "execution_evidence": summarizeExecution(j),
@@ -377,7 +394,7 @@ func supervisorStatus(root string) error {
 	}
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{
 		"repo": i.Repo, "identity": i.Identity, "grants": rows, "lifecycle": lifecycle,
-		"lock": lockStatus, "stopped": supervisorStopped(root), "history_blocked": blocked != nil,
+		"lock": lockStatus, "stopped": supervisorStopped(root), "admission_blocked_by_history": blocked != nil,
 		"state_persistence_verified": false, "remaining_worker_processes": nil,
 	})
 }
@@ -449,11 +466,25 @@ func recoverSupervisor(root string) error {
 	return nil
 }
 
-func supervisorCLI(command, root, policy, grant string, wait time.Duration, detach, child bool) error {
+func supervisorCLI(command, root, policy, grant, journalSHA string, wait time.Duration, detach, child bool) error {
 	if wait != 0 || (detach && command != "supervisor-start") || (child && command != "supervisor-run") {
 		return errors.New("unexpected supervisor arguments")
 	}
+	if command == "grant-abandon" {
+		if policy != "" || !grantIDRE.MatchString(grant) || len(journalSHA) != 64 {
+			return errors.New("grant identity and expected journal digest required")
+		}
+		return abandonGrant(root, grant, journalSHA)
+	}
+	if journalSHA != "" {
+		return errors.New("unexpected journal digest")
+	}
 	switch command {
+	case "supervisor-reconcile", "supervisor-publish":
+		if policy != "" || !grantIDRE.MatchString(grant) {
+			return errors.New("grant identity required")
+		}
+		return recoverGrantPublication(root, grant, command == "supervisor-publish")
 	case "supervisor-init", "grant-add":
 		if policy == "" || grant != "" {
 			return errors.New("local policy required")

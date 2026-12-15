@@ -29,8 +29,8 @@ func disclosedScope(p Policy) *statusScope {
 		return nil
 	}
 	s := &statusScope{
-		ApprovedHeads:    p.ApprovedHeads,
-		ApprovedBranches: p.ApprovedBranches,
+		ApprovedHeads:    append([]string(nil), p.ApprovedHeads...),
+		ApprovedBranches: append([]string(nil), p.ApprovedBranches...),
 		GrantBudget:      grantLifetimeBudget(p),
 		Publication:      p.PRPublication,
 	}

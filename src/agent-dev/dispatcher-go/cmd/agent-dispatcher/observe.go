@@ -47,28 +47,28 @@ func validateStatusBinding(p Policy, b *StatusBinding) error {
 }
 
 type statusSnapshot struct {
-	Version         int    `json:"version"`
-	GrantID         string `json:"grant_id,omitempty"`
-	Language        string `json:"collaboration_language,omitempty"`
-	Repo            string `json:"repo"`
-	Issue           int64  `json:"issue"`
-	SessionID       string `json:"session_id"`
-	PolicySHA       string `json:"policy_sha256"`
-	Phase           string `json:"phase"`
-	HeartbeatAt     string `json:"heartbeat_at"`
-	LastPollAt      string `json:"last_successful_poll_at,omitempty"`
-	Candidates      int    `json:"candidates_at_last_poll"`
-	TaskID          string `json:"task_id,omitempty"`
-	TaskCommentID   int64  `json:"task_comment_id,omitempty"`
-	TaskProfile     string `json:"task_profile,omitempty"`
-	BaseSHA         string `json:"base_sha,omitempty"`
-	StartedAt       string `json:"task_started_at,omitempty"`
-	MaxTasks        int    `json:"max_tasks"`
-	Published       int    `json:"published"`
-	Rejected        int    `json:"rejected"`
-	LastResult      int64  `json:"last_result_comment_id,omitempty"`
-	Reason          string `json:"reason,omitempty"`
-	PolicyExpiresAt string `json:"policy_expires_at"`
+	Version         int          `json:"version"`
+	GrantID         string       `json:"grant_id,omitempty"`
+	Language        string       `json:"collaboration_language,omitempty"`
+	Repo            string       `json:"repo"`
+	Issue           int64        `json:"issue"`
+	SessionID       string       `json:"session_id"`
+	PolicySHA       string       `json:"policy_sha256"`
+	Phase           string       `json:"phase"`
+	HeartbeatAt     string       `json:"heartbeat_at"`
+	LastPollAt      string       `json:"last_successful_poll_at,omitempty"`
+	Candidates      int          `json:"candidates_at_last_poll"`
+	TaskID          string       `json:"task_id,omitempty"`
+	TaskCommentID   int64        `json:"task_comment_id,omitempty"`
+	TaskProfile     string       `json:"task_profile,omitempty"`
+	BaseSHA         string       `json:"base_sha,omitempty"`
+	StartedAt       string       `json:"task_started_at,omitempty"`
+	MaxTasks        int          `json:"max_tasks"`
+	Published       int          `json:"published"`
+	Rejected        int          `json:"rejected"`
+	LastResult      int64        `json:"last_result_comment_id,omitempty"`
+	Reason          string       `json:"reason,omitempty"`
+	PolicyExpiresAt string       `json:"policy_expires_at"`
 	Scope           *statusScope `json:"scope,omitempty"`
 }
 
@@ -100,7 +100,8 @@ func statusIdentity(c Comment, p Policy, s statusSnapshot) bool {
 	return err == nil && c.ID > p.After && c.User.ID == p.Publisher && c.IssueURL == issueURL(p) &&
 		c.Created != "" && c.Updated != "" &&
 		got.Version == 2 && got.GrantID == s.GrantID && got.Language == s.Language && got.Repo == s.Repo && got.Issue == s.Issue &&
-		got.SessionID == s.SessionID && got.PolicySHA == s.PolicySHA && reflect.DeepEqual(got.Scope, s.Scope)
+		got.SessionID == s.SessionID && got.PolicySHA == s.PolicySHA && reflect.DeepEqual(got.Scope, s.Scope) &&
+		(s.Scope == nil || (got.MaxTasks == s.MaxTasks && got.PolicyExpiresAt == s.PolicyExpiresAt))
 }
 
 func findStatus(all []Comment, p Policy, binding *StatusBinding, s statusSnapshot) (int64, error) {

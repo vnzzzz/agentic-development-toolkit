@@ -101,3 +101,33 @@ func TestSupervisorActionAndGrantState(t *testing.T) {
 		}
 	}
 }
+
+func TestPublishedScopeOnManagedGrant(t *testing.T) {
+	root, p, _, _ := grantFixture(t)
+	p.Issue++
+	p.LiveStatus, p.PublishScope, p.ExecutionBudget = true, true, "grant"
+	if _, err := enrollGrant(root, p); err != nil {
+		t.Fatal(err)
+	}
+	_, grants, err := snapshotInventory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := grants[1]
+	api := &statusFixture{fakeRemote: &fakeRemote{p: g.Policy}}
+	o, err := openLiveObserver(context.Background(), g.Dir, g.Policy, g.Journal, api)
+	if err != nil || api.posts != 1 {
+		t.Fatal("scope status startup", err)
+	}
+	s, err := parseStatus(api.list[0].Body)
+	if err != nil || s.Scope == nil || !s.Scope.GrantBudget || !strings.Contains(scanLog(t, g.Policy.SecretScanner), "approved_heads") {
+		t.Fatal("scope was not published and scanned", err)
+	}
+	// A canonical but tampered advertised budget must not be overwritten.
+	s.MaxTasks++
+	api.list[0].Body, _ = s.body()
+	patches := api.patches
+	if err := o.beat(context.Background()); err == nil || api.patches != patches {
+		t.Fatal("tampered authorized budget accepted", err)
+	}
+}

@@ -15,11 +15,11 @@ func TestCommandDiagnosticGuidedRevalidation(t *testing.T) {
 	p.Profile = ""
 	p.Profiles = map[string]ExecutionProfile{
 		"check": {Mode: "command", Argv: []string{"/bin/sh", "-c"}, DiagnosticStdout: true, CommandVariants: map[string][]string{
-			"dependency": {`printf '%s' '{"version":1,"stage":"DEPENDENCIES","reason":"DEPENDENCY_MISSING"}'; exit 2`},
+			"dependency":   {`printf '%s' '{"version":1,"stage":"DEPENDENCIES","reason":"DEPENDENCY_MISSING"}'; exit 2`},
 			"precondition": {`printf '%s' '{"version":1,"stage":"PRECONDITIONS","reason":"PRECONDITION_FAILED"}'; exit 3`},
-			"missing": {"exit 4"},
-			"malformed": {`printf '%s' '{"version":1,"stage":"TEST","reason":"TEST_FAILED","path":"private-fixture-path"}'; exit 5`},
-			"ready": {`printf '%s' '{"version":1,"stage":"TEST","reason":"OK","passed":12,"failed":0}'`},
+			"missing":      {"exit 4"},
+			"malformed":    {`printf '%s' '{"version":1,"stage":"TEST","reason":"TEST_FAILED","path":"private-fixture-path"}'; exit 5`},
+			"ready":        {`printf '%s' '{"version":1,"stage":"TEST","reason":"OK","passed":12,"failed":0}'`},
 		}},
 	}
 	if _, err := enrollGrant(root, p); err != nil {

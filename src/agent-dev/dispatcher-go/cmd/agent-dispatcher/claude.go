@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 )
 
 func parseTerminal(data []byte) (Terminal, error) {
@@ -42,7 +41,7 @@ func claudeArgs(p Policy, t Task) ([]string, error) {
 	if err := validateProfile(p); err != nil {
 		return nil, err
 	}
-	if t.Profile != policyProfile(p) || t.Timeout < 1 || t.Timeout > profileSeconds(p) {
+	if t.Profile != policyProfile(p) || !validTaskTimeout(p, ExecutionProfile{Mode: policyProfile(p), MaxSeconds: p.MaxSeconds}, t.Timeout) {
 		return nil, errors.New("task outside local profile")
 	}
 	tools := "Read"
@@ -198,7 +197,7 @@ func executeClaude(ctx context.Context, p Policy, t Task, spec ExecutionProfile,
 	args, err := claudeArgs(worker, t)
 	if err == nil {
 		var data []byte
-		data, err = runCommand(ctx, time.Duration(t.Timeout)*time.Second, 16<<20, p.Workspace, claudeEnv(env, p.ClaudeConfigDir), nil, p.Claude, args...)
+		data, err = runCommand(ctx, workerTimeout(ctx, p, t), 16<<20, p.Workspace, claudeEnv(env, p.ClaudeConfigDir), nil, p.Claude, args...)
 		if err == nil {
 			err = verifyClaudeInit(data, claudeToolList(args))
 		}

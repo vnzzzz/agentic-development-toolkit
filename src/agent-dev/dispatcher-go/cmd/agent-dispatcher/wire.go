@@ -119,6 +119,16 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	if len(p.ApprovedBranches) != 0 {
 		expectedFields++
 	}
+	_, hasTimeout := m["timeout_seconds"]
+	_, hasExpiry := m["expires_at"]
+	if grantLifetimeBudget(p) {
+		if !hasTimeout {
+			expectedFields--
+		}
+		if !hasExpiry {
+			expectedFields--
+		}
+	}
 	if _, hiddenPrompt := m["prompt"]; hiddenPrompt || len(m) != expectedFields {
 		return t, errors.New("invalid task schema")
 	}
@@ -129,10 +139,22 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	// Require the priority field even if it is zero.
 	_, priorityOK := m["priority"].(int64)
 	spec, profileErr := resolveProfile(p, t.Profile)
-	t.Expires, err = time.Parse(time.RFC3339, s("expires_at"))
+	if grantLifetimeBudget(p) && !hasTimeout {
+		t.Timeout = profileTimeoutLimit(p, spec)
+	} else if t.Timeout < 1 {
+		return t, errors.New("invalid explicit task timeout")
+	}
+	if grantLifetimeBudget(p) && !hasExpiry {
+		t.Expires = p.Expires
+	} else {
+		t.Expires, err = time.Parse(time.RFC3339, s("expires_at"))
+	}
+	if grantLifetimeBudget(p) && t.Expires.After(p.Expires) {
+		return t, errors.New("task expiry outside grant lifetime")
+	}
 	if err != nil || n("version") != 3 || s("repo") != p.Repo || profileErr != nil ||
 		!idRE.MatchString(t.ID) || !shaRE.MatchString(t.BaseSHA) ||
-		!priorityOK || t.Priority < 0 || t.Priority > 100 || t.Timeout < 1 || t.Timeout > spec.seconds() ||
+		!priorityOK || t.Priority < 0 || t.Priority > 100 || !validTaskTimeout(p, spec, t.Timeout) ||
 		(spec.Mode == "command" && t.Prompt != commandPrompt(t)) ||
 		len(t.Prompt) > 4000 || strings.TrimSpace(t.Prompt) == "" ||
 		strings.HasPrefix(strings.TrimSpace(t.Prompt), "/") || strings.ContainsRune(t.Prompt, 0) {
@@ -148,6 +170,23 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	if p.PRPublication != nil && spec.Mode == "goal-development" &&
 		(!p.PRPublication.allowsProfile(t.Profile) || t.Branch != p.PRPublication.Branch) {
 		return t, errors.New("development task outside bound PR")
+	}
+	if grantLifetimeBudget(p) {
+		for key := range m {
+			switch key {
+			case "version", "task_id", "repo", "profile", "base_sha", "priority", "timeout_seconds", "expires_at":
+			case "grant_id":
+				if p.GrantID == "" {
+					return t, errors.New("unexpected grant field")
+				}
+			case "branch":
+				if len(p.ApprovedBranches) == 0 {
+					return t, errors.New("unexpected branch field")
+				}
+			default:
+				return t, errors.New("unknown task field")
+			}
+		}
 	}
 	if len(p.ApprovedBranches) != 0 {
 		if !approvedBranch(p, t.Branch) {

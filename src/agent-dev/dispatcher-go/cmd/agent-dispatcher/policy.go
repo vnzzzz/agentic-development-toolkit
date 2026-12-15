@@ -34,6 +34,7 @@ type Policy struct {
 	LiveStatus            bool                        `json:"live_status,omitempty"`
 	PRPublication         *PRPublication              `json:"pr_publication,omitempty"`
 	PreparationSeconds    int64                       `json:"preparation_seconds,omitempty"`
+	ExecutionBudget       string                      `json:"execution_budget,omitempty"`
 	// Operator declaration, not proof of a persistent mount. Empty is legacy/unknown.
 	StateStorage string `json:"state_storage,omitempty"`
 	// Dedicated, operator-provisioned Claude configuration directory for the
@@ -72,6 +73,9 @@ func validatePolicyShape(p Policy, dir string) error {
 	}
 	if p.PreparationSeconds < 0 || p.PreparationSeconds > 300 || (p.PreparationSeconds != 0 && !sessionMode(p)) {
 		return errors.New("invalid preparation budget")
+	}
+	if p.ExecutionBudget != "" && (p.ExecutionBudget != "grant" || !sessionMode(p)) {
+		return errors.New("grant lifetime budget requires bounded worktree session")
 	}
 	if p.LiveStatus && !sessionMode(p) {
 		return errors.New("live status requires bounded worktree session")

@@ -24,7 +24,7 @@ func execute(ctx context.Context, p Policy, t Task) (Terminal, error) {
 		return Terminal{}, errors.New("workspace changed before launch")
 	}
 	spec, err := resolveProfile(p, t.Profile)
-	if err != nil || t.Timeout < 1 || t.Timeout > spec.seconds() {
+	if err != nil || !validTaskTimeout(p, spec, t.Timeout) {
 		return Terminal{}, errors.New("task outside local profile")
 	}
 	env, err := profileEnv(p.Workspace, spec.SourcePath)

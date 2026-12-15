@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 // Explicit opt-in local executable and dedicated private Codex home. This
@@ -26,7 +25,7 @@ func validateCodexProfileShape(p Policy, s ExecutionProfile) error {
 		return errors.New("invalid agent model or effort")
 	}
 	if s.Agent != "codex" || s.Mode != "goal-development" || validateWritePaths(s.WritePaths) != nil ||
-		s.MaxSeconds < 1 || s.MaxSeconds > 14400 ||
+		!validProfileMax(p, s.MaxSeconds) ||
 		len(s.ValidationCommands) != 0 || len(s.Argv) != 0 || s.SourcePath != "" ||
 		!filepath.IsAbs(s.CodexExecutable) || filepath.Clean(s.CodexExecutable) != s.CodexExecutable {
 		return errors.New("invalid Codex development bounds")
@@ -76,7 +75,7 @@ func codexEnv(env []string, home string) []string {
 }
 
 func executeCodex(ctx context.Context, p Policy, t Task, s ExecutionProfile, env []string) (Terminal, error) {
-	if err := validateCodexProfile(p, s); err != nil || t.Timeout < 1 || t.Timeout > s.MaxSeconds {
+	if err := validateCodexProfile(p, s); err != nil || !validTaskTimeout(p, s, t.Timeout) {
 		return Terminal{}, errors.New("task outside local Codex profile")
 	}
 	// Never interpolate a remote prompt into flags or a shell command.
@@ -89,7 +88,7 @@ func executeCodex(ctx context.Context, p Policy, t Task, s ExecutionProfile, env
 	if p.CollaborationLanguage != "" {
 		prompt = reportLanguage(p.CollaborationLanguage) + "\n\n" + prompt
 	}
-	data, err := runCommand(ctx, time.Duration(t.Timeout)*time.Second, 16<<20,
+	data, err := runCommand(ctx, workerTimeout(ctx, p, t), 16<<20,
 		p.Workspace, codexEnv(env, s.CodexHome), []byte(prompt), s.CodexExecutable, codexArgs(s)...)
 	if err != nil {
 		return Terminal{}, err

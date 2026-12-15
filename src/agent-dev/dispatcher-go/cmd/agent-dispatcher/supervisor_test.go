@@ -25,7 +25,7 @@ func TestSupervisorPassSwitchesGrantsWithoutRestart(t *testing.T) {
 		}
 		for k, g := range grants {
 			if apis[g.Policy.GrantID] == nil {
-				apis[g.Policy.GrantID] = &fakeRemote{p: g.Policy, list: []Comment{grantComment(g.Policy, head, tasks[k], 101+int64(k))}}
+				apis[g.Policy.GrantID] = &fakeRemote{p: g.Policy, postBase: 199 + 10*int64(k), list: []Comment{grantComment(g.Policy, head, tasks[k], 101+int64(k))}}
 			}
 		}
 		worked, active, err := supervisorPass(context.Background(), grants, &next,

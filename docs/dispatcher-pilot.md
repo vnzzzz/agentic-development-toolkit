@@ -20,6 +20,8 @@ Only unedited structured comments from the configured author, after the local co
 
 The canonical task is human-readable Markdown. Begin with exactly one HTML comment: `<!-- agent-dispatch-task/v3`, a single-line flat JSON object, `-->`, then a blank line and the visible instruction. Metadata contains `version` (3), `task_id`, `repo`, `profile`, `base_sha`, `timeout_seconds`, `priority`, `expires_at` (plus `branch` only for branch scope). The visible body is the sole agent prompt. Hidden prompts, extra delimiters and legacy wire formats are not accepted. Hash the entire comment, including the Markdown; author, local authorization, expiry and exact SHA checks remain. Ordinary comments do not trigger execution. Start fresh journal v3 sessions; preserve retired sessions as evidence, never resume them.
 
+For the 2.2.0 managed-supervisor source candidate, the same v3 task metadata additionally requires exactly one `grant_id` (the locally assigned 32-character lowercase hexadecimal ID). The receiver considers only its matching grant; a task cannot confer or extend a grant. Legacy limited sessions retain their existing schema. The result's policy digest binds the immutable grant; retained task/comment identities prevent replay across grants. See [managed supervisor operations](dispatcher-lifecycle.md#managed-supervisor-220-source-candidate).
+
 ```markdown
 <!-- agent-dispatch-task/v3
 {"version":3,"task_id":"6b90c027-ea3c-4b82-96d7-121220260010","repo":"OWNER/REPO","profile":"goal-readonly","base_sha":"0000000000000000000000000000000000000000","timeout_seconds":60,"priority":50,"expires_at":"2000-01-01T00:00:00Z"}

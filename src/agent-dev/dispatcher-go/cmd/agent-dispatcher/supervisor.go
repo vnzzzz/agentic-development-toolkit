@@ -68,8 +68,8 @@ func startSupervisor(root string, detach bool) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
 	if err := supervisorReady(root, i, grants); err != nil {
+		lock.Close()
 		return err
 	}
 	lock.Close()
@@ -344,7 +344,7 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 			idle = 0
 			continue
 		}
-		delay := 2 * time.Second // local enrollment check; no remote call without an active grant
+		delay := 5 * time.Second // local enrollment check; no remote call without an active grant
 		if active {
 			delay = pollDelay(idle, rand.IntN(6))
 			idle = min(idle+1, 2)

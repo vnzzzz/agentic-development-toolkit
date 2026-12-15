@@ -194,7 +194,7 @@ scanner_version=$("$scanner" version)
   # supervisor-status probes the root lock and can race a nonblocking start.
   ready=0
   for _ in $(seq 1 100); do
-    if [[ -f "$root/lifecycle.json" ]] && jq -e '.phase == "ACTIVE"' "$root/lifecycle.json" >/dev/null; then
+    if [[ -f "$root/daemon.json" ]] && jq -e '.phase == "ACTIVE"' "$root/daemon.json" >/dev/null; then
       ready=1
       break
     fi

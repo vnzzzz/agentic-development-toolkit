@@ -190,19 +190,31 @@ scanner_version=$("$scanner" version)
     AGENT_GITHUB_BOT_ID=2 'AGENT_GITHUB_BOT_LOGIN=fixture[bot]' \
     timeout 20s agent-dispatcher supervisor-run --state "$root" &
   supervisor_pid=$!
-  # Wait only for the local lifecycle snapshot; no external service.
+  # Wait for ACTIVE without acquiring either supervisor/inventory lock.
+  # supervisor-status probes the root lock and can race a nonblocking start.
   ready=0
-  for _ in $(seq 1 50); do
-    if agent-dispatcher supervisor-status --state "$root" | jq -e '
-      .lifecycle.phase == "ACTIVE" and .lock == "locked_or_unavailable"
-      and all(.grants[]; (.authorization_gate_open | not))
-    ' >/dev/null; then
+  for _ in $(seq 1 100); do
+    if [[ -f "$root/lifecycle.json" ]] && jq -e '.phase == "ACTIVE"' "$root/lifecycle.json" >/dev/null; then
       ready=1
       break
     fi
+    if ! kill -0 "$supervisor_pid" 2>/dev/null; then
+      wait "$supervisor_pid" || :
+      echo "ERROR: idle supervisor exited before ACTIVE" >&2
+      exit 1
+    fi
     sleep 0.1
   done
-  [[ $ready == 1 ]]
+  if [[ $ready != 1 ]]; then
+    echo "ERROR: idle supervisor did not reach ACTIVE" >&2
+    agent-dispatcher supervisor-stop --state "$root"
+    wait "$supervisor_pid" || :
+    exit 1
+  fi
+  agent-dispatcher supervisor-status --state "$root" | jq -e '
+    .lifecycle.phase == "ACTIVE" and .lock == "locked_or_unavailable"
+    and all(.grants[]; (.authorization_gate_open | not))
+  ' >/dev/null
   agent-dispatcher supervisor-stop --state "$root"
   wait "$supervisor_pid"
   agent-dispatcher supervisor-status --state "$root" | jq -e '

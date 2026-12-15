@@ -173,35 +173,39 @@ func TestReadRecoveryLifecycleRequiresExplicitRecoveryAfterCrash(t *testing.T) {
 }
 
 func TestManagedRetirementReadDeadlineDoesNotAttemptStatusPatch(t *testing.T) {
-	root, p, _, _ := grantFixture(t)
-	p.Issue++
-	p.LiveStatus = true
-	if _, err := enrollGrant(root, p); err != nil {
-		t.Fatal(err)
-	}
-	_, grants, err := snapshotInventory(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	g := grants[1]
-	api := &timeoutIdleStatus{statusFixture: &statusFixture{fakeRemote: &fakeRemote{p: g.Policy}}}
-	ctx := context.Background()
-	o, err := openLiveObserver(ctx, g.Dir, g.Policy, g.Journal, api)
-	if err != nil {
-		t.Fatal(err)
-	}
-	patches := api.patches
-	api.timeout = true
-	if err := o.finish(g.Journal, errStopped, false); !errors.Is(err, errFinalStatusReadUnavailable) || api.patches != patches {
-		t.Fatal("retirement read failure attempted PATCH or lost classification", err)
-	}
-	api.timeout = false
-	api.fail = true
-	if err := o.beat(ctx); err == nil {
-		t.Fatal("ambiguous mutation unexpectedly succeeded")
-	}
-	api.timeout = true
-	if err := o.finish(g.Journal, errStopped, false); err == nil || errors.Is(err, errFinalStatusReadUnavailable) {
-		t.Fatal("unknown mutation reclassified as harmless read failure", err)
+	for _, priorFailure := range []bool{false, true} {
+		t.Run(strconvBool(priorFailure), func(t *testing.T) {
+			root, p, _, _ := grantFixture(t)
+			p.Issue++
+			p.LiveStatus = true
+			if _, err := enrollGrant(root, p); err != nil {
+				t.Fatal(err)
+			}
+			_, grants, err := snapshotInventory(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g := grants[1]
+			api := &timeoutIdleStatus{statusFixture: &statusFixture{fakeRemote: &fakeRemote{p: g.Policy}}}
+			ctx := context.Background()
+			o, err := openLiveObserver(ctx, g.Dir, g.Policy, g.Journal, api)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if priorFailure {
+				api.fail = true
+				if err := o.beat(ctx); err == nil || o.healthy() == nil {
+					t.Fatal("ambiguous mutation unexpectedly succeeded")
+				}
+			}
+			// A retiring observer receives exactly one final notification,
+			// with or without an earlier unresolved mutation.
+			patches := api.patches
+			api.timeout = true
+			err = o.finish(g.Journal, errStopped, false)
+			if err == nil || errors.Is(err, errFinalStatusReadUnavailable) == priorFailure || api.patches != patches {
+				t.Fatal("incorrect retirement classification or PATCH attempted", err, priorFailure)
+			}
+		})
 	}
 }

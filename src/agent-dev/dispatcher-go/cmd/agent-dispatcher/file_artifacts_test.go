@@ -21,9 +21,9 @@ func TestFileArtifactHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.Profiles = map[string]ExecutionProfile{
-		"produce": {Mode: "command", Argv: []string{"/bin/cp", seed, artifactOutputArg}, FileArtifactMaxBytes: 128},
+		"produce":   {Mode: "command", Argv: []string{"/bin/cp", seed, artifactOutputArg}, FileArtifactMaxBytes: 128},
 		"transform": {Mode: "command", Argv: []string{"/bin/cp", artifactInputArg, artifactOutputArg}, FileFromProfiles: []string{"produce"}, FileArtifactMaxBytes: 128},
-		"consume": {Mode: "command", Argv: []string{"/usr/bin/sha256sum", artifactInputArg}, FileFromProfiles: []string{"transform"}},
+		"consume":   {Mode: "command", Argv: []string{"/usr/bin/sha256sum", artifactInputArg}, FileFromProfiles: []string{"transform"}},
 	}
 	if _, err := enrollGrant(root, p); err != nil {
 		t.Fatal(err)

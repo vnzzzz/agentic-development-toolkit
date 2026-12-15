@@ -210,8 +210,7 @@ func TestGrantLifetimeShortBudgetStartsAfterPreparation(t *testing.T) {
 			if !ok || time.Until(deadline) > time.Second {
 				t.Fatal("worker cap lost")
 			}
-			code := 0
-			return Terminal{Result: "synthetic command result", CommandExit: &code}, nil
+			return execute(ctx, p, task)
 		}, nil, nil)
 	if err != nil || !worked || api.posts != 1 {
 		t.Fatal("separate worker budget", worked, err)

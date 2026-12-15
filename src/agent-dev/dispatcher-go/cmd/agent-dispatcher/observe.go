@@ -327,14 +327,15 @@ func (o *liveObserver) sendLocked(ctx context.Context, terminal bool) error {
 	// Recheck the exact bot-owned target before editing.
 	previous, err := o.api.fetch(ctx, o.id)
 	if err != nil {
+		// Terminal telemetry owns a separate deadline. The GET retry
+		// may exhaust it before returning, but no PATCH was attempted.
+		// A previous unresolved update must still fail closed.
+		if o.p.GrantID != "" && terminal && !failed &&
+			(isGETDeadline(err) || (errors.Is(err, context.DeadlineExceeded) && errors.Is(ctx.Err(), context.DeadlineExceeded))) {
+			return errFinalStatusReadUnavailable
+		}
 		if ctx.Err() != nil {
 			return ctx.Err()
-		}
-		if o.p.GrantID != "" && terminal && !failed && isGETDeadline(err) {
-			// Retirement metadata is advisory. A timeout before the
-			// PATCH is not an unknown mutation and must not prevent
-			// other authorized grants from continuing.
-			return errFinalStatusReadUnavailable
 		}
 		if o.p.GrantID != "" && !terminal && (snapshot.Phase == "IDLE" || snapshot.Phase == "PUBLISHED") && isGETDeadline(err) {
 			o.mu.Lock()

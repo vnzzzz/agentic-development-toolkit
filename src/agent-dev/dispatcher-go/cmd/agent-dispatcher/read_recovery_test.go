@@ -99,11 +99,19 @@ func TestSupervisorReadDelayAndClassification(t *testing.T) {
 
 type timeoutIdleStatus struct {
 	*statusFixture
-	timeout bool
+	timeout       bool
+	waitDeadline  bool
+	plainDeadline bool
 }
 
 func (f *timeoutIdleStatus) fetch(ctx context.Context, id int64) (Comment, error) {
 	if f.timeout {
+		if f.waitDeadline {
+			<-ctx.Done()
+			if f.plainDeadline {
+				return Comment{}, ctx.Err()
+			}
+		}
 		return Comment{}, &transportFailure{Method: "GET", Reason: "DEADLINE"}
 	}
 	return f.statusFixture.fetch(ctx, id)
@@ -207,5 +215,47 @@ func TestManagedRetirementReadDeadlineDoesNotAttemptStatusPatch(t *testing.T) {
 				t.Fatal("incorrect retirement classification or PATCH attempted", err, priorFailure)
 			}
 		})
+	}
+}
+
+func TestManagedRetirementExhaustedTelemetryDeadline(t *testing.T) {
+	for _, plain := range []bool{false, true} {
+		for _, priorFailure := range []bool{false, true} {
+			t.Run(strconvBool(plain)+"/"+strconvBool(priorFailure), func(t *testing.T) {
+				root, p, _, _ := grantFixture(t)
+				p.Issue++
+				p.LiveStatus = true
+				if _, err := enrollGrant(root, p); err != nil {
+					t.Fatal(err)
+				}
+				_, grants, err := snapshotInventory(root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				g := grants[1]
+				api := &timeoutIdleStatus{statusFixture: &statusFixture{fakeRemote: &fakeRemote{p: g.Policy}}}
+				o, err := openLiveObserver(context.Background(), g.Dir, g.Policy, g.Journal, api)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if priorFailure {
+					api.fail = true
+					if err := o.beat(context.Background()); err == nil || o.healthy() == nil {
+						t.Fatal("ambiguous mutation unexpectedly succeeded")
+					}
+				}
+				patches := api.patches
+				api.timeout, api.waitDeadline, api.plainDeadline = true, true, plain
+				// Simulate the transport returning only after the final
+				// telemetry budget has expired, without a 90s wall wait.
+				ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+				defer cancel()
+				err = o.setPhase(ctx, g.Journal, "STOPPED", nil, "SESSION_EXIT", true)
+				if !errors.Is(ctx.Err(), context.DeadlineExceeded) || err == nil ||
+					errors.Is(err, errFinalStatusReadUnavailable) == priorFailure || api.patches != patches {
+					t.Fatal("incorrect exhausted telemetry classification", err, ctx.Err(), priorFailure)
+				}
+			})
+		}
 	}
 }

@@ -239,7 +239,9 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 	running := map[string]*activeGrant{}
 	defer func() {
 		for _, g := range running {
-			if err := g.close(runErr, taskLimitReached(g.api.p, g.journal)); err != nil && runErr == nil {
+			if err := g.close(runErr, taskLimitReached(g.api.p, g.journal)); errors.Is(err, errFinalStatusReadUnavailable) {
+				lifecycle.FinalStatus = "FAILED"
+			} else if err != nil && runErr == nil {
 				runErr = err
 			}
 		}
@@ -328,7 +330,12 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 			if r != nil && (!allowed(g.Dir, g.Policy) || taskLimitReached(g.Policy, g.Journal)) {
 				r.journal = g.Journal
 				delete(running, g.Policy.GrantID)
-				if err := r.close(errStopped, taskLimitReached(g.Policy, g.Journal)); err != nil {
+				if err := r.close(errStopped, taskLimitReached(g.Policy, g.Journal)); errors.Is(err, errFinalStatusReadUnavailable) {
+					lifecycle.FinalStatus = "FAILED"
+					if err := saveLifecycle(root, lifecycle); err != nil {
+						return err
+					}
+				} else if err != nil {
 					return err
 				}
 			}

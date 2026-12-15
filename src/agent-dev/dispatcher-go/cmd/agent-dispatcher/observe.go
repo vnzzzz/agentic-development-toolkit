@@ -318,7 +318,7 @@ func (o *liveObserver) sendLocked(ctx context.Context, terminal bool) error {
 		return err
 	}
 	o.snapshot.HeartbeatAt = nowStamp()
-	snapshot := o.snapshot
+	snapshot, failed := o.snapshot, o.failed
 	o.mu.Unlock()
 	body, err := snapshot.body()
 	if err != nil {
@@ -329,6 +329,12 @@ func (o *liveObserver) sendLocked(ctx context.Context, terminal bool) error {
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if o.p.GrantID != "" && terminal && !failed && isGETDeadline(err) {
+			// Retirement metadata is advisory. A timeout before the
+			// PATCH is not an unknown mutation and must not prevent
+			// other authorized grants from continuing.
+			return errFinalStatusReadUnavailable
 		}
 		if o.p.GrantID != "" && !terminal && (snapshot.Phase == "IDLE" || snapshot.Phase == "PUBLISHED") && isGETDeadline(err) {
 			o.mu.Lock()

@@ -9,6 +9,7 @@ import (
 // recovery. CLI exit, invalid response and uncertain processes do not prove
 // the same condition. Never map a mutation failure to this sentinel.
 var errSupervisorReadUnavailable = errors.New("supervisor GET deadline; admission paused")
+var errFinalStatusReadUnavailable = errors.New("final status GET deadline; update not attempted")
 
 type readRecoveryEvidence struct {
 	ConsecutiveTimeouts int       `json:"consecutive_timeouts"`

@@ -132,6 +132,7 @@ type liveObserver struct {
 	snapshot       statusSnapshot
 	failed         bool
 	identityFailed bool
+	idleReadBlocked bool
 }
 
 func nowStamp() string { return time.Now().UTC().Format(time.RFC3339Nano) }
@@ -153,6 +154,10 @@ func openLiveObserver(ctx context.Context, dir string, p Policy, j *Journal, api
 	s := initialStatusSnapshot(p, j)
 	all, err := api.comments(ctx)
 	if err != nil {
+		// Only the first read, before any status creation intent or POST.
+		if p.GrantID != "" && isGETDeadline(err) {
+			return nil, errSupervisorReadUnavailable
+		}
 		return nil, errStatusUnavailable
 	}
 	id, err := findStatus(all, p, b, s)
@@ -216,6 +221,47 @@ func (o *liveObserver) healthy() error {
 	if o.failed {
 		return errStatusUnavailable
 	}
+	if o.idleReadBlocked {
+		return errSupervisorReadUnavailable
+	}
+	return nil
+}
+
+// Recover only a failed pre-PATCH read in IDLE. No mutation was attempted.
+// Keep the status writer gate across the fresh read and identity check.
+func (o *liveObserver) recoverIdleRead(ctx context.Context) error {
+	if o == nil {
+		return nil
+	}
+	if err := o.acquire(ctx); err != nil {
+		return err
+	}
+	defer o.release()
+	o.mu.Lock()
+	blocked, failed, snapshot := o.idleReadBlocked, o.failed, o.snapshot
+	o.mu.Unlock()
+	if failed {
+		return errStatusUnavailable
+	}
+	if !blocked {
+		return nil
+	}
+	c, err := o.api.fetch(ctx, o.id)
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if isGETDeadline(err) {
+			return errSupervisorReadUnavailable
+		}
+		return o.fail(false)
+	}
+	if c.ID != o.id || !statusIdentity(c, o.p, snapshot) {
+		return o.fail(true)
+	}
+	o.mu.Lock()
+	o.idleReadBlocked = false
+	o.mu.Unlock()
 	return nil
 }
 
@@ -261,6 +307,10 @@ func (o *liveObserver) sendLocked(ctx context.Context, terminal bool) error {
 		o.mu.Unlock()
 		return errStatusUnavailable
 	}
+	if o.idleReadBlocked && !terminal {
+		o.mu.Unlock()
+		return errSupervisorReadUnavailable
+	}
 	if err := ctx.Err(); err != nil {
 		o.mu.Unlock()
 		return err
@@ -277,6 +327,12 @@ func (o *liveObserver) sendLocked(ctx context.Context, terminal bool) error {
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if o.p.GrantID != "" && !terminal && snapshot.Phase == "IDLE" && isGETDeadline(err) {
+			o.mu.Lock()
+			o.idleReadBlocked = true
+			o.mu.Unlock()
+			return errSupervisorReadUnavailable
 		}
 		return o.fail(false)
 	}
@@ -326,6 +382,10 @@ func (o *liveObserver) setPhase(ctx context.Context, j *Journal, phase string, t
 	if o.identityFailed || (o.failed && !terminal) {
 		o.mu.Unlock()
 		return errStatusUnavailable
+	}
+	if o.idleReadBlocked && !terminal {
+		o.mu.Unlock()
+		return errSupervisorReadUnavailable
 	}
 	before := o.snapshot
 	s := &o.snapshot
@@ -385,7 +445,7 @@ func (o *liveObserver) heartbeat(ctx context.Context) func() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if err := o.beat(ctx); err != nil {
+				if err := o.beat(ctx); err != nil && !errors.Is(err, errSupervisorReadUnavailable) {
 					return
 				}
 			}

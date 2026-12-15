@@ -8,7 +8,7 @@ import (
 const maxPublicationBindings = 8
 
 func hasPublication(p Policy) bool {
-	return p.PRPublication != nil || p.PRPublications != nil
+	return p.PRPublication != nil || p.PRPublications != nil || p.DynamicWorkItems != nil
 }
 
 // The catalog binds exact branches to existing PRs or approved bootstrap
@@ -68,6 +68,9 @@ func selectPublication(p Policy, branch string) Policy {
 // Recheck a selected binding against the original local catalog at the
 // transport boundary. Legacy singular bootstrap binding is unchanged.
 func publicationTransportBound(original, selected Policy) bool {
+	if original.DynamicWorkItems != nil {
+		return false // requires a verified durable journal, not only policy
+	}
 	if original.PRPublications == nil {
 		return true
 	}

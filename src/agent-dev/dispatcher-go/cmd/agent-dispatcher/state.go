@@ -45,13 +45,14 @@ type Rejection struct {
 }
 
 type Journal struct {
-	Version    int                 `json:"version"`
-	PolicySHA  string              `json:"policy_sha256"`
-	Records    map[string]Record   `json:"records"`
-	Rejections map[int64]Rejection `json:"rejections,omitempty"`
-	Status     *StatusBinding      `json:"live_status,omitempty"`
-	BoundPR    int64               `json:"bound_pr,omitempty"`
-	BoundPRs   map[string]int64    `json:"bound_prs,omitempty"`
+	Version      int                 `json:"version"`
+	PolicySHA    string              `json:"policy_sha256"`
+	Records      map[string]Record   `json:"records"`
+	Rejections   map[int64]Rejection `json:"rejections,omitempty"`
+	Status       *StatusBinding      `json:"live_status,omitempty"`
+	BoundPR      int64               `json:"bound_pr,omitempty"`
+	BoundPRs     map[string]int64    `json:"bound_prs,omitempty"`
+	DynamicItems map[string]string   `json:"dynamic_items,omitempty"`
 }
 
 func privateInfo(path string, mode os.FileMode, dir bool) error {
@@ -160,6 +161,9 @@ func writeJournal(dir string, j *Journal) error {
 }
 
 func initState(dir string, p Policy) error {
+	if p.DynamicWorkItems != nil && p.GrantID == "" {
+		return errors.New("dynamic work items require managed grant enrollment")
+	}
 	if err := checkPolicy(dir, p); err != nil {
 		return err
 	}
@@ -275,6 +279,9 @@ func loadHistory(dir string) (Policy, *Journal, error) {
 		default:
 			return p, nil, errors.New("invalid state")
 		}
+	}
+	if p.DynamicWorkItems == nil && len(j.DynamicItems) != 0 {
+		return p, nil, errors.New("dynamic items without delegation")
 	}
 	if err := validateBootstrapJournal(p, &j); err != nil {
 		return p, nil, err

@@ -24,6 +24,9 @@ func withBoundPR(p Policy, number int64) Policy {
 }
 
 func publicationForRecord(p Policy, j *Journal, r Record) Policy {
+	if p.DynamicWorkItems != nil {
+		p = dynamicCatalog(p, j)
+	}
 	if p.PRPublications != nil && r.Advance != nil {
 		selected := selectPublication(p, r.Advance.Branch)
 		if bootstrapMode(selected) && r.Advance.PR > 0 && j.BoundPRs[r.Advance.Branch] == r.Advance.PR {
@@ -53,6 +56,9 @@ func initialAdvance(j *Journal) (Record, bool, error) {
 }
 
 func validateBootstrapJournal(p Policy, j *Journal) error {
+	if p.DynamicWorkItems != nil {
+		return validateDynamicJournal(p, j)
+	}
 	if p.PRPublications != nil {
 		return validateCatalogJournal(p, j)
 	}
@@ -97,6 +103,12 @@ func requireNoBootstrapPR(ctx context.Context, p Policy, expected string, api re
 }
 
 func admitPublication(ctx context.Context, dir string, p Policy, j *Journal, t Task, api remote) (Policy, bool, error) {
+	if p.DynamicWorkItems != nil {
+		if err := registerDynamicWorkItem(ctx, dir, p, j, t, api); err != nil {
+			return p, false, err
+		}
+		return admitPublication(ctx, dir, dynamicCatalog(p, j), j, t, api)
+	}
 	if p.PRPublications != nil {
 		if !publicationTask(p, t) || validatePRPublication(p) != nil {
 			return p, false, errors.New("task outside authorized publication catalog")

@@ -132,7 +132,7 @@ func runCycleWithHistory(ctx context.Context, dir string, p Policy, j *Journal, 
 			return false, err
 		}
 		if !ready {
-			if p.PRPublications == nil {
+			if p.PRPublications == nil && p.DynamicWorkItems == nil {
 				break
 			}
 			waiting[t.Branch] = true

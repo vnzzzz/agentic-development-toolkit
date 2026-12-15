@@ -1,0 +1,162 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"testing"
+	"time"
+)
+
+type dynamicTestRemote struct {
+	bootstrapCatalogRemote
+	dir  string
+	base string
+}
+
+func (f *dynamicTestRemote) proveDynamicStart(_ context.Context, p Policy, branch, sha string) error {
+	if !dynamicBranch(p, branch) || f.base != sha || f.heads[branch] != sha || f.prs[branch] != 0 {
+		return errors.New("dynamic proof mismatch")
+	}
+	return nil
+}
+
+func (f *dynamicTestRemote) prHead(_ context.Context, p Policy) (string, error) {
+	original, j, err := loadHistory(f.dir)
+	if err != nil || !dynamicPublicationBound(original, j, p, nil) {
+		return "", errors.New("unregistered dynamic read")
+	}
+	return f.heads[p.PRPublication.Branch], nil
+}
+
+func (f *dynamicTestRemote) discoverPR(ctx context.Context, p Policy, expected string) (int64, error) {
+	head, err := f.prHead(ctx, p)
+	if err != nil || !bootstrapMode(p) || head != expected {
+		return 0, errors.New("dynamic discovery mismatch")
+	}
+	return f.prs[p.PRPublication.Branch], nil
+}
+
+func (f *dynamicTestRemote) pushAdvance(ctx context.Context, p Policy, a PRAdvance) error {
+	original, j, err := loadHistory(f.dir)
+	if err != nil || !dynamicPublicationBound(original, j, p, &a) {
+		return errors.New("unbound dynamic push")
+	}
+	if a.PR == 0 {
+		if err := f.proveDynamicStart(ctx, original, a.Branch, a.OldSHA); err != nil {
+			return err
+		}
+	}
+	if f.heads[a.Branch] != a.OldSHA {
+		return errors.New("dynamic lease mismatch")
+	}
+	f.pushes = append(f.pushes, a)
+	f.heads[a.Branch] = a.NewSHA
+	return nil
+}
+
+func dynamicFixture(t *testing.T) (string, Policy, *Journal, string) {
+	t.Helper()
+	dir, p, _, head := publicationFixture(t)
+	p.StateStorage, p.ExecutionBudget = "persistent", "grant"
+	p.LiveStatus, p.PublishScope = true, true
+	p.ApprovedBranches = []string{"main", "feat/"}
+	p.PRPublication = nil
+	p.DynamicWorkItems = &DynamicWorkItems{Base: "main", Profiles: []string{"develop"}, MaxItems: 2}
+	p.MaxTasks = 6
+	if _, err := initSupervisor(dir+"-dynamic", p); err != nil {
+		t.Fatal(err)
+	}
+	_, grants, err := snapshotInventory(dir + "-dynamic")
+	if err != nil || len(grants) != 1 {
+		t.Fatal("dynamic grant unavailable", err)
+	}
+	g := grants[0]
+	return g.Dir, g.Policy, g.Journal, head
+}
+
+func TestDynamicUnplannedWorkItems(t *testing.T) {
+	dir, p, j, head := dynamicFixture(t)
+	a := dynamicNamespace(p) + taskID
+	second := "6b90c027-ea3c-4b82-96d7-121220260151"
+	b := dynamicNamespace(p) + second
+	api := &dynamicTestRemote{
+		bootstrapCatalogRemote: bootstrapCatalogRemote{
+			catalogPRRemote: catalogPRRemote{fakeRemote: fakeRemote{p: p}, heads: map[string]string{a: head, b: head}},
+			prs: map[string]int64{},
+		},
+		dir: dir, base: head,
+	}
+	ctx := context.Background()
+	ids := []string{taskID, second, "6b90c027-ea3c-4b82-96d7-121220260152", "6b90c027-ea3c-4b82-96d7-121220260153"}
+	for i, branch := range []string{a, b, a, b} {
+		if i >= 2 {
+			api.prs[branch] = int64(100 + i)
+		}
+		api.postBase = int64(200 + i*200)
+		api.list = append(api.list, catalogPRComment(t, p, branch, api.heads[branch], ids[i], "develop", int64(101+i*200)))
+		if worked, err := runCycle(ctx, dir, p, j, api, execute); err != nil || !worked {
+			t.Fatal("dynamic task failed", i, err)
+		}
+		old := p
+		var err error
+		p, j, err = loadHistory(dir)
+		if err != nil || !reflect.DeepEqual(old, p) {
+			t.Fatal("dynamic policy changed", err)
+		}
+	}
+	if len(j.DynamicItems) != 2 || remainingWorkItems(p, j) != 0 ||
+		j.BoundPRs[a] != 102 || j.BoundPRs[b] != 103 || len(api.pushes) != 4 {
+		t.Fatal("dynamic durable identities missing")
+	}
+	third := "6b90c027-ea3c-4b82-96d7-121220260154"
+	api.list = append(api.list, catalogPRComment(t, p, dynamicNamespace(p)+third, head, third, "develop", 1001))
+	if worked, err := runCycle(ctx, dir, p, j, api, execute); err != nil || worked || len(j.Records) != 4 || len(j.Rejections) != 1 {
+		t.Fatal("capacity was not an ordinary admission rejection", err)
+	}
+	c := catalogPRComment(t, p, "feat/outside", head, third, "develop", 1002)
+	if _, err := parseTask(c, p, head, time.Now()); err == nil {
+		t.Fatal("read namespace became write authority")
+	}
+	selected := withBoundPR(selectPublication(dynamicCatalog(p, j), a), 102)
+	if !dynamicPublicationBound(p, j, selected, nil) || dynamicPublicationBound(p, j, selected, &api.pushes[2]) {
+		t.Fatal("published advance could be replayed")
+	}
+}
+
+func TestDynamicRegistrationProofAndIdentity(t *testing.T) {
+	dir, p, j, head := dynamicFixture(t)
+	branch := dynamicNamespace(p) + taskID
+	api := &dynamicTestRemote{
+		bootstrapCatalogRemote: bootstrapCatalogRemote{
+			catalogPRRemote: catalogPRRemote{fakeRemote: fakeRemote{p: p}, heads: map[string]string{branch: head}},
+			prs: map[string]int64{},
+		},
+		dir: dir, base: "0000000000000000000000000000000000000000",
+	}
+	task := Task{ID: taskID, Branch: branch, Profile: "develop", BaseSHA: head}
+	if err := registerDynamicWorkItem(context.Background(), dir, p, j, task, api); err == nil || len(j.DynamicItems) != 0 {
+		t.Fatal("wrong base registered")
+	}
+	api.base = head
+	api.prs[branch] = 101
+	if err := registerDynamicWorkItem(context.Background(), dir, p, j, task, api); err == nil || len(j.DynamicItems) != 0 {
+		t.Fatal("existing PR adopted")
+	}
+	api.prs[branch] = 0
+	if err := registerDynamicWorkItem(context.Background(), dir, p, j, task, api); err != nil {
+		t.Fatal(err)
+	}
+	_, j, err := loadHistory(dir)
+	if err != nil || j.DynamicItems[branch] != head {
+		t.Fatal("registration not durable", err)
+	}
+	selected := selectPublication(dynamicCatalog(p, j), branch)
+	if dynamicPublicationBound(p, j, selected, &PRAdvance{Branch: branch, OldSHA: head}) {
+		t.Fatal("push without intent")
+	}
+	j.DynamicItems["feat/foreign"] = head
+	if validateDynamicJournal(p, j) == nil {
+		t.Fatal("corrupt namespace accepted")
+	}
+}

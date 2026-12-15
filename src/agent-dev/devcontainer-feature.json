@@ -1,6 +1,6 @@
 {
   "id": "agent-dev",
-  "version": "2.8.0",
+  "version": "2.9.0",
   "name": "Agent Development Environment",
   "description": "Installs and configures the shared Claude Code, Codex, GitHub CLI, agent-skills, and the opt-in Go Dispatcher.",
   "documentationURL": "https://github.com/vnzzzz/agentic-development-toolkit/blob/main/docs/dev-container-feature.md",

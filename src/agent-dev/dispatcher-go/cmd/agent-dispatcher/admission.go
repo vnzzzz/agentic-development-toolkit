@@ -85,6 +85,9 @@ func selectTasksWithHistory(comments []Comment, j *Journal, p Policy, head strin
 				err = rejectArtifact
 			}
 		}
+		if err == nil && p.DynamicWorkItems != nil && publicationTask(p, t) {
+			err = checkDynamicAdmission(p, j, t)
+		}
 		if errors.Is(err, errStopped) {
 			return nil, err
 		}

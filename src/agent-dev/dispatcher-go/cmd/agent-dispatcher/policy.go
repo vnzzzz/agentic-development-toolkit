@@ -32,6 +32,7 @@ type Policy struct {
 	ApprovedBranches      []string                    `json:"approved_branches,omitempty"`
 	Profiles              map[string]ExecutionProfile `json:"profiles,omitempty"`
 	LiveStatus            bool                        `json:"live_status,omitempty"`
+	PublishScope          bool                        `json:"publish_scope,omitempty"`
 	PRPublication         *PRPublication              `json:"pr_publication,omitempty"`
 	PreparationSeconds    int64                       `json:"preparation_seconds,omitempty"`
 	ExecutionBudget       string                      `json:"execution_budget,omitempty"`
@@ -79,6 +80,9 @@ func validatePolicyShape(p Policy, dir string) error {
 	}
 	if p.LiveStatus && !sessionMode(p) {
 		return errors.New("live status requires bounded worktree session")
+	}
+	if p.PublishScope && (!p.LiveStatus || !sessionMode(p) || p.StateStorage != "persistent") {
+		return errors.New("scope disclosure requires explicit persistent bounded live status")
 	}
 	if err := validateCatalogShape(p); err != nil {
 		return err

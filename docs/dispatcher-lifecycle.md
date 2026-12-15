@@ -49,6 +49,18 @@ agent-dispatcher supervisor-status --state /absolute/supervisor
 agent-dispatcher grant-add --state /absolute/supervisor --policy /private/next-policy.json
 ```
 
+For initial managed setup, `policy-example supervisor` prints an intentionally expired catalog template with persistent state, live status and grant-lifetime budget. Replace the placeholders with locally reviewed values before initialization.
+
+For routine renewal of a resolved, retired grant without PR publication, Feature 2.4.0 source adds a local preview-and-approve operation. No policy copy, restart or remote access is required:
+
+```sh
+agent-dispatcher grant-renew --state ROOT --grant OLD_ID --expires-at RFC3339 --max-tasks 16
+# Review the scope, expiry, cap and approval_sha256 from the preview.
+agent-dispatcher grant-renew --state ROOT --grant OLD_ID --expires-at RFC3339 --max-tasks 16 --approve APPROVAL_SHA
+```
+
+The preview binds the entire proposed policy and source journal to the supervisor; it prints no command arguments, agent homes or credentials. Only the expiry, task cap and comment lower bound change. The default lower bound is the greatest locally retained comment identity on that route; an explicit `--after-comment-id` may raise it. The original grant must be expired, exhausted or explicitly revoked, with no unresolved effects. Approval rechecks the plan under the inventory lock, refuses identical policy enrollment and allocates a new grant ID. The old grant and history remain immutable. PR publication bindings and scope changes require the existing explicit policy workflow. No automatic renewal, and no removal of retained history or expansion of capacity.
+
 An operator may explicitly configure the start command as a consumer `postStartCommand` after initialization and review. Repeated start does not launch a second process when its execution lock is held and the lifecycle snapshot is ACTIVE. A lock/snapshot is not proof of liveness. No Feature default hook is installed; a stale STARTING/ACTIVE or HALTED snapshot requires explicit recovery. A grant's expiry/revocation/exhaustion stops admission under that grant, not the supervisor. With no eligible grant, it checks local enrollment only. The finite grant count, task caps and deadlines bound authorization; they are not OS CPU/RSS/disk quotas.
 
 `grant-revoke --state ROOT --grant ID` permanently stops that grant; `supervisor-stop --state ROOT` stops the supervisor and all admission. `supervisor-status` exposes authorization gates, lifecycle, lock and history metadata, not task text. An unresolved record blocks new admission across the root. In an explicitly authenticated App session in the configured workspace, `supervisor-reconcile --state ROOT --grant ID` reads back an existing status creation, result POST or PR advance intent only (the original worker, scanner and agent home are not required; the configured workspace and repository-scoped App read access are); `supervisor-publish` is a separate explicit action for an existing READY record under a still-active grant. Neither launches a worker or repeats a push. If readback cannot establish the outcome, preserve the evidence: after revocation and Owner review, `grant-abandon --state ROOT --grant ID --journal-sha256 HASH` records retirement of the exact journal with unknown effects, never erasing the task identities. `supervisor-recover --state ROOT` requires exclusive locks and no unacknowledged unresolved records; records prior lifecycle before clearing the root STOP latch and does not start a process.

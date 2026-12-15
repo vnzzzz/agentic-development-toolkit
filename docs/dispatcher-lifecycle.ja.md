@@ -49,6 +49,18 @@ agent-dispatcher supervisor-status --state /absolute/supervisor
 agent-dispatcher grant-add --state /absolute/supervisor --policy /private/next-policy.json
 ```
 
+初回のmanaged設定では `policy-example supervisor` でpersistent state・live status・grant lifetime budgetを含む期限切れのcatalogテンプレートを出力できる。初期化前にplaceholderをlocalで確認済みの値へ変更する。
+
+PR publicationを持たない、解決済みかつ退役済みのgrantの通常更新には、Feature 2.4.0のsourceでlocal preview・承認操作を追加する。policyのコピーやprocess再起動、remote accessは不要。
+
+```sh
+agent-dispatcher grant-renew --state ROOT --grant OLD_ID --expires-at RFC3339 --max-tasks 16
+# scope、期限、上限とpreviewのapproval_sha256を確認する。
+agent-dispatcher grant-renew --state ROOT --grant OLD_ID --expires-at RFC3339 --max-tasks 16 --approve APPROVAL_SHA
+```
+
+previewは新policy全体と元journalをsupervisorに結び付け、command引数・agent home・credentialは出力しない。変更は期限・task上限・comment下限のみ。既定の下限は同じrouteのlocal保持済みcomment IDの最大値で、`--after-comment-id` で明示的に引き上げられる。元grantは期限切れ・予算消化・明示失効のいずれかで、不明な副作用がないことを要求する。承認時はinventory lock下で計画を再検証し、同一policyの登録を拒否して新規grant IDを割り当てる。元grantと履歴は変更しない。PR publication bindingやscopeの変更は既存の明示policy手順を利用する。自動更新、履歴削除、保存上限拡張は行わない。
+
 初期化・確認後、consumerの `postStartCommand` に起動commandを明示設定できる。実行lock保持中かつlifecycle snapshotがACTIVEの場合、再起動commandは二重processを起動しない。lock/snapshotはlivenessの証明ではない。Featureの既定hookは追加せず、古いSTARTING/ACTIVEやHALTEDは明示復旧を要求する。grantの期限切れ・失効・予算消化は当該grantの受理を停止するがsupervisor自体は終了しない。有効grantなしではlocal登録確認だけを行う。有限grant数・task上限・期限は認可の上限でありOSのCPU/RSS/disk quotaではない。
 
 `grant-revoke --state ROOT --grant ID` は当該grantを永久停止し、`supervisor-stop --state ROOT` はsupervisorと全受理を停止する。`supervisor-status` は認可gate・lifecycle・lock・履歴metadataを表示しtask本文は出さない。不明recordはroot全体の新規受理を阻止する。設定workspaceの明示的App認証sessionで `supervisor-reconcile --state ROOT --grant ID` は既存status作成/POST/PR advance intentのreadbackのみを行い（元worker・scanner・agent homeは不要だが、設定workspaceとrepository-scoped App読取権限は必要）、`supervisor-publish` は有効grantの既存READY recordに限定した別の明示操作。worker起動やpush再試行は行わない。readbackで確定できない場合は証跡を維持し、grant失効とOwner review後に `grant-abandon --state ROOT --grant ID --journal-sha256 HASH` で対象journalを不明効果のまま退役させる。task identityは削除しない。`supervisor-recover --state ROOT` は排他lockと未確認の不明recordなしを要求し、旧lifecycleを記録してroot STOPを解除するだけでprocessを起動しない。

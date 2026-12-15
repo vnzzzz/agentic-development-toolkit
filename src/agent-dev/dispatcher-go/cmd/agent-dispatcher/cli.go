@@ -65,7 +65,7 @@ func policyExample(profile string) (Policy, error) {
 		p.Profiles = map[string]ExecutionProfile{
 			"check": {Mode: "command", MaxSeconds: 900, Argv: []string{"/absolute/validation-command"}},
 		}
-	case "catalog":
+	case "catalog", "supervisor":
 		p.Profile = ""
 		p.ApprovedBranches = []string{"main"}
 		p.MaxTasks = 4
@@ -73,6 +73,9 @@ func policyExample(profile string) (Policy, error) {
 		p.Profiles = map[string]ExecutionProfile{
 			"inspect": {Mode: "goal-readonly"},
 			"check":   {Mode: "command", MaxSeconds: 900, Argv: []string{"/absolute/validation-command"}},
+		}
+		if profile == "supervisor" {
+			p.StateStorage, p.ExecutionBudget = "persistent", "grant"
 		}
 	case "goal-validation":
 		p.MaxSeconds = 900
@@ -90,11 +93,14 @@ func cli(args []string) error {
 		return nil
 	}
 	if len(args) == 0 {
-		return errors.New("usage: agent-dispatcher policy-example PROFILE | check-policy|init|start|run|status|inspect|stop|reconcile --state ABS")
+		return errors.New("usage: agent-dispatcher policy-example PROFILE | grant-renew --help | check-policy|init|start|run|status|inspect|stop|reconcile|supervisor-status --state ABS")
+	}
+	if args[0] == "grant-renew" {
+		return grantRenewCLI(args[1:])
 	}
 	if args[0] == "policy-example" {
 		if len(args) != 2 {
-			return errors.New("usage: agent-dispatcher policy-example goal-readonly|goal-validation|command|catalog")
+			return errors.New("usage: agent-dispatcher policy-example goal-readonly|goal-validation|command|catalog|supervisor")
 		}
 		p, err := policyExample(args[1])
 		if err != nil {

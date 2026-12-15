@@ -73,7 +73,9 @@ func selectTaskWithHistory(comments []Comment, j *Journal, p Policy, head string
 		}
 		t, err := parseTask(c, p, head, now)
 		if err == nil && t.ArtifactTaskID != "" {
-			_, err = artifactSource(p, j, t)
+			if _, sourceErr := artifactSource(p, j, t); sourceErr != nil {
+				err = rejectArtifact
+			}
 		}
 		if errors.Is(err, errStopped) {
 			return nil, err
@@ -91,13 +93,7 @@ func selectTaskWithHistory(comments []Comment, j *Journal, p Policy, head string
 			ids[t.ID] = true
 		}
 		if err != nil {
-			reason := "INVALID_TASK"
-			if errors.Is(err, errStaleHead) {
-				reason = "STALE_HEAD"
-			}
-			if errors.Is(err, errTaskExpired) {
-				reason = "EXPIRED_TASK"
-			}
+			reason := rejectionReason(err, p.PublishScope)
 			id := ""
 			if idRE.MatchString(t.ID) {
 				id = t.ID

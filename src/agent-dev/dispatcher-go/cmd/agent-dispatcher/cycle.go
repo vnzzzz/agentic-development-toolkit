@@ -105,6 +105,14 @@ func runCycleWithHistory(ctx context.Context, dir string, p Policy, j *Journal, 
 		if err := writeJournal(dir, j); err != nil {
 			return false, err
 		}
+		// Publish a batch of newly rejected instructions before any
+		// reservation so a disclosure scan failure cannot create an
+		// uncertain reservation for an otherwise valid instruction.
+		if t != nil && p.PublishScope {
+			if err := obs.phase(ctx, j, "IDLE", nil, ""); err != nil {
+				return false, admissionReadError(ctx, dir, p, err)
+			}
+		}
 	}
 	if t == nil {
 		return false, admissionReadError(ctx, dir, p, obs.phase(ctx, j, "IDLE", nil, ""))

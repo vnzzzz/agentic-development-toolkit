@@ -281,7 +281,7 @@ func loadHistory(dir string) (Policy, *Journal, error) {
 	rejectedIDs := map[string]bool{}
 	for id, r := range j.Rejections {
 		if id != r.CommentID || id <= p.After || seen[id] || len(r.BodySHA) != 64 ||
-			(r.Reason != "STALE_HEAD" && r.Reason != "INVALID_TASK" && r.Reason != "EXPIRED_TASK") {
+			!validRejectionReason(r.Reason) {
 			return p, nil, errors.New("invalid rejected comment record")
 		}
 		if r.TaskID != "" {

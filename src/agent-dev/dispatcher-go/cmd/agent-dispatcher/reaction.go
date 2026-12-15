@@ -8,6 +8,7 @@ import (
 	"time"
 )
 
+// Advisory UI must not consume an unbounded part of a task's deadline.
 const reactionBudget = 5 * time.Second
 
 // Reactions are advisory UI only. The journal and verified result remain

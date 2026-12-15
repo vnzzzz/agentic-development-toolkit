@@ -9,6 +9,9 @@ import (
 	"time"
 )
 
+// Bound individual wrapper calls separately from multi-call publication and
+// final status recovery. Parent cancellation/expiry still limits publication;
+// terminal telemetry must not reopen task admission.
 const apiCallBudget = 45 * time.Second
 const resultPublicationBudget = 240 * time.Second
 const terminalStatusBudget = 90 * time.Second
@@ -83,6 +86,8 @@ func (s *transportStats) recordRevocation() {
 	s.s.RevokeUnconfirmed++
 }
 
+// Count wrapper attempts, not underlying HTTP requests or token mint/revoke
+// calls: the wrapper owns those operations and their number is not observed here.
 func (s *transportStats) record(method string, retry bool, elapsed time.Duration, err error) {
 	if s == nil {
 		return

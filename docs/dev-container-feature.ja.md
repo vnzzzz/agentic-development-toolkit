@@ -101,7 +101,7 @@ make validate
 make test
 ```
 
-公開済みの2.0.0はDispatcherの新policy contract（専用Claude設定とscanner必須、認証用途の明示、`max_turns`廃止）を含み、既存Dispatcher policyと互換性がないためmajor versionを更新します。既存の`agent-dev:1`参照は公開済み1.x系を維持し、2.xの採用には公開後にconsumerのFeature参照を明示的に変更します。
+Feature 2.0.0はDispatcher policyの破壊的変更（専用Claude設定・明示scanner、用途別認証、`max_turns`廃止）を導入しました。2.1.0 sourceはそのcontractを維持しながらscannerを同梱し、検証済みcommand-only catalogで専用Claude設定を省略可能にします。[policy仕様](dispatcher-pilot.ja.md)を参照し、2.1.0の機能利用前に導入済みFeatureを確認します。既存の`agent-dev:1`参照は公開済み1.x系を維持し、2.xの採用には公開後にconsumerのFeature参照を明示的に変更します。
 
 リリース対象の変更ではFeatureのバージョンを更新し、`feature-ci`と`security`が成功してからマージします。公開は`main`から`.github/workflows/release-feature.yml`を手動実行します。
 
@@ -122,7 +122,7 @@ make validate          # repository全体の検証
 make test              # buildと実Feature結合test
 ```
 
-Toolkit Dev Container内で実行します。Go更新時はgo.modのexact patch versionを変更し、bootstrapを再実行（またはDev Containerをrebuild）、validation・release note/security確認の上PRを作成します。旧SDKは自動削除しません。生成binaryはGit管理せず既存release workflowで再生成し、consumerは固定Feature artifactを利用してsource buildしません。Toolkit自身のagent-dev lockは公開後のOwner更新まで公開済みversionのまま維持します。
+Toolkit Dev Container内で実行します。実scannerの対照テストは `bash scripts/install-gitleaks.sh /absolute/private/bin` で固定版scannerをprivate directoryに導入し、`src/agent-dev/dispatcher-go` で `AGENT_DISPATCHER_GITLEAKS=/absolute/private/bin/gitleaks go test -run '^TestRealGitleaks' -v ./cmd/agent-dispatcher` を実行します。scanner未指定の場合はskipであり合格ではありません。Security CIは固定版実scannerで実行します。Go更新時はgo.modのexact patch versionを変更し、bootstrapを再実行（またはDev Containerをrebuild）、validation・release note/security確認の上PRを作成します。旧SDKは自動削除しません。生成binaryはGit管理せず既存release workflowで再生成し、consumerは固定Feature artifactを利用してsource buildしません。Toolkit自身のagent-dev lockは公開後のOwner更新まで公開済みversionのまま維持します。
 
 ## 参考資料
 

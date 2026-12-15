@@ -25,7 +25,7 @@ agent-dispatcher inspect --state /absolute/new-state
 - `check-policy` は静的検査と合成dataによる有界scanner preflightを行う。stateを作成せず、credential・CLI実効設定監査の代替ではない。`init` は静的検査のみ。
 - `start` は設定workspaceで既存App wrapperを介して起動し、task受理前にscanner preflightを行う。起動そのものではfetch・worktree生成を行わない。
 - 既定はforeground。有限task数と期限を明示承認した限定worktree sessionは `--detach` を選べる。waitはpolling windowであり末尾で開始したtaskの強制終了期限ではない。policy期限は別途適用。waitなしのrunは1 taskまたは保留投稿1件まで。
-- `status` はjournal metadata、`inspect` は下記の状態を表示する。task/result本文は表示しない。 2.2.0のsourceでは、`status` は元workspace・実行file・agent homeが存在しなくてもpolicy/journalの整合性を検査できる。履歴証跡であり実行可能性の証明ではない。
+- `status` はjournal metadata、`inspect` は下記の状態を表示する。task/result本文は表示しない。Feature 2.2.0以降、`status` は元workspace・実行file・agent homeが存在しなくてもpolicy/journalの整合性を検査できる。履歴証跡であり実行可能性の証明ではない。
 
 ```sh
 # 起動時の代替として明示的なdetached起動（初期化済みsession）
@@ -36,9 +36,9 @@ agent-dispatcher stop --state /absolute/new-state
 
 `stop` は永続STOP latchを設定する。期限・停止・signalでprocess groupをcancelする。remote cancelは未実装で、detached descendantの停止も保証しない。
 
-## Managed supervisor（2.2.0 source候補）
+## Managed supervisor（Feature 2.2.0）
 
-任意のsupervisorは同一repository・workspace・App identity内の有限grantを切り替えながら、container/UID単位の単一実行processを維持する。下記の専用永続volumeを使う。grantは `state_storage: "persistent"` を指定した既存の限定worktree policyで、localで割り当てるID、policy digest、route、journalが実行を結び付ける。`live_status: true` で既存status commentにgrant IDを公開する。coordinatorは登録済みIssue/branch/profile scopeを再起動なしに切り替えられる。明示承認した共通の調整Issueで複数work itemを扱うこともできるが、PR公開scopeは別途必要。remoteからgrantを作成・延長しない。
+Feature 2.2.0以降は任意のmanaged supervisorを含む。supervisorは同一repository・workspace・App identity内の有限grantを切り替えながら、container/UID単位の単一実行processを維持する。下記の専用永続volumeを使う。grantは `state_storage: "persistent"` を指定した既存の限定worktree policyで、localで割り当てるID、policy digest、route、journalが実行を結び付ける。`live_status: true` で既存status commentにgrant IDを公開する。coordinatorは登録済みIssue/branch/profile scopeを再起動なしに切り替えられる。明示承認した共通の調整Issueで複数work itemを扱うこともできるが、PR公開scopeは別途必要。remoteからgrantを作成・延長しない。
 
 ```sh
 # 初回local承認。実mount上の新規private rootを使用。
@@ -53,7 +53,7 @@ agent-dispatcher grant-add --state /absolute/supervisor --policy /private/next-p
 
 `grant-revoke --state ROOT --grant ID` は当該grantを永久停止し、`supervisor-stop --state ROOT` はsupervisorと全受理を停止する。`supervisor-status` は認可gate・lifecycle・lock・履歴metadataを表示しtask本文は出さない。不明recordはroot全体の新規受理を阻止する。設定workspaceの明示的App認証sessionで `supervisor-reconcile --state ROOT --grant ID` は既存status作成/POST/PR advance intentのreadbackのみを行い（元worker・scanner・agent homeは不要だが、設定workspaceとrepository-scoped App読取権限は必要）、`supervisor-publish` は有効grantの既存READY recordに限定した別の明示操作。worker起動やpush再試行は行わない。readbackで確定できない場合は証跡を維持し、grant失効とOwner review後に `grant-abandon --state ROOT --grant ID --journal-sha256 HASH` で対象journalを不明効果のまま退役させる。task identityは削除しない。`supervisor-recover --state ROOT` は排他lockと未確認の不明recordなしを要求し、旧lifecycleを記録してroot STOPを解除するだけでprocessを起動しない。
 
-inventory、policy、journalは一体で保持する。欠落・未登録・不整合grant stateは実行を阻止する。候補実装は1 rootにつき32 grantまでを保持し、journal/worktreeを自動archive・削除しない。replayや不明実行を迂回するroot交換は禁止。長期archiveとresource実測は受入課題。過去stateは証跡であり再認可ではない。
+inventory、policy、journalは一体で保持する。欠落・未登録・不整合grant stateは実行を阻止する。1 rootにつき32 grantまでを保持し、journal/worktreeを自動archive・削除しない。replayや不明実行を迂回するroot交換は禁止。長期archiveとresource実測は受入課題。過去stateは証跡であり再認可ではない。
 
 ## State storageと再開
 
@@ -75,7 +75,7 @@ detached起動は正のpolling window（最大24h）を必須とし、期限・t
 
 ## Detached起動と排他
 
-detached起動は独立Linux sessionを用い、排他lock、policy、不明workなし、用途別App認証、任意live statusのpreflightと起動元のack成功後にのみtaskを受理する。失敗・不明な起動はtaskを許可せず、所有subprocessのcleanupを試みるが全子孫終了は保証しない。常駐supervisor、systemd、cron、PID指定cancel、Docker socket、自動restartは追加しない。孤児processを回収するcontainer initを利用する。
+この節は従来の限定sessionのdetached起動（`start --detach`）を対象とする。detached起動は独立Linux sessionを用い、排他lock、policy、不明workなし、用途別App認証、任意live statusのpreflightと起動元のack成功後にのみtaskを受理する。失敗・不明な起動はtaskを許可せず、所有subprocessのcleanupを試みるが全子孫終了は保証しない。detachedの限定sessionはpolicy期限・polling window・task上限に制限され、常駐supervisorにはならない。systemd、cron、PID指定cancel、Docker socket、自動restartも追加しない。上記「Managed supervisor（Feature 2.2.0）」節の任意のmanaged supervisorは明示的な初期化・起動を要する別機構であり、同様にFeature既定hookやservice managerを導入しない。孤児processを回収するcontainer initを利用する。
 
 state lockに加え、同一container filesystem・実効UIDの固定private `/tmp/agent-dispatcher-<effective-uid>/lock` を使用し、異なるstate directoryからのDispatcher同時実行も拒否する。実行中にlockを削除しない。異なるUID・別 `/tmp` mountは対象外のため、consumerは単一の非特権dispatcher identityを使用する。
 

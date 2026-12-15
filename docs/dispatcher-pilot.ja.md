@@ -8,7 +8,7 @@
 
 ## 現行contract
 
-この文書は当該source revisionのDispatcher（Feature 2.1.0で追加した機能を含む）を説明する。source revisionはFeatureの公開済みを意味しない。`agent-dispatcher --version` で導入済みversionを確認し、旧versionは対応するsource revisionを参照する。現行は設定済み1 repository/Issueとexact workspace HEADに対応する。限定worktree sessionは固定local commit catalogまたは明示承認branch scopeを利用できる。限定worktree sessionでnamed execution profileを利用できる。Claude実装・同一PR公開は実機pilot証跡あり。新Codex実装と協働設定は新たな実機検証が必要。旧試作のjournalを再利用・resetしない。
+この文書は当該source revisionのDispatcher（Feature 2.2.0までに追加した機能を含む）を説明する。source revisionはFeatureの公開済みを意味しない。`agent-dispatcher --version` で導入済みversionを確認し、旧versionは対応するsource revisionを参照する。従来の限定sessionは設定済み1 repository/Issueとexact workspace HEADに対応する。任意のmanaged supervisor（Feature 2.2.0以降）は、同一repository・workspace・App identity内でlocal登録した複数の有限grantを単一実行processで扱う。各grantは限定worktree policyのままであり、remoteからgrantを作成・延長しない（[managed supervisorの運用](dispatcher-lifecycle.ja.md)参照）。限定worktree sessionは固定local commit catalogまたは明示承認branch scopeを利用できる。限定worktree sessionでnamed execution profileを利用できる。Claude実装・同一PR公開は実機pilot証跡あり。新Codex実装と協働設定は新たな実機検証が必要。旧試作のjournalを再利用・resetしない。
 
 DispatcherはLinux executableであり、既存Git・GitHub App wrapperと、任意のClaudeまたはCodex adapterを利用する。導入・build・releaseは[Feature contract](dev-container-feature.ja.md)、credential範囲・trust boundaryは[GitHub App認証](github-agent-identity.ja.md)と[Security](../SECURITY.ja.md)を正本とする。同一UID実行・CLI permissionはOS sandboxではない。別sessionの子孫停止は保証しない。導入環境でCodexのworkspace-write、`.git`保護、network制限の実効性を確認する。過去のprobeは他version・環境を保証しない。[Security](../SECURITY.ja.md#authoring-boundary)参照。
 
@@ -20,7 +20,7 @@ DispatcherはLinux executableであり、既存Git・GitHub App wrapperと、任
 
 正規のtaskは人間可読Markdown。先頭に厳密なHTML comment `<!-- agent-dispatch-task/v3`、単一行flat JSON、`-->`、空行を置き、その後の本文だけをagentへの指示とする。metadataは `version` (3)、`task_id`、`repo`、`profile`、`base_sha`、`timeout_seconds`、`priority`、`expires_at`（branch scopeのみ `branch` を追加）。隠しprompt・追加delimiter・旧形式は受理しない。本文を含む全commentのdigestを保持し、author・権限・期限・exact SHA検査は維持する。通常commentは起動しない。新sessionは新規journal (v3) とする。旧sessionは証跡として保全し再利用しない。
 
-2.2.0 managed supervisorのsource候補では、同じv3 task metadataに `grant_id`（local登録時に割り当てた32文字の小文字16進ID）を1つ追加必須とする。対応grantのtaskだけを候補とし、taskからgrant付与・延長はできない。従来の限定sessionのschemaは維持する。resultのpolicy digestがimmutable grantを結び付け、保持したtask/comment identityでgrant間のreplayを防止する。[managed supervisorの運用](dispatcher-lifecycle.ja.md)参照。
+managed supervisor（Feature 2.2.0以降）では、同じv3 task metadataに `grant_id`（local登録時に割り当てた32文字の小文字16進ID）を1つ追加必須とする。対応grantのtaskだけを候補とし、taskからgrant付与・延長はできない。従来の限定sessionのschemaは維持する。resultのpolicy digestがimmutable grantを結び付け、保持したtask/comment identityでgrant間のreplayを防止する。[managed supervisorの運用](dispatcher-lifecycle.ja.md)参照。
 
 ```markdown
 <!-- agent-dispatch-task/v3
@@ -107,7 +107,7 @@ live status、heartbeat、pollingと失敗時の扱いは[Dispatcherの起動と
 
 実行後、adapterは要求tool、MCP serverなし、CLIがbuiltinと報告したpluginのみを含むinit eventを1回要求する。欠損・想定外の証跡は `CLAUDE_CONFIG_UNEXPECTED` として公開を停止する。version依存の観測であり、plugin実行防止・由来証明・OS sandboxではない。CLIのplugin優先順位は独立に証明していない。[PR #72の証跡](https://github.com/vnzzzz/agentic-development-toolkit/pull/72) は最終cloud connector flagの実効性を証明せず、独立したraw init/terminal記録もない。関連変更後は全実効設定を実機で再確認する。正確なCLI組立てとplugin判定は[adapter実装](../src/agent-dev/dispatcher-go/cmd/agent-dispatcher)を正本とする。
 
-**送信前secret scan。** 検出はGitleaks内蔵の既定ruleへ委譲し、Dispatcherはsecret検出を実装しない。Feature 2.1.0は固定版公式scannerを `/usr/local/lib/agent-dev/gitleaks` に同梱する（[Feature build・release](dev-container-feature.ja.md#release-workflow)参照）。`secret_scanner` 省略時は同梱版を使い、同じversionの信頼済み絶対executableも明示指定できる。fallbackは行わない。scanごとに固定versionと実行時生成の陽性対照を検証する。repository設定、baseline、ignore file、path allowlist、inline allow commentは検出を抑止できない。CLI flag、隔離環境、一時fileの実装は[secretscan.go](../src/agent-dev/dispatcher-go/cmd/agent-dispatcher/secretscan.go)を正本とする。
+**送信前secret scan。** 検出はGitleaks内蔵の既定ruleへ委譲し、Dispatcherはsecret検出を実装しない。Feature 2.1.0以降は固定版公式scannerを `/usr/local/lib/agent-dev/gitleaks` に同梱する（[Feature build・release](dev-container-feature.ja.md#release-workflow)参照）。`secret_scanner` 省略時は同梱版を使い、同じversionの信頼済み絶対executableも明示指定できる。fallbackは行わない。scanごとに固定versionと実行時生成の陽性対照を検証する。repository設定、baseline、ignore file、path allowlist、inline allow commentは検出を抑止できない。CLI flag、隔離環境、一時fileの実装は[secretscan.go](../src/agent-dev/dispatcher-go/cmd/agent-dispatcher/secretscan.go)を正本とする。
 
 対応する最初のremote変更の直前に検査する対象: (1) POSTされる結果/comment本文そのもの（POST前に再検査、recoveryを含む）、(2) 同じtaskが候補をpushする場合、そのcommit object、変更path一覧、単一commit差分（`base..candidate`、push対象SHAに束縛）の新規・変更blob全て。pushは結果POSTより前に起きるため、両方をpush前にscanする。対象外: 履歴、削除内容、local DB/CAS/PDF store、credential path、固定語彙のstatus comment、reaction。
 

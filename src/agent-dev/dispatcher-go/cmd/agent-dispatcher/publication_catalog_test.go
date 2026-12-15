@@ -187,7 +187,7 @@ func TestPublicationCatalogScopeAndRecovery(t *testing.T) {
 	for _, mutate := range []func(*Policy){
 		func(v *Policy) { v.PRPublications[1].PR = v.PRPublications[0].PR },
 		func(v *Policy) { v.PRPublications[1].Branch = v.PRPublications[0].Branch },
-		func(v *Policy) { v.PRPublications[1].PR = 0; v.PRPublications[1].BootstrapHead = head },
+		func(v *Policy) { v.PRPublications[1].PR = 0; v.PRPublications[1].BootstrapHead = "" },
 		func(v *Policy) { v.PRPublications[1].Profiles = []string{"check"} },
 		func(v *Policy) { v.PRPublication = &v.PRPublications[0] },
 		func(v *Policy) { v.StateStorage = "volatile" },

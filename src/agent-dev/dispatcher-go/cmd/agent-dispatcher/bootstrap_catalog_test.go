@@ -59,7 +59,7 @@ func TestBootstrapCatalogInterleavingAndWait(t *testing.T) {
 	}
 	step := func(n, posts int, pr int64) {
 		t.Helper()
-		api.postBase = int64(1000 + posts*1000)
+		api.postBase = int64(posts * 2000)
 		if worked, err := runCycle(ctx, dir, p, j, api, execute); err != nil || !worked || api.posts != posts {
 			t.Fatal("bootstrap catalog task failed", n, err)
 		}
@@ -84,11 +84,11 @@ func TestBootstrapCatalogInterleavingAndWait(t *testing.T) {
 		t.Fatal("waiting branch reserved")
 	}
 	api.prs["feat/other"] = 102
-	appendTask(3, "feat/other", 4101)
+	appendTask(3, "feat/other", 5101)
 	step(3, 3, 102)
 	api.prs["feat/work"] = 101
 	step(1, 4, 101)
-	appendTask(4, "feat/existing", 6101)
+	appendTask(4, "feat/existing", 9101)
 	step(4, 5, 103)
 	if len(api.pushes) != 5 || j.BoundPR != 0 || j.BoundPRs["feat/work"] != 101 || j.BoundPRs["feat/other"] != 102 {
 		t.Fatal("independent durable bindings missing")

@@ -12,6 +12,9 @@ import (
 const commentSeparator = "\n-->\n\n"
 
 func commandPrompt(t Task) string {
+	if t.CommandVariant != "" {
+		return fmt.Sprintf(tr(t.Language, "## ▶️ Run validation\n\n**Profile:** `%s`\n\n**Input:** `%s`\n\n**Variant:** `%s`\n\nExecute the locally authorized fixed command. No remote arguments.", "## ▶️ 検証を実行\n\n**プロファイル:** `%s`\n\n**入力:** `%s`\n\n**選択肢:** `%s`\n\nローカルで許可された固定コマンドを実行する。リモート引数は指定しない。"), t.Profile, t.BaseSHA, t.CommandVariant)
+	}
 	return fmt.Sprintf(tr(t.Language, "## ▶️ Run validation\n\n**Profile:** `%s`\n\n**Input:** `%s`\n\nExecute the locally authorized fixed command. No remote arguments.", "## ▶️ 検証を実行\n\n**プロファイル:** `%s`\n\n**入力:** `%s`\n\nローカルで許可された固定コマンドを実行する。リモート引数は指定しない。"), t.Profile, t.BaseSHA)
 }
 
@@ -60,6 +63,7 @@ type resultMetadata struct {
 	CommentID       int64      `json:"comment_id"`
 	TaskSHA         string     `json:"task_sha256"`
 	Profile         string     `json:"profile"`
+	CommandVariant  string     `json:"command_variant,omitempty"`
 	State           string     `json:"state"`
 	Outcome         string     `json:"outcome"`
 	NumTurns        int        `json:"num_turns"`
@@ -77,7 +81,7 @@ func parseResultMetadata(body string) (resultMetadata, error) {
 	var m resultMetadata
 	_, visible, err := splitComment(body, resultMarker)
 	if err != nil || decodePublisherMetadata(body, resultMarker, &m) != nil ||
-		m.Version != 3 || !validLanguage(m.Language) || !validAgentSelection(m.RequestedModel, m.RequestedEffort) || m.State != "COMPLETED" || m.DisplaySHA != digest([]byte(visible)) {
+		m.Version != 3 || (m.CommandVariant != "" && (!profileNameRE.MatchString(m.CommandVariant) || m.Agent != "command" || m.ExitCode == nil || m.Outcome != "COMMAND_EXITED")) || !validLanguage(m.Language) || !validAgentSelection(m.RequestedModel, m.RequestedEffort) || m.State != "COMPLETED" || m.DisplaySHA != digest([]byte(visible)) {
 		return m, errors.New("invalid result metadata")
 	}
 	return m, nil
@@ -129,6 +133,9 @@ func (m resultMetadata) body(issue int64, publishText bool, report string) (stri
 	fmt.Fprintf(&s, tr(m.Language, "## %s\n\n| Evidence | Value |\n| --- | --- |\n", "## %s\n\n| 証跡 | 値 |\n| --- | --- |\n"), title)
 	fmt.Fprintf(&s, tr(m.Language, "| Outcome | `%s` |\n| Profile | `%s` |\n| Input commit | `%s` |\n", "| 実行結果 | `%s` |\n| プロファイル | `%s` |\n| 入力コミット | `%s` |\n"), m.Outcome, m.Profile, m.BaseSHA)
 	fmt.Fprintf(&s, tr(m.Language, "| Task | [Original instruction](https://github.com/%s/issues/%d#issuecomment-%d) |\n", "| タスク | [元の指示](https://github.com/%s/issues/%d#issuecomment-%d) |\n"), m.Repo, issue, m.CommentID)
+	if m.CommandVariant != "" {
+		fmt.Fprintf(&s, tr(m.Language, "| Command variant | `%s` |\n", "| コマンド選択肢 | `%s` |\n"), m.CommandVariant)
+	}
 	if m.Agent != "" {
 		fmt.Fprintf(&s, tr(m.Language, "| Agent | `%s` |\n", "| 実行担当 | `%s` |\n"), m.Agent)
 	}

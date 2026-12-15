@@ -70,6 +70,8 @@ managed supervisor（Feature 2.2.0以降）では、同じv3 task metadataに `g
 
 限定worktree sessionでは任意の `profiles` に1〜32件のローカル名と明示 `mode`（`goal-readonly`、`goal-validation`、`goal-development`、`command`）およびmode別上限を定義できる。トップレベルの `profile`、`max_seconds`、`validation_commands`、`model`、`effort` との併用不可。既存taskの `profile` で名前を厳密に指定し、`inspect` は名前のみ表示する。`command` は信頼済み絶対実行ファイルを先頭とする固定 `argv` が必須（従来policyでは `max_seconds` も必須）で、可視本文は下記の固定validation形式のみ。Dispatcherによるremote引数置換・shell解釈なし。実行ファイルおよび呼び出すcheckout内コードはoperatorが信頼する必要がある。非zeroを含む通常終了は `COMMAND_EXITED` と明示 `exit_code`（成功判定ではない）。timeout・signal・出力上限超過・worktree driftはuncertain。argv/標準出力のdigest、byte数、標準出力末尾1024byteを記録し、stderr・全stdoutは保存しない。`publish_text` は安全な技術出力のみに明示許可する。任意 `source_path` は実task worktree内のcanonical directoryにPYTHONPATHを固定し、ambient PYTHONPATHの継承・変更を行わない。依存関係は自動導入せず、locked環境実行等の具体的コマンドをローカル承認する。任意env map・credential拡張なし。 固定コマンドにはambient `CLAUDE_CONFIG_DIR` と `CODEX_HOME` を渡さない。設定への依存を除くものであり、local承認済みcommandへの信頼や同一UIDのfilesystem accessを変更するものではない。
 
+named command profileは任意の `command_variants` に1〜32個のlocal名とliteral argv suffix配列を指定できる。例: `"argv": ["/usr/bin/make"], "command_variants": {"fast": ["validate"], "full": ["test"]}`。共通実行ファイル・環境・時間上限・信頼設定を1profileにまとめる。catalogがあるtaskでは `command_variant` を必須とし、省略・未知名・非variant profileでの指定は拒否する。空配列は明示base-only選択として許可するがnullは不可。合成argvは32要素・各1024byteまで。remote名をargvに挿入せず、local承認済みsuffix全体を追加する。任意path・option・command・env・shell入力なし。可視固定command形式ではInputと末尾指示の間に `**Variant:** \`NAME\``（日本語 `**選択肢:** \`NAME\``）を同じ空行区切りで追加する。result metadata/報告に選択名を記載し、既存argv digestは実効argv全体を対象とする。名前はIssue公開情報として扱う。variantなしの既存profile・wire本文は変更しない。
+
 ```markdown
 ## ▶️ Run validation
 

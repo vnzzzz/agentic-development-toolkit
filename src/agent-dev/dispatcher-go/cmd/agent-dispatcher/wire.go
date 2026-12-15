@@ -31,17 +31,18 @@ type Comment struct {
 }
 
 type Task struct {
-	ID        string
-	BaseSHA   string
-	Branch    string
-	Language  string
-	Prompt    string
-	Profile   string
-	Timeout   int64
-	Priority  int64
-	Expires   time.Time
-	CommentID int64
-	SHA       string
+	ID             string
+	BaseSHA        string
+	Branch         string
+	Language       string
+	Prompt         string
+	Profile        string
+	CommandVariant string
+	Timeout        int64
+	Priority       int64
+	Expires        time.Time
+	CommentID      int64
+	SHA            string
 }
 
 func digest(data []byte) string {
@@ -119,6 +120,10 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	if len(p.ApprovedBranches) != 0 {
 		expectedFields++
 	}
+	_, hasVariant := m["command_variant"]
+	if hasVariant {
+		expectedFields++
+	}
 	_, hasTimeout := m["timeout_seconds"]
 	_, hasExpiry := m["expires_at"]
 	if grantLifetimeBudget(p) {
@@ -135,10 +140,13 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	s := func(k string) string { v, _ := m[k].(string); return v }
 	n := func(k string) int64 { v, _ := m[k].(int64); return v }
 	t = Task{ID: s("task_id"), BaseSHA: s("base_sha"), Branch: s("branch"), Language: p.CollaborationLanguage, Prompt: prompt, Timeout: n("timeout_seconds"),
-		Priority: n("priority"), Profile: s("profile"), CommentID: c.ID, SHA: digest([]byte(c.Body))}
+		Priority: n("priority"), Profile: s("profile"), CommandVariant: s("command_variant"), CommentID: c.ID, SHA: digest([]byte(c.Body))}
 	// Require the priority field even if it is zero.
 	_, priorityOK := m["priority"].(int64)
 	spec, profileErr := resolveProfile(p, t.Profile)
+	if hasVariant != (t.CommandVariant != "") || !validCommandSelection(spec, t.CommandVariant) {
+		return t, errors.New("command variant outside local profile")
+	}
 	if grantLifetimeBudget(p) && !hasTimeout {
 		t.Timeout = profileTimeoutLimit(p, spec)
 	} else if t.Timeout < 1 {
@@ -174,7 +182,7 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	if grantLifetimeBudget(p) {
 		for key := range m {
 			switch key {
-			case "version", "task_id", "repo", "profile", "base_sha", "priority", "timeout_seconds", "expires_at":
+			case "version", "task_id", "repo", "profile", "base_sha", "priority", "timeout_seconds", "expires_at", "command_variant":
 			case "grant_id":
 				if p.GrantID == "" {
 					return t, errors.New("unexpected grant field")

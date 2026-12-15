@@ -62,10 +62,25 @@ func runCycleWithHistory(ctx context.Context, dir string, p Policy, j *Journal, 
 	}
 	all, err := api.comments(ctx)
 	if err != nil {
+		if p.GrantID != "" {
+			if isGETDeadline(err) {
+				return false, admissionReadError(ctx, dir, p, errSupervisorReadUnavailable)
+			}
+			if !readRetryable(err) {
+				return false, admissionReadError(ctx, dir, p, err)
+			}
+		}
 		return false, admissionReadError(ctx, dir, p, errPollUnavailable)
 	}
 	if err := verifyPublishedHistory(all, j, p); err != nil {
 		return false, err
+	}
+	// A successful list after a transport outage must also contain the
+	// existing bound status, not merely the immutable task/result history.
+	if p.GrantID != "" && obs != nil {
+		if _, err := findStatus(all, p, j.Status, initialStatusSnapshot(p, j)); err != nil {
+			return false, err
+		}
 	}
 	pending := pendingCandidates(all, j, p)
 	obs.polled(pending)
@@ -99,6 +114,9 @@ func runCycleWithHistory(ctx context.Context, dir string, p Policy, j *Journal, 
 	}
 	c, err := api.fetch(ctx, t.CommentID)
 	if err != nil {
+		if p.GrantID != "" && isGETDeadline(err) {
+			return false, admissionReadError(ctx, dir, p, errSupervisorReadUnavailable)
+		}
 		if readRetryable(err) && ctx.Err() == nil {
 			return false, admissionReadError(ctx, dir, p, errPollUnavailable)
 		}

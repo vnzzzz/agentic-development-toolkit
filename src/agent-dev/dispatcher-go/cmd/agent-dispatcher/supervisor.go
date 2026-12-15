@@ -216,6 +216,7 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 			lifecycle.Phase = "HALTED"
 		}
 		lifecycle.EndedAt = time.Now().UTC()
+		lifecycle.ReadRecovery = nil
 		lifecycle.Transport = stats.snapshot()
 		lifecycle.DispatcherResources = dispatcherResources()
 		if err := saveLifecycle(root, lifecycle); err != nil && runErr == nil {
@@ -238,7 +239,9 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 	running := map[string]*activeGrant{}
 	defer func() {
 		for _, g := range running {
-			if err := g.close(runErr, taskLimitReached(g.api.p, g.journal)); err != nil && runErr == nil {
+			if err := g.close(runErr, taskLimitReached(g.api.p, g.journal)); errors.Is(err, errFinalStatusReadUnavailable) {
+				lifecycle.FinalStatus = "FAILED"
+			} else if err != nil && runErr == nil {
 				runErr = err
 			}
 		}
@@ -273,6 +276,9 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 				return retire(err)
 			}
 			if err := r.api.verify(grantCtx); err != nil {
+				if isGETDeadline(err) {
+					return retire(errSupervisorReadUnavailable)
+				}
 				return retire(err)
 			}
 			r.observer, err = openLiveObserver(grantCtx, g.Dir, g.Policy, g.Journal, r.api)
@@ -285,15 +291,19 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 			running[g.Policy.GrantID] = r
 		}
 		r.journal = g.Journal
-		if err := r.observer.healthy(); err != nil {
-			return false, err
-		}
 		if r.ctx.Err() != nil || !allowed(g.Dir, g.Policy) {
 			return false, errStopped
+		}
+		if err := r.observer.recoverIdleRead(r.ctx); err != nil {
+			return false, admissionReadError(r.ctx, g.Dir, g.Policy, err)
+		}
+		if err := r.observer.healthy(); err != nil {
+			return false, err
 		}
 		return runCycleWithHistory(r.ctx, g.Dir, g.Policy, g.Journal, r.api, execute, r.observer, prior)
 	}
 	next, idle, failures := 0, 0, 0
+	readFailures := 0
 	for ctx.Err() == nil {
 		current, grants, err := snapshotInventory(root)
 		if err != nil {
@@ -320,7 +330,12 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 			if r != nil && (!allowed(g.Dir, g.Policy) || taskLimitReached(g.Policy, g.Journal)) {
 				r.journal = g.Journal
 				delete(running, g.Policy.GrantID)
-				if err := r.close(errStopped, taskLimitReached(g.Policy, g.Journal)); err != nil {
+				if err := r.close(errStopped, taskLimitReached(g.Policy, g.Journal)); errors.Is(err, errFinalStatusReadUnavailable) {
+					lifecycle.FinalStatus = "FAILED"
+					if err := saveLifecycle(root, lifecycle); err != nil {
+						return err
+					}
+				} else if err != nil {
 					return err
 				}
 			}
@@ -328,6 +343,28 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 		worked, active, err := supervisorPass(ctx, grants, &next, cycle)
 		if errors.Is(err, errStopped) && ctx.Err() != nil {
 			break
+		}
+		if errors.Is(err, errSupervisorReadUnavailable) && ctx.Err() == nil {
+			// The error is emitted only before reservation or before a
+			// status mutation of an idle or published task. Re-read durable
+			// history on every attempt, never
+			// retry work or reuse a previous remote queue snapshot.
+			if _, err := grantHistory(grants, ""); err != nil {
+				return err
+			}
+			readFailures++
+			delay := supervisorReadDelay(readFailures, rand.IntN(6))
+			lifecycle.ReadRecovery = &readRecoveryEvidence{
+				ConsecutiveTimeouts: readFailures,
+				RetryAfter:          time.Now().UTC().Add(delay),
+			}
+			if err := saveLifecycle(root, lifecycle); err != nil {
+				return err
+			}
+			if err := waitForRead(ctx, delay); err != nil {
+				break
+			}
+			continue
 		}
 		if errors.Is(err, errPollUnavailable) && ctx.Err() == nil {
 			failures++
@@ -342,7 +379,13 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 		if err != nil {
 			return err
 		}
-		failures = 0
+		failures, readFailures = 0, 0
+		if lifecycle.ReadRecovery != nil {
+			lifecycle.ReadRecovery = nil
+			if err := saveLifecycle(root, lifecycle); err != nil {
+				return err
+			}
+		}
 		if worked {
 			idle = 0
 			continue
@@ -453,6 +496,7 @@ func recoverSupervisor(root string) error {
 	}
 	if old != nil {
 		old.Phase, old.EndedAt = "EXITED", time.Now().UTC()
+		old.ReadRecovery = nil
 		if err := saveLifecycle(root, *old); err != nil {
 			return err
 		}

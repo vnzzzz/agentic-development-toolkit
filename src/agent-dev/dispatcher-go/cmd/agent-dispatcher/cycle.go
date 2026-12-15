@@ -101,7 +101,7 @@ func runCycleWithHistory(ctx context.Context, dir string, p Policy, j *Journal, 
 	// entries when the selection or durable journal write fails.
 	retainedRejections := maps.Clone(j.Rejections)
 	before := len(retainedRejections)
-	t, err := selectTaskWithHistory(all, j, p, head, time.Now(), prior)
+	tasks, err := selectTasksWithHistory(all, j, p, head, time.Now(), prior)
 	if err != nil {
 		j.Rejections = retainedRejections
 		return false, err
@@ -115,37 +115,59 @@ func runCycleWithHistory(ctx context.Context, dir string, p Policy, j *Journal, 
 		// Publish a batch of newly rejected instructions before any
 		// reservation so a disclosure scan failure cannot create an
 		// uncertain reservation for an otherwise valid instruction.
-		if t != nil && p.PublishScope {
+		if len(tasks) != 0 && p.PublishScope {
 			if err := obs.phase(ctx, j, "IDLE", nil, ""); err != nil {
 				return false, admissionReadError(ctx, dir, p, err)
 			}
 		}
 	}
-	if t == nil {
-		return false, admissionReadError(ctx, dir, p, obs.phase(ctx, j, "IDLE", nil, ""))
+	waiting := map[string]bool{}
+	for i := range tasks {
+		t := &tasks[i]
+		if waiting[t.Branch] && publicationTask(p, *t) {
+			continue
+		}
+		effective, ready, err := prepareAdmittedTask(ctx, dir, p, j, api, obs, head, t)
+		if err != nil {
+			return false, err
+		}
+		if !ready {
+			if p.PRPublications == nil {
+				break
+			}
+			waiting[t.Branch] = true
+			continue
+		}
+		return runAdmittedTask(ctx, dir, effective, j, api, launch, obs, t)
 	}
+	return false, admissionReadError(ctx, dir, p, obs.phase(ctx, j, "IDLE", nil, ""))
+}
+
+// A normal PR-creation wait is the only case in which another candidate
+// may be selected. All identity, read and mutation errors remain blocking.
+func prepareAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, api remote, obs *liveObserver, head string, t *Task) (Policy, bool, error) {
 	if err := obs.healthy(); err != nil {
-		return false, err
+		return p, false, err
 	}
 	c, err := api.fetch(ctx, t.CommentID)
 	if err != nil {
 		if p.GrantID != "" && isGETDeadline(err) {
-			return false, admissionReadError(ctx, dir, p, errSupervisorReadUnavailable)
+			return p, false, admissionReadError(ctx, dir, p, errSupervisorReadUnavailable)
 		}
 		if readRetryable(err) && ctx.Err() == nil {
-			return false, admissionReadError(ctx, dir, p, errPollUnavailable)
+			return p, false, admissionReadError(ctx, dir, p, errPollUnavailable)
 		}
-		return false, admissionReadError(ctx, dir, p, err)
+		return p, false, admissionReadError(ctx, dir, p, err)
 	}
 	fresh, err := parseTask(c, p, head, time.Now())
 	if p.GrantID != "" && errors.Is(err, errStopped) {
-		return false, errStopped
+		return p, false, errStopped
 	}
 	if err != nil || fresh != *t {
-		return false, errors.New("task changed before launch")
+		return p, false, errors.New("task changed before launch")
 	}
 	if ctx.Err() != nil || !allowed(dir, p) {
-		return false, errStopped
+		return p, false, errStopped
 	}
 	// Bootstrap PR discovery is read-only and occurs before reservation.
 	// A not-yet-created PR is a normal wait, not an uncertain execution.
@@ -153,28 +175,28 @@ func runCycleWithHistory(ctx context.Context, dir string, p Policy, j *Journal, 
 		var ready bool
 		p, ready, err = admitPublication(ctx, dir, p, j, *t, api)
 		if err != nil {
-			return false, err
+			return p, false, err
 		}
 		if !ready {
-			return false, admissionReadError(ctx, dir, p, obs.phase(ctx, j, "IDLE", nil, ""))
+			return p, false, nil
 		}
 	}
 	if ctx.Err() != nil || !allowed(dir, p) {
-		return false, errStopped
+		return p, false, errStopped
 	}
 	if t.ArtifactTaskID != "" {
 		data, err := readArtifactInput(dir, p, j, *t)
 		if err != nil {
 			// A previously published artifact is missing or altered. Do not
 			// reserve or launch, and do not silently regenerate it.
-			return false, err
+			return p, false, err
 		}
 		t.artifactStdin, t.artifactReady = string(data), true
 	}
 	if ctx.Err() != nil || !allowed(dir, p) {
-		return false, errStopped
+		return p, false, errStopped
 	}
-	return runAdmittedTask(ctx, dir, p, j, api, launch, obs, t)
+	return p, true, nil
 }
 
 // Reservation and all subsequent execution/publication share one scope for

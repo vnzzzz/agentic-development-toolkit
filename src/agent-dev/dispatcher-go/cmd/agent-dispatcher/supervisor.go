@@ -438,6 +438,8 @@ func supervisorStatus(root string) error {
 			"publish_scope":       p.PublishScope,
 			"abandoned_unknown":   g.Abandoned, "journal_sha256": journalSHA,
 			"max_tasks": p.MaxTasks, "reserved": len(j.Records), "profile_names": profileNames(p),
+			"pr_publications":       p.PRPublications,
+			"bound_prs":              j.BoundPRs,
 			"command_variant_names": catalogVariantNames(p),
 			"approved_heads":        p.ApprovedHeads, "approved_branches": p.ApprovedBranches,
 			"after_comment_id": p.After, "live_status": j.Status, "execution_evidence": summarizeExecution(j),

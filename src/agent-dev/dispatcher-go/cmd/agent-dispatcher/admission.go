@@ -29,6 +29,14 @@ type replayHistory struct {
 }
 
 func selectTaskWithHistory(comments []Comment, j *Journal, p Policy, head string, now time.Time, prior *replayHistory) (*Task, error) {
+	tasks, err := selectTasksWithHistory(comments, j, p, head, now, prior)
+	if err != nil || len(tasks) == 0 {
+		return nil, err
+	}
+	return &tasks[0], nil
+}
+
+func selectTasksWithHistory(comments []Comment, j *Journal, p Policy, head string, now time.Time, prior *replayHistory) ([]Task, error) {
 	known := map[int64]bool{}
 	for _, r := range j.Records {
 		known[r.CommentID] = true
@@ -109,10 +117,7 @@ func selectTaskWithHistory(comments []Comment, j *Journal, p Policy, head string
 		}
 		return candidates[i].CommentID < candidates[k].CommentID
 	})
-	if len(candidates) == 0 {
-		return nil, nil
-	}
-	return &candidates[0], nil
+	return candidates, nil
 }
 
 func matchResult(comments []Comment, r Record, p Policy) (int64, error) {

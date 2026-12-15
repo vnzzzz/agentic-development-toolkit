@@ -51,6 +51,7 @@ type Journal struct {
 	Rejections map[int64]Rejection `json:"rejections,omitempty"`
 	Status     *StatusBinding      `json:"live_status,omitempty"`
 	BoundPR    int64               `json:"bound_pr,omitempty"`
+	BoundPRs   map[string]int64    `json:"bound_prs,omitempty"`
 }
 
 func privateInfo(path string, mode os.FileMode, dir bool) error {

@@ -168,7 +168,7 @@ func validateCatalogShape(p Policy) error {
 		if s.Model != "" || s.Effort != "" || s.Agent != "" {
 			return errors.New("agent, model and effort require an agent profile")
 		}
-		if !validProfileMax(p, s.MaxSeconds, false) ||
+		if !validProfileMax(p, s.MaxSeconds) ||
 			len(s.ValidationCommands) != 0 || len(s.Argv) < 1 || len(s.Argv) > 32 ||
 			!filepath.IsAbs(s.Argv[0]) || filepath.Clean(s.Argv[0]) != s.Argv[0] {
 			return errors.New("invalid direct command bounds")
@@ -285,7 +285,7 @@ func validateProfile(p Policy) error {
 			return errors.New("invalid read-only bounds")
 		}
 	case "goal-validation", "goal-development":
-		if !validProfileMax(p, p.MaxSeconds, false) ||
+		if !validProfileMax(p, p.MaxSeconds) ||
 			(policyProfile(p) == "goal-validation" && len(p.ValidationCommands) < 1) || len(p.ValidationCommands) > 32 {
 			return errors.New("invalid validation bounds")
 		}

@@ -25,7 +25,7 @@ func validateCodexProfileShape(p Policy, s ExecutionProfile) error {
 		return errors.New("invalid agent model or effort")
 	}
 	if s.Agent != "codex" || s.Mode != "goal-development" || validateWritePaths(s.WritePaths) != nil ||
-		!validProfileMax(p, s.MaxSeconds, false) ||
+		!validProfileMax(p, s.MaxSeconds) ||
 		len(s.ValidationCommands) != 0 || len(s.Argv) != 0 || s.SourcePath != "" ||
 		!filepath.IsAbs(s.CodexExecutable) || filepath.Clean(s.CodexExecutable) != s.CodexExecutable {
 		return errors.New("invalid Codex development bounds")

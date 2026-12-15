@@ -158,3 +158,62 @@ func TestGrantLifetimeBudgetSeparation(t *testing.T) {
 		t.Fatal("legacy preparation behavior changed")
 	}
 }
+
+type slowBudgetReaction struct {
+	*fakeRemote
+	rocketFinished bool
+}
+
+func (r *slowBudgetReaction) react(ctx context.Context, _ int64, name string) error {
+	if name != "rocket" {
+		return nil
+	}
+	// Deliberately exceed the one-second worker budget before launch.
+	timer := time.NewTimer(1100 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		r.rocketFinished = true
+		return nil
+	}
+}
+
+func TestGrantLifetimeShortBudgetStartsAfterPreparation(t *testing.T) {
+	dir, p, _, head := fixture(t)
+	p.StateStorage = "persistent"
+	p.ExecutionBudget = "grant"
+	p.ApprovedHeads = []string{head}
+	p.MaxTasks = 2
+	p.Profiles = map[string]ExecutionProfile{"check": {Mode: "command", Argv: []string{"/bin/true"}}}
+	root := dir + "-short-budget"
+	if _, err := initSupervisor(root, p); err != nil {
+		t.Fatal(err)
+	}
+	_, grants, err := snapshotInventory(root)
+	if err != nil || len(grants) != 1 {
+		t.Fatal("inventory", err)
+	}
+	g := grants[0]
+	c := budgetComment(t, g.Policy, head, func(f map[string]any) {
+		f["profile"] = "check"
+		f["timeout_seconds"] = 1
+	})
+	api := &slowBudgetReaction{fakeRemote: &fakeRemote{p: g.Policy, list: []Comment{c}}}
+	worked, err := runCycleWithHistory(context.Background(), g.Dir, g.Policy, g.Journal, api,
+		func(ctx context.Context, p Policy, task Task) (Terminal, error) {
+			if !api.rocketFinished || ctx.Err() != nil || task.Timeout != 1 {
+				t.Fatal("pre-launch work consumed the worker budget")
+			}
+			deadline, ok := ctx.Deadline()
+			if !ok || time.Until(deadline) > time.Second {
+				t.Fatal("worker cap lost")
+			}
+			code := 0
+			return Terminal{Result: "synthetic command result", CommandExit: &code}, nil
+		}, nil, nil)
+	if err != nil || !worked || api.posts != 1 {
+		t.Fatal("separate worker budget", worked, err)
+	}
+}

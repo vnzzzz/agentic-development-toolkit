@@ -7,7 +7,7 @@ import (
 
 const (
 	defaultPreparationSeconds = 120
-	outboundBudget             = 300 * time.Second
+	outboundBudget            = 300 * time.Second
 )
 
 // Explicit local opt-in: old policies retain their original caps and schema.
@@ -15,9 +15,8 @@ func grantLifetimeBudget(p Policy) bool {
 	return p.ExecutionBudget == "grant"
 }
 
-func validProfileMax(p Policy, seconds int64, optionalLegacy bool) bool {
-	return seconds >= 0 && seconds <= 14400 &&
-		(seconds > 0 || optionalLegacy || grantLifetimeBudget(p))
+func validProfileMax(p Policy, seconds int64) bool {
+	return seconds >= 0 && seconds <= 14400 && (seconds > 0 || grantLifetimeBudget(p))
 }
 
 func profileTimeoutLimit(p Policy, s ExecutionProfile) int64 {

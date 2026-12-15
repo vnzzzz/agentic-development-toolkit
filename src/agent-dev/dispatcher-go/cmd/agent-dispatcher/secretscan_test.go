@@ -152,6 +152,57 @@ func TestScanFailsClosed(t *testing.T) {
 	}
 }
 
+// Deterministic entropy extremes, including input that made the old sampler
+// produce a low-entropy canary. Never print credential-shaped test values.
+func TestCanaryDistinctCharacters(t *testing.T) {
+	for _, raw := range canaryEdgeInputs() {
+		value := string(canaryFromRandom(raw))
+		prefix := "canary = " + "AKIA"
+		suffix := strings.TrimSuffix(strings.TrimPrefix(value, prefix), "\n")
+		if !strings.HasPrefix(value, prefix) || !strings.HasSuffix(value, "\n") || len(suffix) != 16 {
+			t.Fatal("invalid canary shape")
+		}
+		seen := map[byte]bool{}
+		for i := 0; i < len(suffix); i++ {
+			b := suffix[i]
+			if !strings.ContainsRune("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", rune(b)) || strings.ContainsRune("AKI", rune(b)) || seen[b] {
+				t.Fatal("canary did not meet pinned rule constraints")
+			}
+			seen[b] = true
+		}
+	}
+}
+
+func canaryEdgeInputs() [][16]byte {
+	inputs := make([][16]byte, 256)
+	for i := range inputs {
+		for j := range inputs[i] {
+			inputs[i][j] = byte(i)
+		}
+	}
+	return inputs
+}
+
+// Demonstrate the old generator's possible miss and validate deterministic
+// edge cases against the actual pinned rules, without using real credentials.
+func TestRealGitleaksCanaryGenerator(t *testing.T) {
+	scanner := os.Getenv("AGENT_DISPATCHER_GITLEAKS")
+	if scanner == "" {
+		t.Skip("residual gap: real Gitleaks " + gitleaksVersion + " not provided")
+	}
+	ctx := context.Background()
+	oldLowEntropy := []byte("canary = " + "AKIA" + strings.Repeat("A", 16) + "\n")
+	if err := scanInputs(ctx, scanner, [][]byte{oldLowEntropy}); err != nil {
+		t.Fatal("old generator's low-entropy example did not demonstrate the expected miss", err)
+	}
+	inputs := canaryEdgeInputs()
+	for _, i := range []int{0, 1, 31, 127, 255} {
+		if err := scanInputs(ctx, scanner, [][]byte{canaryFromRandom(inputs[i])}); scanReason(err) != "SECRET_SCAN_FINDING" {
+			t.Fatalf("pinned scanner missed deterministic positive control %d: %v", i, err)
+		}
+	}
+}
+
 // Optional live check against the real pinned scanner. Skipped (and reported
 // as a residual gap) unless AGENT_DISPATCHER_GITLEAKS names the executable.
 func TestRealGitleaksCanary(t *testing.T) {

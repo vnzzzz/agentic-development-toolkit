@@ -118,18 +118,31 @@ func writeScanDir(dir string, inputs [][]byte) error {
 	return nil
 }
 
-// A random runtime canary proves the scanner, default rules and clean
-// environment are active. It is generated, never committed.
+// A fresh synthetic positive control exercises the scanner, its default
+// rules and clean environment. It is generated, never committed.
 func scanCanary() ([]byte, error) {
-	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
-	raw := make([]byte, 16)
-	if _, err := rand.Read(raw); err != nil {
+	var raw [16]byte
+	if _, err := rand.Read(raw[:]); err != nil {
 		return nil, err
 	}
+	return canaryFromRandom(raw), nil
+}
+
+func canaryFromRandom(raw [16]byte) []byte {
+	// Gitleaks v8.30.0's aws-access-token rule requires entropy > 3
+	// and excludes the EXAMPLE suffix. Pick distinct base32 characters
+	// without replacement, excluding the prefix's A, K and I. Even a
+	// degenerate random input gives a 20-character match with entropy
+	// log2(20)-2/20 > 3 and cannot end in EXAMPLE. Modulo bias is
+	// irrelevant for this synthetic control; no credential is generated.
+	pool := []byte("BCDEFGHJLMNOPQRSTUVWXYZ234567")
 	for i, b := range raw {
-		raw[i] = alphabet[int(b)%len(alphabet)]
+		j := int(b) % len(pool)
+		raw[i] = pool[j]
+		pool[j] = pool[len(pool)-1]
+		pool = pool[:len(pool)-1]
 	}
-	return []byte("canary = " + "AKIA" + string(raw) + "\n"), nil
+	return []byte("canary = " + "AKIA" + string(raw[:]) + "\n")
 }
 
 // scanInputs fails closed. Anything not valid UTF-8 text, over a limit or

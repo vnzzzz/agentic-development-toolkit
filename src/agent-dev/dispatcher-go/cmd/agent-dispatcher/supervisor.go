@@ -338,8 +338,9 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 			break
 		}
 		if errors.Is(err, errSupervisorReadUnavailable) && ctx.Err() == nil {
-			// The error is emitted only before reservation or a status
-			// mutation. Re-read durable history on every attempt, never
+			// The error is emitted only before reservation or before a
+			// status mutation of an idle or published task. Re-read durable
+			// history on every attempt, never
 			// retry work or reuse a previous remote queue snapshot.
 			if _, err := grantHistory(grants, ""); err != nil {
 				return err
@@ -348,7 +349,7 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 			delay := supervisorReadDelay(readFailures, rand.IntN(6))
 			lifecycle.ReadRecovery = &readRecoveryEvidence{
 				ConsecutiveTimeouts: readFailures,
-				RetryAfter: time.Now().UTC().Add(delay),
+				RetryAfter:          time.Now().UTC().Add(delay),
 			}
 			if err := saveLifecycle(root, lifecycle); err != nil {
 				return err

@@ -227,7 +227,7 @@ func (o *liveObserver) healthy() error {
 	return nil
 }
 
-// Recover only a failed pre-PATCH read in IDLE. No mutation was attempted.
+// Recover only a failed pre-PATCH read in IDLE or PUBLISHED. No status mutation was attempted.
 // Keep the status writer gate across the fresh read and identity check.
 func (o *liveObserver) recoverIdleRead(ctx context.Context) error {
 	// Preserve the normal nonblocking health check; only an observed
@@ -330,7 +330,7 @@ func (o *liveObserver) sendLocked(ctx context.Context, terminal bool) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if o.p.GrantID != "" && !terminal && snapshot.Phase == "IDLE" && isGETDeadline(err) {
+		if o.p.GrantID != "" && !terminal && (snapshot.Phase == "IDLE" || snapshot.Phase == "PUBLISHED") && isGETDeadline(err) {
 			o.mu.Lock()
 			o.idleReadBlocked = true
 			o.mu.Unlock()

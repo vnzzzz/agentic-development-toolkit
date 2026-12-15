@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -46,28 +47,29 @@ func validateStatusBinding(p Policy, b *StatusBinding) error {
 }
 
 type statusSnapshot struct {
-	Version         int    `json:"version"`
-	GrantID         string `json:"grant_id,omitempty"`
-	Language        string `json:"collaboration_language,omitempty"`
-	Repo            string `json:"repo"`
-	Issue           int64  `json:"issue"`
-	SessionID       string `json:"session_id"`
-	PolicySHA       string `json:"policy_sha256"`
-	Phase           string `json:"phase"`
-	HeartbeatAt     string `json:"heartbeat_at"`
-	LastPollAt      string `json:"last_successful_poll_at,omitempty"`
-	Candidates      int    `json:"candidates_at_last_poll"`
-	TaskID          string `json:"task_id,omitempty"`
-	TaskCommentID   int64  `json:"task_comment_id,omitempty"`
-	TaskProfile     string `json:"task_profile,omitempty"`
-	BaseSHA         string `json:"base_sha,omitempty"`
-	StartedAt       string `json:"task_started_at,omitempty"`
-	MaxTasks        int    `json:"max_tasks"`
-	Published       int    `json:"published"`
-	Rejected        int    `json:"rejected"`
-	LastResult      int64  `json:"last_result_comment_id,omitempty"`
-	Reason          string `json:"reason,omitempty"`
-	PolicyExpiresAt string `json:"policy_expires_at"`
+	Version         int          `json:"version"`
+	GrantID         string       `json:"grant_id,omitempty"`
+	Language        string       `json:"collaboration_language,omitempty"`
+	Repo            string       `json:"repo"`
+	Issue           int64        `json:"issue"`
+	SessionID       string       `json:"session_id"`
+	PolicySHA       string       `json:"policy_sha256"`
+	Phase           string       `json:"phase"`
+	HeartbeatAt     string       `json:"heartbeat_at"`
+	LastPollAt      string       `json:"last_successful_poll_at,omitempty"`
+	Candidates      int          `json:"candidates_at_last_poll"`
+	TaskID          string       `json:"task_id,omitempty"`
+	TaskCommentID   int64        `json:"task_comment_id,omitempty"`
+	TaskProfile     string       `json:"task_profile,omitempty"`
+	BaseSHA         string       `json:"base_sha,omitempty"`
+	StartedAt       string       `json:"task_started_at,omitempty"`
+	MaxTasks        int          `json:"max_tasks"`
+	Published       int          `json:"published"`
+	Rejected        int          `json:"rejected"`
+	LastResult      int64        `json:"last_result_comment_id,omitempty"`
+	Reason          string       `json:"reason,omitempty"`
+	PolicyExpiresAt string       `json:"policy_expires_at"`
+	Scope           *statusScope `json:"scope,omitempty"`
 }
 
 type statusRemote interface {
@@ -98,7 +100,8 @@ func statusIdentity(c Comment, p Policy, s statusSnapshot) bool {
 	return err == nil && c.ID > p.After && c.User.ID == p.Publisher && c.IssueURL == issueURL(p) &&
 		c.Created != "" && c.Updated != "" &&
 		got.Version == 2 && got.GrantID == s.GrantID && got.Language == s.Language && got.Repo == s.Repo && got.Issue == s.Issue &&
-		got.SessionID == s.SessionID && got.PolicySHA == s.PolicySHA
+		got.SessionID == s.SessionID && got.PolicySHA == s.PolicySHA && reflect.DeepEqual(got.Scope, s.Scope) &&
+		(s.Scope == nil || (got.MaxTasks == s.MaxTasks && got.PolicyExpiresAt == s.PolicyExpiresAt))
 }
 
 func findStatus(all []Comment, p Policy, binding *StatusBinding, s statusSnapshot) (int64, error) {
@@ -140,7 +143,7 @@ func nowStamp() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 func initialStatusSnapshot(p Policy, j *Journal) statusSnapshot {
 	return statusSnapshot{Version: 2, GrantID: p.GrantID, Language: p.CollaborationLanguage, Repo: p.Repo, Issue: p.Issue, SessionID: j.Status.SessionID,
 		PolicySHA: j.PolicySHA, Phase: "STARTING", HeartbeatAt: nowStamp(),
-		PolicyExpiresAt: p.Expires.UTC().Format(time.RFC3339), MaxTasks: p.MaxTasks}
+		PolicyExpiresAt: p.Expires.UTC().Format(time.RFC3339), MaxTasks: p.MaxTasks, Scope: disclosedScope(p)}
 }
 
 func openLiveObserver(ctx context.Context, dir string, p Policy, j *Journal, api statusRemote) (*liveObserver, error) {
@@ -152,6 +155,13 @@ func openLiveObserver(ctx context.Context, dir string, p Policy, j *Journal, api
 	}
 	b := j.Status
 	s := initialStatusSnapshot(p, j)
+	// Scope is immutable and explicitly disclosed; inspect the exact new
+	// metadata and Markdown projection once before any status mutation.
+	if s.Scope != nil {
+		if err := scanStatusScope(ctx, p, s); err != nil {
+			return nil, err
+		}
+	}
 	all, err := api.comments(ctx)
 	if err != nil {
 		// Only the first read, before any status creation intent or POST.

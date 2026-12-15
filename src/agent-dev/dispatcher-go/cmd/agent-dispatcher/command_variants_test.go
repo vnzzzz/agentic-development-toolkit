@@ -114,3 +114,64 @@ func TestCommandVariantLocalShape(t *testing.T) {
 		t.Fatal("legacy fixed command rejected", err)
 	}
 }
+
+func TestManagedVariantScopeAndSwitch(t *testing.T) {
+	root, p, _, head := grantFixture(t)
+	p.Issue++
+	p.LiveStatus, p.PublishScope, p.ExecutionBudget = true, true, "grant"
+	p.Profile = ""
+	p.Profiles = map[string]ExecutionProfile{
+		"check": {Mode: "command", Argv: []string{"/usr/bin/printf", "%s"}, CommandVariants: map[string][]string{"small": {"small-fixture"}, "large": {"large-fixture"}}},
+	}
+	id, err := enrollGrant(root, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, grants, err := snapshotInventory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := grants[1]
+	api := &statusFixture{fakeRemote: &fakeRemote{p: g.Policy}}
+	ctx := context.Background()
+	o, err := openLiveObserver(ctx, g.Dir, g.Policy, g.Journal, api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, err := parseStatus(api.list[0].Body)
+	if err != nil || status.Scope == nil || len(status.Scope.Profiles) != 1 ||
+		strings.Join(status.Scope.Profiles[0].CommandVariants, ",") != "large,small" ||
+		strings.Contains(api.list[0].Body, "small-fixture") {
+		t.Fatal("scope choices unavailable or private argv disclosed", err)
+	}
+	next, launches := 1, 0
+	for n, name := range []string{"small", "large"} {
+		c := variantComment(t, g.Policy, head, name, true)
+		c.ID += int64(n)
+		if n == 1 {
+			c.Body = strings.Replace(c.Body, taskID, "6b90c027-ea3c-4b82-96d7-121220260042", 1)
+		}
+		api.list = append(api.list, c)
+		_, grants, err = snapshotInventory(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		next = 1
+		worked, _, err := supervisorPass(ctx, grants, &next, func(ctx context.Context, g retainedGrant, prior *replayHistory) (bool, error) {
+			if g.Policy.GrantID != id {
+				return false, nil
+			}
+			return runCycleWithHistory(ctx, g.Dir, g.Policy, g.Journal, api, func(ctx context.Context, p Policy, task Task) (Terminal, error) {
+				launches++
+				return execute(ctx, p, task)
+			}, o, prior)
+		})
+		if err != nil || !worked || launches != n+1 {
+			t.Fatal("managed choice failed", err, launches)
+		}
+	}
+	_, grants, err = snapshotInventory(root)
+	if err != nil || len(grants) != 2 || len(grants[1].Journal.Records) != 2 {
+		t.Fatal("managed choice created a grant or lost records", err)
+	}
+}

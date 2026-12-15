@@ -125,6 +125,7 @@ func validateCatalogShape(p Policy) error {
 		p.MaxSeconds != 0 || len(p.ValidationCommands) != 0 || p.Model != "" || p.Effort != "" {
 		return errors.New("catalog requires bounded worktree session and no legacy profile")
 	}
+	variantCount := 0
 	for name, s := range p.Profiles {
 		if !profileNameRE.MatchString(name) {
 			return errors.New("invalid local profile name")
@@ -146,6 +147,10 @@ func validateCatalogShape(p Policy) error {
 		}
 		if err := validateCommandVariants(s); err != nil {
 			return err
+		}
+		variantCount += len(s.CommandVariants)
+		if variantCount > maxCatalogVariants {
+			return errors.New("command variant catalog exceeds limit")
 		}
 		if s.Agent == "codex" {
 			if err := validateCodexProfileShape(p, s); err != nil {

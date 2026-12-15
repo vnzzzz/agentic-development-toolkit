@@ -139,7 +139,7 @@ func runAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, api 
 	if err := transition(dir, j, r); err != nil {
 		return false, err
 	}
-	taskDeadlineCtx, cancel := context.WithDeadline(ctx, t.Expires)
+	taskDeadlineCtx, cancel := context.WithDeadline(ctx, taskDeadline(p, *t))
 	defer cancel()
 	defer func() {
 		notifyTaskFinished(ctx, dir, p, api, j.Records[t.ID], runErr)
@@ -151,10 +151,7 @@ func runAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, api 
 	started := time.Now()
 	stage := "PREPARING_STATUS"
 	if sessionMode(p) {
-		seconds := t.Timeout
-		if p.PreparationSeconds > 0 {
-			seconds = p.PreparationSeconds
-		}
+		seconds := preparationBudget(p, *t)
 		var cancelBudget context.CancelFunc
 		taskCtx, cancelBudget = context.WithTimeout(taskDeadlineCtx, time.Duration(seconds)*time.Second)
 		defer cancelBudget()
@@ -187,8 +184,16 @@ func runAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, api 
 		err = obs.phase(taskCtx, j, "RUNNING", t, "")
 	}
 	if err == nil && taskCtx.Err() == nil && allowed(dir, p) {
-		notifyTaskReaction(taskDeadlineCtx, dir, p, api, t.CommentID, "rocket")
-		if p.PreparationSeconds > 0 {
+		reactionCtx := taskDeadlineCtx
+		if grantLifetimeBudget(p) {
+			reactionCtx = taskCtx
+		}
+		notifyTaskReaction(reactionCtx, dir, p, api, t.CommentID, "rocket")
+		if grantLifetimeBudget(p) && taskCtx.Err() == nil {
+			var cancelExecution context.CancelFunc
+			taskCtx, cancelExecution = executionContext(taskDeadlineCtx, t.Timeout)
+			defer cancelExecution()
+		} else if !grantLifetimeBudget(p) && p.PreparationSeconds > 0 {
 			// The explicit local preparation budget does not extend absolute
 			// task/session expiry. Execution still has its original bound.
 			var cancelExecution context.CancelFunc
@@ -253,6 +258,13 @@ func runAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, api 
 		if terminal.Candidate.SHA != "" {
 			outcome = "DEVELOPMENT_READY"
 		}
+	}
+	// Grant-lifetime mode separates outbound scanning and advance from the
+	// worker budget, without extending the absolute authorization deadline.
+	if grantLifetimeBudget(p) {
+		var cancelOutbound context.CancelFunc
+		taskCtx, cancelOutbound = context.WithTimeout(taskDeadlineCtx, outboundBudget)
+		defer cancelOutbound()
 	}
 	selection, err := resolveProfile(p, t.Profile)
 	if err != nil {

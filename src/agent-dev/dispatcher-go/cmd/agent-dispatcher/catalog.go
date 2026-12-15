@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"time"
 )
 
 // A catalog is local immutable authorization, not an instruction supplied by
@@ -169,7 +168,7 @@ func validateCatalogShape(p Policy) error {
 		if s.Model != "" || s.Effort != "" || s.Agent != "" {
 			return errors.New("agent, model and effort require an agent profile")
 		}
-		if s.MaxSeconds < 1 || s.MaxSeconds > 14400 ||
+		if !validProfileMax(p, s.MaxSeconds, false) ||
 			len(s.ValidationCommands) != 0 || len(s.Argv) < 1 || len(s.Argv) > 32 ||
 			!filepath.IsAbs(s.Argv[0]) || filepath.Clean(s.Argv[0]) != s.Argv[0] {
 			return errors.New("invalid direct command bounds")
@@ -230,7 +229,7 @@ func executeCommand(ctx context.Context, p Policy, t Task, s ExecutionProfile, e
 			commandEnv = append(commandEnv, v)
 		}
 	}
-	data, code, err := runCommandExit(ctx, time.Duration(t.Timeout)*time.Second, 16<<20,
+	data, code, err := runCommandExit(ctx, workerTimeout(ctx, p, t), 16<<20,
 		p.Workspace, commandEnv, nil, s.Argv[0], s.Argv[1:]...)
 	if err != nil {
 		return Terminal{}, err
@@ -286,7 +285,7 @@ func validateProfile(p Policy) error {
 			return errors.New("invalid read-only bounds")
 		}
 	case "goal-validation", "goal-development":
-		if p.MaxSeconds < 1 || p.MaxSeconds > 14400 ||
+		if !validProfileMax(p, p.MaxSeconds, false) ||
 			(policyProfile(p) == "goal-validation" && len(p.ValidationCommands) < 1) || len(p.ValidationCommands) > 32 {
 			return errors.New("invalid validation bounds")
 		}

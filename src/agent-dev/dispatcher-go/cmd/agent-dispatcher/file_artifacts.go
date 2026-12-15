@@ -120,7 +120,16 @@ func fileArtifactCommandInput(t Task, s ExecutionProfile, argv []string) ([]stri
 	argv = slices.Clone(argv)
 	stdin := []byte(t.artifactStdin)
 	if len(s.FileFromProfiles) != 0 {
-		data, err := readPrivate(filepath.Join(t.artifactIODir, "input"), maxStdoutArtifactBytes)
+		path := filepath.Join(t.artifactIODir, "input")
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			return nil, nil, errors.New("invalid prepared file input")
+		}
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || st.Nlink != 1 {
+			return nil, nil, errors.New("prepared input must be an independent file")
+		}
+		data, err := readPrivate(path, maxStdoutArtifactBytes)
 		if err != nil || digest(data) != t.ArtifactSHA || !t.artifactReady {
 			return nil, nil, errors.New("prepared file input changed")
 		}
@@ -154,6 +163,17 @@ func openFileArtifact(path string, limit int64, capture bool) ([]byte, error) {
 	if syscall.Fstat(dirfd, &ds) != nil || ds.Mode&syscall.S_IFMT != syscall.S_IFDIR || ds.Mode&0777 != 0700 || int(ds.Uid) != os.Geteuid() {
 		return nil, errors.New("invalid opened file artifact directory")
 	}
+	// Reject a special file before opening it as well as checking the
+	// opened descriptor. The private directory and trusted same-UID
+	// command boundary still apply; this is not an adversarial sandbox.
+	info, err := os.Lstat(filepath.Join(path, "output"))
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("file artifact output must be regular")
+	}
+	before, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || before.Nlink != 1 || int(before.Uid) != os.Geteuid() || before.Size > limit {
+		return nil, errors.New("invalid file artifact output identity")
+	}
 	fd, err := syscall.Openat(dirfd, "output", syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, errors.New("file artifact output missing or inaccessible")
@@ -163,6 +183,7 @@ func openFileArtifact(path string, limit int64, capture bool) ([]byte, error) {
 	var st syscall.Stat_t
 	if syscall.Fstat(fd, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG ||
 		int(st.Uid) != os.Geteuid() || st.Nlink != 1 || st.Size < 0 || st.Size > limit ||
+		st.Dev != before.Dev || st.Ino != before.Ino ||
 		(!capture && st.Mode&0777 != 0600) {
 		return nil, errors.New("invalid file artifact output")
 	}

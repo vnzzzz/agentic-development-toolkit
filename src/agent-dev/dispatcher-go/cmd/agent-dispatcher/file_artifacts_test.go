@@ -15,8 +15,13 @@ func TestFileArtifactHandoff(t *testing.T) {
 	p.PublishText, p.LiveStatus, p.PublishScope = false, true, true
 	p.ExecutionBudget = "grant"
 	p.MaxTasks = 4
+	seed := filepath.Join(t.TempDir(), "seed")
+	payload := []byte("nonempty-private-file-fixture\x00\xff")
+	if err := os.WriteFile(seed, payload, 0600); err != nil {
+		t.Fatal(err)
+	}
 	p.Profiles = map[string]ExecutionProfile{
-		"produce": {Mode: "command", Argv: []string{"/bin/cp", "/dev/null", artifactOutputArg}, FileArtifactMaxBytes: 128},
+		"produce": {Mode: "command", Argv: []string{"/bin/cp", seed, artifactOutputArg}, FileArtifactMaxBytes: 128},
 		"transform": {Mode: "command", Argv: []string{"/bin/cp", artifactInputArg, artifactOutputArg}, FileFromProfiles: []string{"produce"}, FileArtifactMaxBytes: 128},
 		"consume": {Mode: "command", Argv: []string{"/usr/bin/sha256sum", artifactInputArg}, FileFromProfiles: []string{"transform"}},
 	}
@@ -37,7 +42,7 @@ func TestFileArtifactHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	sha := digest(nil)
+	sha := digest(payload)
 	ids := []string{taskID, "6b90c027-ea3c-4b82-96d7-121220260081", "6b90c027-ea3c-4b82-96d7-121220260082"}
 	api := &fakeRemote{p: p}
 	for n, profile := range []string{"produce", "transform", "consume"} {
@@ -56,11 +61,12 @@ func TestFileArtifactHandoff(t *testing.T) {
 			t.Fatal("file path leaked or malformed result", err)
 		}
 		if n < 2 {
-			if m.FileArtifact == nil || m.FileArtifact.SHA256 != sha || m.StdoutArtifact != nil {
+			if m.FileArtifact == nil || m.FileArtifact.SHA256 != sha || m.FileArtifact.Bytes != int64(len(payload)) || m.StdoutArtifact != nil {
 				t.Fatal("missing file descriptor")
 			}
-			if _, err := readRetainedFileArtifact(g.Dir, ids[n], *m.FileArtifact); err != nil {
-				t.Fatal(err)
+			data, err := readRetainedFileArtifact(g.Dir, ids[n], *m.FileArtifact)
+			if err != nil || string(data) != string(payload) {
+				t.Fatal("retained file differs from source", err)
 			}
 		} else if m.FileArtifact != nil || !strings.Contains(j.Records[ids[n]].Result, sha) {
 			t.Fatal("consumer did not hash file")
@@ -71,6 +77,18 @@ func TestFileArtifactHandoff(t *testing.T) {
 	}
 	if len(j.Records) != 3 {
 		t.Fatal("expected three retained tasks")
+	}
+	// The consumer must never launch on a changed retained file, even
+	// after its valid producer result was already published.
+	if err := os.WriteFile(filepath.Join(fileArtifactDir(g.Dir, ids[1]), "output"), []byte("modified"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	api.list = append(api.list, artifactComment(t, p, head, "consume", "6b90c027-ea3c-4b82-96d7-121220260083", 701, ids[1], sha))
+	if worked, err := runCycle(ctx, g.Dir, p, j, api, func(context.Context, Policy, Task) (Terminal, error) {
+		t.Fatal("modified retained file launched consumer")
+		return Terminal{}, nil
+	}); err == nil || worked || len(j.Records) != 3 || api.posts != 3 {
+		t.Fatal("modified retained file did not block before reservation", err)
 	}
 }
 

@@ -72,6 +72,9 @@ func selectTaskWithHistory(comments []Comment, j *Journal, p Policy, head string
 			return nil, errors.New("invalid task transport")
 		}
 		t, err := parseTask(c, p, head, now)
+		if err == nil && t.ArtifactTaskID != "" {
+			_, err = artifactSource(p, j, t)
+		}
 		if errors.Is(err, errStopped) {
 			return nil, err
 		}

@@ -19,10 +19,12 @@ type statusScope struct {
 }
 
 type statusScopeProfile struct {
-	Name            string   `json:"name"`
-	Mode            string   `json:"mode"`
-	MaxSeconds      int64    `json:"max_seconds"`
-	CommandVariants []string `json:"command_variants,omitempty"`
+	StdoutArtifactMaxBytes int64    `json:"stdout_artifact_max_bytes,omitempty"`
+	StdinFromProfiles      []string `json:"stdin_from_profiles,omitempty"`
+	Name                   string   `json:"name"`
+	Mode                   string   `json:"mode"`
+	MaxSeconds             int64    `json:"max_seconds"`
+	CommandVariants        []string `json:"command_variants,omitempty"`
 }
 
 func disclosedScope(p Policy) *statusScope {
@@ -37,7 +39,7 @@ func disclosedScope(p Policy) *statusScope {
 	}
 	for _, name := range profileNames(p) {
 		spec, _ := resolveProfile(p, name)
-		s.Profiles = append(s.Profiles, statusScopeProfile{Name: name, Mode: spec.Mode, MaxSeconds: profileTimeoutLimit(p, spec), CommandVariants: commandVariantNames(spec)})
+		s.Profiles = append(s.Profiles, statusScopeProfile{Name: name, Mode: spec.Mode, MaxSeconds: profileTimeoutLimit(p, spec), CommandVariants: commandVariantNames(spec), StdoutArtifactMaxBytes: spec.StdoutArtifactMaxBytes, StdinFromProfiles: append([]string(nil), spec.StdinFromProfiles...)})
 	}
 	return s
 }
@@ -75,9 +77,10 @@ func (s *statusScope) valid(maxTasks int) bool {
 			prior = name
 		}
 		last = v.Name
-		p.Profiles[v.Name] = ExecutionProfile{Mode: v.Mode}
+		p.Profiles[v.Name] = ExecutionProfile{Mode: v.Mode, StdoutArtifactMaxBytes: v.StdoutArtifactMaxBytes, StdinFromProfiles: v.StdinFromProfiles}
 	}
-	return validatePRPublication(p) == nil
+	p.StateStorage = "persistent"
+	return validatePRPublication(p) == nil && validateArtifactCatalog(p) == nil
 }
 
 func (s *statusScope) markdown(language string) string {
@@ -95,6 +98,14 @@ func (s *statusScope) markdown(language string) string {
 	for _, p := range s.Profiles {
 		if len(p.CommandVariants) != 0 {
 			fmt.Fprintf(&b, tr(language, "| Choices for `%s` | `%s` |\n", "| `%s` の選択肢 | `%s` |\n"), p.Name, strings.Join(p.CommandVariants, "`, `"))
+		}
+	}
+	for _, p := range s.Profiles {
+		if p.StdoutArtifactMaxBytes > 0 {
+			fmt.Fprintf(&b, tr(language, "| Artifact output for `%s` | stdout, max %d bytes |\n", "| `%s` の成果物出力 | stdout、最大 %d byte |\n"), p.Name, p.StdoutArtifactMaxBytes)
+		}
+		if len(p.StdinFromProfiles) != 0 {
+			fmt.Fprintf(&b, tr(language, "| Artifact input for `%s` | `%s` |\n", "| `%s` の成果物入力 | `%s` |\n"), p.Name, strings.Join(p.StdinFromProfiles, "`, `"))
 		}
 	}
 	budget := tr(language, "Per-task deadline required", "task別の期限指定が必要")

@@ -14,18 +14,20 @@ import (
 // A catalog is local immutable authorization, not an instruction supplied by
 // a task. The wire profile field selects one exact name; no remote arguments.
 type ExecutionProfile struct {
-	Mode               string              `json:"mode"`
-	Agent              string              `json:"agent,omitempty"`
-	Model              string              `json:"model,omitempty"`
-	Effort             string              `json:"effort,omitempty"`
-	MaxSeconds         int64               `json:"max_seconds,omitempty"`
-	ValidationCommands []string            `json:"validation_commands,omitempty"`
-	Argv               []string            `json:"argv,omitempty"`
-	CommandVariants    map[string][]string `json:"command_variants,omitempty"`
-	SourcePath         string              `json:"source_path,omitempty"`
-	CodexExecutable    string              `json:"codex_executable,omitempty"`
-	CodexHome          string              `json:"codex_home,omitempty"`
-	WritePaths         []string            `json:"write_paths,omitempty"`
+	StdoutArtifactMaxBytes int64               `json:"stdout_artifact_max_bytes,omitempty"`
+	StdinFromProfiles      []string            `json:"stdin_from_profiles,omitempty"`
+	Mode                   string              `json:"mode"`
+	Agent                  string              `json:"agent,omitempty"`
+	Model                  string              `json:"model,omitempty"`
+	Effort                 string              `json:"effort,omitempty"`
+	MaxSeconds             int64               `json:"max_seconds,omitempty"`
+	ValidationCommands     []string            `json:"validation_commands,omitempty"`
+	Argv                   []string            `json:"argv,omitempty"`
+	CommandVariants        map[string][]string `json:"command_variants,omitempty"`
+	SourcePath             string              `json:"source_path,omitempty"`
+	CodexExecutable        string              `json:"codex_executable,omitempty"`
+	CodexHome              string              `json:"codex_home,omitempty"`
+	WritePaths             []string            `json:"write_paths,omitempty"`
 }
 
 var profileNameRE = regexp.MustCompile("^[a-z][a-z0-9-]{0,63}$")
@@ -124,6 +126,9 @@ func validateCatalogShape(p Policy) error {
 	if !sessionMode(p) || len(p.Profiles) > 32 || p.Profile != "" ||
 		p.MaxSeconds != 0 || len(p.ValidationCommands) != 0 || p.Model != "" || p.Effort != "" {
 		return errors.New("catalog requires bounded worktree session and no legacy profile")
+	}
+	if err := validateArtifactCatalog(p); err != nil {
+		return err
 	}
 	variantCount := 0
 	for name, s := range p.Profiles {
@@ -228,7 +233,8 @@ func profileEnv(workspace, source string) ([]string, error) {
 
 func executeCommand(ctx context.Context, p Policy, t Task, s ExecutionProfile, env []string) (Terminal, error) {
 	argv, err := selectedCommandArgv(s, t.CommandVariant)
-	if err != nil || t.Prompt != commandPrompt(t) {
+	if err != nil || t.Prompt != commandPrompt(t) || !validArtifactSelection(s, t) ||
+		(t.ArtifactTaskID != "" && (!t.artifactReady || digest([]byte(t.artifactStdin)) != t.ArtifactSHA)) {
 		return Terminal{}, errors.New("direct command requires fixed run request")
 	}
 	// A fixed command does not need either agent's configuration. Keep the
@@ -240,7 +246,7 @@ func executeCommand(ctx context.Context, p Policy, t Task, s ExecutionProfile, e
 		}
 	}
 	data, code, err := runCommandExit(ctx, workerTimeout(ctx, p, t), 16<<20,
-		p.Workspace, commandEnv, nil, argv[0], argv[1:]...)
+		p.Workspace, commandEnv, []byte(t.artifactStdin), argv[0], argv[1:]...)
 	if err != nil {
 		return Terminal{}, err
 	}
@@ -260,7 +266,14 @@ func executeCommand(ctx context.Context, p Policy, t Task, s ExecutionProfile, e
 	if err != nil {
 		return Terminal{}, err
 	}
-	return Terminal{Result: string(report), CommandExit: &code}, nil
+	result := Terminal{Result: string(report), CommandExit: &code}
+	if s.StdoutArtifactMaxBytes > 0 && code == 0 {
+		if int64(len(data)) > s.StdoutArtifactMaxBytes {
+			return Terminal{}, errors.New("stdout artifact exceeds authorized size")
+		}
+		result.artifactStdout = &data
+	}
+	return result, nil
 }
 
 func completedOutcome(outcome string) bool {

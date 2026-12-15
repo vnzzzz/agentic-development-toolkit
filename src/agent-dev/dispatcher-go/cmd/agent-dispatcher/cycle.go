@@ -147,6 +147,18 @@ func runCycleWithHistory(ctx context.Context, dir string, p Policy, j *Journal, 
 	if ctx.Err() != nil || !allowed(dir, p) {
 		return false, errStopped
 	}
+	if t.ArtifactTaskID != "" {
+		data, err := readArtifactInput(dir, p, j, *t)
+		if err != nil {
+			// A previously published artifact is missing or altered. Do not
+			// reserve or launch, and do not silently regenerate it.
+			return false, err
+		}
+		t.artifactStdin, t.artifactReady = string(data), true
+	}
+	if ctx.Err() != nil || !allowed(dir, p) {
+		return false, errStopped
+	}
 	return runAdmittedTask(ctx, dir, p, j, api, launch, obs, t)
 }
 
@@ -293,6 +305,21 @@ func runAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, api 
 		TaskSHA: t.SHA, Profile: t.Profile, CommandVariant: t.CommandVariant, State: "COMPLETED", Outcome: outcome, NumTurns: terminal.Turns,
 		ResultSHA: digest([]byte(terminal.Result)), BaseSHA: t.BaseSHA, PolicySHA: j.PolicySHA,
 		Branch: t.Branch, ExitCode: terminal.CommandExit, Candidate: terminal.Candidate}
+	if t.ArtifactTaskID != "" {
+		m.ArtifactInput = &artifactReference{TaskID: t.ArtifactTaskID, SHA256: t.ArtifactSHA}
+	}
+	if selection.StdoutArtifactMaxBytes > 0 && terminal.CommandExit != nil && *terminal.CommandExit == 0 {
+		artifactStarted := time.Now()
+		m.StdoutArtifact, err = storeStdoutArtifact(taskCtx, dir, p, *t, selection, terminal)
+		if err != nil {
+			r.State, r.Outcome = "UNCERTAIN", "EXECUTION_UNCERTAIN"
+			r.Failure = classifyTaskFailure("ARTIFACT_STORE", err, taskCtx.Err(), time.Since(artifactStarted))
+			if e := transition(dir, j, r); e != nil {
+				return false, e
+			}
+			return false, errors.New("artifact retention failed; owner review required")
+		}
+	}
 	if publicationTask(p, *t) && terminal.Candidate != nil && terminal.Candidate.SHA != "" {
 		r.Advance = &PRAdvance{PR: p.PRPublication.PR, Branch: p.PRPublication.Branch,
 			OldSHA: t.BaseSHA, NewSHA: terminal.Candidate.SHA}

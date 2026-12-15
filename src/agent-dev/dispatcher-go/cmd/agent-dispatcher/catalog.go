@@ -14,6 +14,8 @@ import (
 // A catalog is local immutable authorization, not an instruction supplied by
 // a task. The wire profile field selects one exact name; no remote arguments.
 type ExecutionProfile struct {
+	FileArtifactMaxBytes   int64               `json:"file_artifact_max_bytes,omitempty"`
+	FileFromProfiles       []string            `json:"file_from_profiles,omitempty"`
 	StdoutArtifactMaxBytes int64               `json:"stdout_artifact_max_bytes,omitempty"`
 	StdinFromProfiles      []string            `json:"stdin_from_profiles,omitempty"`
 	Mode                   string              `json:"mode"`
@@ -153,6 +155,9 @@ func validateCatalogShape(p Policy) error {
 		if err := validateCommandVariants(s); err != nil {
 			return err
 		}
+		if err := validateFileArtifactArgv(s); err != nil {
+			return err
+		}
 		variantCount += len(s.CommandVariants)
 		if variantCount > maxCatalogVariants {
 			return errors.New("command variant catalog exceeds limit")
@@ -237,6 +242,10 @@ func executeCommand(ctx context.Context, p Policy, t Task, s ExecutionProfile, e
 		(t.ArtifactTaskID != "" && (!t.artifactReady || digest([]byte(t.artifactStdin)) != t.ArtifactSHA)) {
 		return Terminal{}, errors.New("direct command requires fixed run request")
 	}
+	argv, stdin, err := fileArtifactCommandInput(t, s, argv)
+	if err != nil {
+		return Terminal{}, err
+	}
 	// A fixed command does not need either agent's configuration. Keep the
 	// existing trusted-command boundary; this is not an OS sandbox.
 	commandEnv := make([]string, 0, len(env))
@@ -246,7 +255,7 @@ func executeCommand(ctx context.Context, p Policy, t Task, s ExecutionProfile, e
 		}
 	}
 	data, code, err := runCommandExit(ctx, workerTimeout(ctx, p, t), 16<<20,
-		p.Workspace, commandEnv, []byte(t.artifactStdin), argv[0], argv[1:]...)
+		p.Workspace, commandEnv, stdin, argv[0], argv[1:]...)
 	if err != nil {
 		return Terminal{}, err
 	}
@@ -258,15 +267,25 @@ func executeCommand(ctx context.Context, p Policy, t Task, s ExecutionProfile, e
 	if len(tail) > 1024 {
 		tail = tail[len(tail)-1024:]
 	}
-	report, err := json.Marshal(map[string]any{
+	evidence := map[string]any{
 		"exit_code": code, "argv_sha256": digest(encodedArgv),
 		"stdout_bytes": len(data), "stdout_sha256": digest(data),
 		"stdout_tail": strings.ToValidUTF8(string(tail), "\uFFFD"),
-	})
-	if err != nil {
-		return Terminal{}, err
 	}
-	result := Terminal{Result: string(report), CommandExit: &code}
+	result := Terminal{CommandExit: &code}
+	if s.FileArtifactMaxBytes > 0 && code == 0 {
+		a, err := captureFileArtifact(t.artifactIODir, s.FileArtifactMaxBytes)
+		if err != nil {
+			return result, err
+		}
+		result.artifactFile = &a
+		evidence["file_artifact"] = a
+	}
+	report, err := json.Marshal(evidence)
+	if err != nil {
+		return result, err
+	}
+	result.Result = string(report)
 	if s.StdoutArtifactMaxBytes > 0 && code == 0 {
 		if int64(len(data)) > s.StdoutArtifactMaxBytes {
 			return Terminal{}, errors.New("stdout artifact exceeds authorized size")

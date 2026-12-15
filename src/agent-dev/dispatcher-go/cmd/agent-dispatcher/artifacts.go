@@ -31,24 +31,27 @@ type artifactReference struct {
 func validateArtifactCatalog(p Policy) error {
 	links := 0
 	for _, s := range p.Profiles {
-		if s.StdoutArtifactMaxBytes == 0 && s.StdinFromProfiles == nil {
+		if s.StdoutArtifactMaxBytes == 0 && s.StdinFromProfiles == nil && s.FileArtifactMaxBytes == 0 && s.FileFromProfiles == nil {
 			continue
 		}
 		if s.Mode != "command" || !sessionMode(p) || p.StateStorage != "persistent" || p.PublishText ||
-			p.MaxTasks < 1 || p.MaxTasks > 32 || s.StdoutArtifactMaxBytes < 0 ||
-			s.StdoutArtifactMaxBytes > maxStdoutArtifactBytes || len(s.StdinFromProfiles) > 32 ||
-			(s.StdinFromProfiles != nil && len(s.StdinFromProfiles) == 0) {
+			p.MaxTasks < 1 || p.MaxTasks > 32 || s.StdoutArtifactMaxBytes < 0 || s.FileArtifactMaxBytes < 0 ||
+			s.StdoutArtifactMaxBytes > maxStdoutArtifactBytes || s.FileArtifactMaxBytes > maxStdoutArtifactBytes ||
+			(s.StdoutArtifactMaxBytes > 0 && s.FileArtifactMaxBytes > 0) ||
+			(s.StdinFromProfiles != nil && s.FileFromProfiles != nil) || len(artifactProducerNames(s)) > 32 ||
+			(s.StdinFromProfiles != nil && len(s.StdinFromProfiles) == 0) ||
+			(s.FileFromProfiles != nil && len(s.FileFromProfiles) == 0) {
 			return errors.New("artifact handoff requires bounded private command session")
 		}
-		links += len(s.StdinFromProfiles)
+		links += len(artifactProducerNames(s))
 		if links > maxArtifactProducerLinks {
 			return errors.New("artifact producer catalog exceeds limit")
 		}
 		seen := map[string]bool{}
-		for _, name := range s.StdinFromProfiles {
+		for _, name := range artifactProducerNames(s) {
 			producer, ok := p.Profiles[name]
-			if !ok || seen[name] || producer.Mode != "command" || producer.StdoutArtifactMaxBytes <= 0 ||
-				producer.StdoutArtifactMaxBytes > maxStdoutArtifactBytes {
+			if !ok || seen[name] || producer.Mode != "command" || artifactOutputLimit(producer) <= 0 ||
+				artifactOutputLimit(producer) > maxStdoutArtifactBytes {
 				return errors.New("invalid local artifact producer catalog")
 			}
 			seen[name] = true
@@ -58,7 +61,7 @@ func validateArtifactCatalog(p Policy) error {
 }
 
 func validArtifactSelection(s ExecutionProfile, t Task) bool {
-	if len(s.StdinFromProfiles) == 0 {
+	if len(artifactProducerNames(s)) == 0 {
 		return t.ArtifactTaskID == "" && t.ArtifactSHA == "" && !t.artifactReady && t.artifactStdin == ""
 	}
 	return s.Mode == "command" && idRE.MatchString(t.ArtifactTaskID) && t.ArtifactTaskID != t.ID &&
@@ -66,15 +69,20 @@ func validArtifactSelection(s ExecutionProfile, t Task) bool {
 }
 
 func validArtifactResult(m resultMetadata) bool {
-	if m.StdoutArtifact == nil && m.ArtifactInput == nil {
+	if m.StdoutArtifact == nil && m.FileArtifact == nil && m.ArtifactInput == nil {
 		return true
 	}
 	if m.Agent != "command" || m.ExitCode == nil || m.Outcome != "COMMAND_EXITED" {
 		return false
 	}
-	if a := m.StdoutArtifact; a != nil && (*m.ExitCode != 0 || a.Bytes < 0 ||
-		a.Bytes > maxStdoutArtifactBytes || !artifactSHA256RE.MatchString(a.SHA256)) {
+	if m.StdoutArtifact != nil && m.FileArtifact != nil {
 		return false
+	}
+	for _, a := range []*artifactDescriptor{m.StdoutArtifact, m.FileArtifact} {
+		if a != nil && (*m.ExitCode != 0 || a.Bytes < 0 ||
+			a.Bytes > maxStdoutArtifactBytes || !artifactSHA256RE.MatchString(a.SHA256)) {
+			return false
+		}
 	}
 	if a := m.ArtifactInput; a != nil && (!idRE.MatchString(a.TaskID) || a.TaskID == m.TaskID ||
 		!artifactSHA256RE.MatchString(a.SHA256)) {
@@ -91,8 +99,13 @@ func artifactPath(dir, id string) string {
 // Admission resolves a logical identity from this journal only. A missing,
 // foreign, unpublished or unauthorized producer is an invalid task, not
 // authorization to look elsewhere or regenerate it.
-func artifactSource(p Policy, j *Journal, t Task) (artifactDescriptor, error) {
-	var empty artifactDescriptor
+type resolvedArtifact struct {
+	artifactDescriptor
+	file bool
+}
+
+func artifactSource(p Policy, j *Journal, t Task) (resolvedArtifact, error) {
+	var empty resolvedArtifact
 	spec, err := resolveProfile(p, t.Profile)
 	if err != nil || !validArtifactSelection(spec, t) || t.ArtifactTaskID == "" {
 		return empty, errors.New("invalid artifact reference")
@@ -102,16 +115,23 @@ func artifactSource(p Policy, j *Journal, t Task) (artifactDescriptor, error) {
 		return empty, errors.New("artifact producer is not a prior published task in this grant")
 	}
 	m, err := parseResultMetadata(r.Body)
-	if err != nil || m.StdoutArtifact == nil || m.TaskID != r.TaskID || m.CommentID != r.CommentID ||
+	if err != nil || m.TaskID != r.TaskID || m.CommentID != r.CommentID ||
 		m.TaskSHA != r.TaskSHA || m.PolicySHA != j.PolicySHA || m.Repo != p.Repo ||
-		m.StdoutArtifact.SHA256 != t.ArtifactSHA || !slices.Contains(spec.StdinFromProfiles, m.Profile) {
+		m.ResultSHA != digest([]byte(r.Result)) || !slices.Contains(artifactProducerNames(spec), m.Profile) {
 		return empty, errors.New("artifact descriptor outside local scope")
 	}
 	producer, err := resolveProfile(p, m.Profile)
-	if err != nil || producer.StdoutArtifactMaxBytes <= 0 || m.StdoutArtifact.Bytes > producer.StdoutArtifactMaxBytes {
+	a := m.StdoutArtifact
+	file := producer.FileArtifactMaxBytes > 0
+	if file {
+		a = m.FileArtifact
+	}
+	if err != nil || a == nil || artifactOutputLimit(producer) <= 0 || a.Bytes > artifactOutputLimit(producer) ||
+		a.SHA256 != t.ArtifactSHA || (file && !fileArtifactMatchesReport(*a, r.Result)) ||
+		(!file && !artifactMatchesReport(*a, r.Result, 0)) {
 		return empty, errors.New("artifact producer outside local bounds")
 	}
-	return *m.StdoutArtifact, nil
+	return resolvedArtifact{artifactDescriptor: *a, file: file}, nil
 }
 
 func readArtifact(dir, id string, a artifactDescriptor) ([]byte, error) {
@@ -131,7 +151,10 @@ func readArtifactInput(dir string, p Policy, j *Journal, t Task) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	return readArtifact(dir, t.ArtifactTaskID, a)
+	if a.file {
+		return readRetainedFileArtifact(dir, t.ArtifactTaskID, a.artifactDescriptor)
+	}
+	return readArtifact(dir, t.ArtifactTaskID, a.artifactDescriptor)
 }
 
 // Only a completed successful worker with drift checks already passed can
@@ -172,7 +195,7 @@ func artifactMatchesReport(a artifactDescriptor, raw string, exit int) bool {
 func verifyStoredArtifact(dir string, p Policy, j *Journal, r Record) error {
 	enabled := false
 	for _, s := range p.Profiles {
-		enabled = enabled || s.StdoutArtifactMaxBytes > 0 || len(s.StdinFromProfiles) != 0
+		enabled = enabled || artifactOutputLimit(s) > 0 || len(artifactProducerNames(s)) != 0
 	}
 	if !enabled {
 		return nil
@@ -186,7 +209,7 @@ func verifyStoredArtifact(dir string, p Policy, j *Journal, r Record) error {
 	if err != nil {
 		return err
 	}
-	if (len(spec.StdinFromProfiles) != 0) != (m.ArtifactInput != nil) {
+	if (len(artifactProducerNames(spec)) != 0) != (m.ArtifactInput != nil) {
 		return errors.New("missing or unexpected input artifact reference")
 	}
 	if m.ArtifactInput != nil {
@@ -194,6 +217,14 @@ func verifyStoredArtifact(dir string, p Policy, j *Journal, r Record) error {
 			ArtifactTaskID: m.ArtifactInput.TaskID, ArtifactSHA: m.ArtifactInput.SHA256}); err != nil {
 			return err
 		}
+	}
+	if spec.FileArtifactMaxBytes > 0 && m.ExitCode != nil && *m.ExitCode == 0 {
+		if m.FileArtifact == nil || m.FileArtifact.Bytes > spec.FileArtifactMaxBytes ||
+			!fileArtifactMatchesReport(*m.FileArtifact, r.Result) {
+			return errors.New("missing authorized file artifact descriptor")
+		}
+		_, err = readRetainedFileArtifact(dir, r.TaskID, *m.FileArtifact)
+		return err
 	}
 	if spec.StdoutArtifactMaxBytes > 0 && m.ExitCode != nil && *m.ExitCode == 0 {
 		if m.StdoutArtifact == nil || m.StdoutArtifact.Bytes > spec.StdoutArtifactMaxBytes ||
@@ -203,7 +234,7 @@ func verifyStoredArtifact(dir string, p Policy, j *Journal, r Record) error {
 		_, err = readArtifact(dir, r.TaskID, *m.StdoutArtifact)
 		return err
 	}
-	if m.StdoutArtifact != nil {
+	if m.StdoutArtifact != nil || m.FileArtifact != nil {
 		return errors.New("unexpected artifact descriptor")
 	}
 	return nil

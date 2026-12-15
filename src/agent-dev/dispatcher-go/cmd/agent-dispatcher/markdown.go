@@ -86,6 +86,7 @@ type resultMetadata struct {
 	Advance         *PRAdvance          `json:"pr_advance,omitempty"`
 	StdoutArtifact  *artifactDescriptor `json:"stdout_artifact,omitempty"`
 	ArtifactInput   *artifactReference  `json:"artifact_input,omitempty"`
+	FileArtifact    *artifactDescriptor `json:"file_artifact,omitempty"`
 }
 
 func parseResultMetadata(body string) (resultMetadata, error) {
@@ -112,11 +113,12 @@ func safeReport(s string) string {
 // table instead of dumping their internal JSON as a technical report.
 func commandReport(raw string, exit int, language string) (string, error) {
 	var report struct {
-		ExitCode    int    `json:"exit_code"`
-		ArgvSHA     string `json:"argv_sha256"`
-		StdoutBytes int    `json:"stdout_bytes"`
-		StdoutSHA   string `json:"stdout_sha256"`
-		StdoutTail  string `json:"stdout_tail"`
+		ExitCode     int                 `json:"exit_code"`
+		ArgvSHA      string              `json:"argv_sha256"`
+		StdoutBytes  int                 `json:"stdout_bytes"`
+		StdoutSHA    string              `json:"stdout_sha256"`
+		StdoutTail   string              `json:"stdout_tail"`
+		FileArtifact *artifactDescriptor `json:"file_artifact,omitempty"`
 	}
 	if err := decodeStrict([]byte(raw), &report); err != nil || report.ExitCode != exit || report.StdoutBytes < 0 ||
 		len(report.ArgvSHA) != 64 || len(report.StdoutSHA) != 64 {
@@ -163,6 +165,9 @@ func (m resultMetadata) body(issue int64, publishText bool, report string) (stri
 	}
 	if m.StdoutArtifact != nil {
 		fmt.Fprintf(&s, tr(m.Language, "| Retained stdout SHA-256 | `%s` (%d bytes) |\n", "| 保持stdout SHA-256 | `%s` (%d byte) |\n"), m.StdoutArtifact.SHA256, m.StdoutArtifact.Bytes)
+	}
+	if m.FileArtifact != nil {
+		fmt.Fprintf(&s, tr(m.Language, "| Retained file SHA-256 | `%s` (%d bytes) |\n", "| 保持file SHA-256 | `%s` (%d byte) |\n"), m.FileArtifact.SHA256, m.FileArtifact.Bytes)
 	}
 	if m.ArtifactInput != nil {
 		fmt.Fprintf(&s, tr(m.Language, "| Input artifact task | `%s` |\n| Input artifact SHA-256 | `%s` |\n", "| 入力成果物タスク | `%s` |\n| 入力成果物SHA-256 | `%s` |\n"), m.ArtifactInput.TaskID, m.ArtifactInput.SHA256)

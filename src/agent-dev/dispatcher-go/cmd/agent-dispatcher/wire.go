@@ -35,6 +35,7 @@ type Task struct {
 	ArtifactSHA    string
 	artifactStdin  string
 	artifactReady  bool
+	artifactIODir  string
 	ID             string
 	BaseSHA        string
 	Branch         string

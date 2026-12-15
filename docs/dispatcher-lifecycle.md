@@ -25,7 +25,7 @@ agent-dispatcher inspect --state /absolute/new-state
 - `check-policy` performs static validation and a bounded synthetic scanner preflight. It creates no state and does not audit credentials or effective CLI settings. `init` performs static validation only.
 - `start` launches in the configured workspace through the existing App wrapper, repeating scanner preflight before task admission. Startup itself does not fetch or create a worktree.
 - Foreground is the default. For a bounded worktree session with explicitly approved finite task count and expiry, choose `--detach`. The wait flag limits polling, not execution of a task started near its end; policy expiry applies independently. Without wait, run handles at most one task or pending publication.
-- `status` exposes journal metadata and `inspect` exposes the state described below. Neither prints task/result text.
+- `status` exposes journal metadata and `inspect` exposes the state described below. Neither prints task/result text. In the 2.2.0 source, `status` validates retained policy/journal integrity without requiring the original workspace, executables or agent homes; this is historical evidence, not execution readiness.
 
 ```sh
 # Alternative to foreground start for an initialized session

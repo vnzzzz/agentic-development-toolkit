@@ -25,7 +25,7 @@ agent-dispatcher inspect --state /absolute/new-state
 - `check-policy` は静的検査と合成dataによる有界scanner preflightを行う。stateを作成せず、credential・CLI実効設定監査の代替ではない。`init` は静的検査のみ。
 - `start` は設定workspaceで既存App wrapperを介して起動し、task受理前にscanner preflightを行う。起動そのものではfetch・worktree生成を行わない。
 - 既定はforeground。有限task数と期限を明示承認した限定worktree sessionは `--detach` を選べる。waitはpolling windowであり末尾で開始したtaskの強制終了期限ではない。policy期限は別途適用。waitなしのrunは1 taskまたは保留投稿1件まで。
-- `status` はjournal metadata、`inspect` は下記の状態を表示する。task/result本文は表示しない。
+- `status` はjournal metadata、`inspect` は下記の状態を表示する。task/result本文は表示しない。 2.2.0のsourceでは、`status` は元workspace・実行file・agent homeが存在しなくてもpolicy/journalの整合性を検査できる。履歴証跡であり実行可能性の証明ではない。
 
 ```sh
 # 起動時の代替として明示的なdetached起動（初期化済みsession）

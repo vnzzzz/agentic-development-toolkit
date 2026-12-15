@@ -199,6 +199,19 @@ func initState(dir string, p Policy) error {
 }
 
 func loadState(dir string) (Policy, *Journal, error) {
+	p, j, err := loadHistory(dir)
+	if err != nil {
+		return p, nil, err
+	}
+	if err := validatePolicyEnvironment(p); err != nil {
+		return p, nil, err
+	}
+	return p, j, nil
+}
+
+// History is evidence, never execution authority. Keep the full journal
+// integrity checks even when a grant's runtime no longer exists.
+func loadHistory(dir string) (Policy, *Journal, error) {
 	var p Policy
 	var j Journal
 	if err := canonicalDir(dir); err != nil {
@@ -211,7 +224,7 @@ func loadState(dir string) (Policy, *Journal, error) {
 	if err = decodeStrict(raw, &p); err != nil {
 		return p, nil, err
 	}
-	if err = validatePolicy(p, dir); err != nil {
+	if err = validatePolicyShape(p, dir); err != nil {
 		return p, nil, err
 	}
 	data, err := readPrivate(filepath.Join(dir, "journal.json"), maxState)

@@ -44,6 +44,14 @@ type Policy struct {
 }
 
 func validatePolicy(p Policy, dir string) error {
+	if err := validatePolicyShape(p, dir); err != nil {
+		return err
+	}
+	return validatePolicyEnvironment(p)
+}
+
+// Historical policy validation is not execution authority.
+func validatePolicyShape(p Policy, dir string) error {
 	if p.StateStorage != "" && p.StateStorage != "volatile" && p.StateStorage != "persistent" {
 		return errors.New("invalid declared state storage")
 	}
@@ -64,36 +72,59 @@ func validatePolicy(p Policy, dir string) error {
 	if p.LiveStatus && !sessionMode(p) {
 		return errors.New("live status requires bounded worktree session")
 	}
-	if err := validateCatalog(p); err != nil {
+	if err := validateCatalogShape(p); err != nil {
 		return err
 	}
 	if err := validatePRPublication(p); err != nil {
+		return err
+	}
+	if filepath.Clean(p.Workspace) != p.Workspace {
+		return errors.New("canonical workspace required")
+	}
+	rel, err := filepath.Rel(p.Workspace, dir)
+	if err != nil || (rel != ".." && !startsOutside(rel)) {
+		return errors.New("state must be outside workspace")
+	}
+	if scanner := p.scannerPath(); !filepath.IsAbs(scanner) || filepath.Clean(scanner) != scanner {
+		return errors.New("invalid trusted secret scanner executable")
+	}
+	// Only an already validated, nonempty command-only catalog can omit
+	// both Claude fields. Mixed and legacy policies keep the existing gate.
+	if !commandOnly(p) || p.Claude != "" || p.ClaudeConfigDir != "" {
+		if !filepath.IsAbs(p.Claude) {
+			return errors.New("invalid trusted Claude executable")
+		}
+		if !filepath.IsAbs(p.ClaudeConfigDir) || filepath.Clean(p.ClaudeConfigDir) != p.ClaudeConfigDir {
+			return errors.New("canonical private Claude config directory required")
+		}
+		rel, err = filepath.Rel(p.Workspace, p.ClaudeConfigDir)
+		if err != nil || (rel != ".." && !startsOutside(rel)) {
+			return errors.New("Claude config directory must be outside workspace")
+		}
+	}
+	return nil
+}
+
+// Call only after validating the immutable policy shape. Every execution
+// entry retains the filesystem checks; historical inspection does not.
+func validatePolicyEnvironment(p Policy) error {
+	if err := validateCatalogEnvironment(p); err != nil {
 		return err
 	}
 	root, err := filepath.EvalSymlinks(p.Workspace)
 	if err != nil || root != p.Workspace {
 		return errors.New("canonical workspace required")
 	}
-	rel, err := filepath.Rel(root, dir)
-	if err != nil || (rel != ".." && !startsOutside(rel)) {
-		return errors.New("state must be outside workspace")
-	}
 	if err := validateScanner(p.scannerPath()); err != nil {
 		return err
 	}
-	// Only an already validated, nonempty command-only catalog can omit
-	// both Claude fields. Mixed and legacy policies keep the existing gate.
 	if !commandOnly(p) || p.Claude != "" || p.ClaudeConfigDir != "" {
 		info, err := os.Stat(p.Claude)
-		if !filepath.IsAbs(p.Claude) || err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 			return errors.New("invalid trusted Claude executable")
 		}
 		if err := canonicalDir(p.ClaudeConfigDir); err != nil {
 			return errors.New("canonical private Claude config directory required")
-		}
-		rel, err = filepath.Rel(root, p.ClaudeConfigDir)
-		if err != nil || (rel != ".." && !startsOutside(rel)) {
-			return errors.New("Claude config directory must be outside workspace")
 		}
 	}
 	return nil

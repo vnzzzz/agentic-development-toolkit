@@ -205,7 +205,7 @@ func cli(args []string) error {
 		if *policy != "" || *wait != 0 {
 			return errors.New("unexpected parameters")
 		}
-		_, j, err := loadState(*dir)
+		_, j, err := loadHistory(*dir)
 		if err != nil {
 			return err
 		}

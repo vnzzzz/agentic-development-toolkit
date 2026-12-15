@@ -105,6 +105,13 @@ func commandOnly(p Policy) bool {
 }
 
 func validateCatalog(p Policy) error {
+	if err := validateCatalogShape(p); err != nil {
+		return err
+	}
+	return validateCatalogEnvironment(p)
+}
+
+func validateCatalogShape(p Policy) error {
 	if p.Profiles == nil {
 		if policyProfile(p) == "goal-development" {
 			return errors.New("development requires a bounded named catalog")
@@ -138,7 +145,7 @@ func validateCatalog(p Policy) error {
 			return errors.New("unknown local agent")
 		}
 		if s.Agent == "codex" {
-			if err := validateCodexProfile(p, s); err != nil {
+			if err := validateCodexProfileShape(p, s); err != nil {
 				return err
 			}
 			continue
@@ -172,9 +179,21 @@ func validateCatalog(p Policy) error {
 				return errors.New("invalid direct command argument")
 			}
 		}
-		info, err := os.Stat(s.Argv[0])
-		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
-			return errors.New("invalid trusted command executable")
+	}
+	return nil
+}
+
+func validateCatalogEnvironment(p Policy) error {
+	for _, s := range p.Profiles {
+		if s.Agent == "codex" {
+			if err := validateCodexProfileEnvironment(s); err != nil {
+				return err
+			}
+		} else if s.Mode == "command" {
+			info, err := os.Stat(s.Argv[0])
+			if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+				return errors.New("invalid trusted command executable")
+			}
 		}
 	}
 	return nil

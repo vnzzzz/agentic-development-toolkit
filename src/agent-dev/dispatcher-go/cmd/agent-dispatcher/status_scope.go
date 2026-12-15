@@ -19,9 +19,10 @@ type statusScope struct {
 }
 
 type statusScopeProfile struct {
-	Name       string `json:"name"`
-	Mode       string `json:"mode"`
-	MaxSeconds int64  `json:"max_seconds"`
+	Name            string   `json:"name"`
+	Mode            string   `json:"mode"`
+	MaxSeconds      int64    `json:"max_seconds"`
+	CommandVariants []string `json:"command_variants,omitempty"`
 }
 
 func disclosedScope(p Policy) *statusScope {
@@ -36,7 +37,7 @@ func disclosedScope(p Policy) *statusScope {
 	}
 	for _, name := range profileNames(p) {
 		spec, _ := resolveProfile(p, name)
-		s.Profiles = append(s.Profiles, statusScopeProfile{Name: name, Mode: spec.Mode, MaxSeconds: profileTimeoutLimit(p, spec)})
+		s.Profiles = append(s.Profiles, statusScopeProfile{Name: name, Mode: spec.Mode, MaxSeconds: profileTimeoutLimit(p, spec), CommandVariants: commandVariantNames(spec)})
 	}
 	return s
 }
@@ -48,6 +49,7 @@ func (s *statusScope) valid(maxTasks int) bool {
 		return false
 	}
 	last := ""
+	variantCount := 0
 	for _, v := range s.Profiles {
 		if !profileNameRE.MatchString(v.Name) || v.Name <= last || v.MaxSeconds < 0 ||
 			v.MaxSeconds > 14400 || (!s.GrantBudget && v.MaxSeconds == 0) {
@@ -57,6 +59,20 @@ func (s *statusScope) valid(maxTasks int) bool {
 		case "command", "goal-readonly", "goal-validation", "goal-development":
 		default:
 			return false
+		}
+		if len(v.CommandVariants) > 32 || (len(v.CommandVariants) != 0 && v.Mode != "command") {
+			return false
+		}
+		variantCount += len(v.CommandVariants)
+		if variantCount > maxCatalogVariants {
+			return false
+		}
+		prior := ""
+		for _, name := range v.CommandVariants {
+			if !profileNameRE.MatchString(name) || name <= prior {
+				return false
+			}
+			prior = name
 		}
 		last = v.Name
 		p.Profiles[v.Name] = ExecutionProfile{Mode: v.Mode}
@@ -76,6 +92,11 @@ func (s *statusScope) markdown(language string) string {
 		names = append(names, p.Name)
 	}
 	fmt.Fprintf(&b, tr(language, "| Authorized profiles | `%s` |\n", "| 認可profile | `%s` |\n"), strings.Join(names, "`, `"))
+	for _, p := range s.Profiles {
+		if len(p.CommandVariants) != 0 {
+			fmt.Fprintf(&b, tr(language, "| Choices for `%s` | `%s` |\n", "| `%s` の選択肢 | `%s` |\n"), p.Name, strings.Join(p.CommandVariants, "`, `"))
+		}
+	}
 	budget := tr(language, "Per-task deadline required", "task別の期限指定が必要")
 	if s.GrantBudget {
 		budget = tr(language, "Grant lifetime (optional narrower task cap)", "grant期限（task別の上限指定は任意）")

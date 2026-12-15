@@ -290,7 +290,7 @@ func runAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, api 
 	}
 	m := resultMetadata{Version: 3, Repo: p.Repo, TaskID: t.ID, CommentID: t.CommentID,
 		Language: p.CollaborationLanguage, Agent: selection.engine(), RequestedModel: selection.Model, RequestedEffort: selection.Effort,
-		TaskSHA: t.SHA, Profile: t.Profile, State: "COMPLETED", Outcome: outcome, NumTurns: terminal.Turns,
+		TaskSHA: t.SHA, Profile: t.Profile, CommandVariant: t.CommandVariant, State: "COMPLETED", Outcome: outcome, NumTurns: terminal.Turns,
 		ResultSHA: digest([]byte(terminal.Result)), BaseSHA: t.BaseSHA, PolicySHA: j.PolicySHA,
 		Branch: t.Branch, ExitCode: terminal.CommandExit, Candidate: terminal.Candidate}
 	if publicationTask(p, *t) && terminal.Candidate != nil && terminal.Candidate.SHA != "" {

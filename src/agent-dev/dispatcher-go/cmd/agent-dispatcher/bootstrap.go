@@ -25,7 +25,11 @@ func withBoundPR(p Policy, number int64) Policy {
 
 func publicationForRecord(p Policy, j *Journal, r Record) Policy {
 	if p.PRPublications != nil && r.Advance != nil {
-		return selectPublication(p, r.Advance.Branch)
+		selected := selectPublication(p, r.Advance.Branch)
+		if bootstrapMode(selected) && r.Advance.PR > 0 && j.BoundPRs[r.Advance.Branch] == r.Advance.PR {
+			return withBoundPR(selected, r.Advance.PR)
+		}
+		return selected
 	}
 	if bootstrapMode(p) && j.BoundPR > 0 && r.Advance != nil && r.Advance.PR == j.BoundPR {
 		return withBoundPR(p, j.BoundPR)
@@ -49,7 +53,10 @@ func initialAdvance(j *Journal) (Record, bool, error) {
 }
 
 func validateBootstrapJournal(p Policy, j *Journal) error {
-	if j.BoundPR < 0 || (!bootstrapMode(p) && j.BoundPR != 0) {
+	if p.PRPublications != nil {
+		return validateCatalogJournal(p, j)
+	}
+	if len(j.BoundPRs) != 0 || j.BoundPR < 0 || (!bootstrapMode(p) && j.BoundPR != 0) {
 		return errors.New("invalid durable PR binding")
 	}
 	if !bootstrapMode(p) {
@@ -94,7 +101,14 @@ func admitPublication(ctx context.Context, dir string, p Policy, j *Journal, t T
 		if !publicationTask(p, t) || validatePRPublication(p) != nil {
 			return p, false, errors.New("task outside authorized publication catalog")
 		}
-		return selectPublication(p, t.Branch), true, nil
+		if err := validateCatalogJournal(p, j); err != nil {
+			return p, false, err
+		}
+		selected := selectPublication(p, t.Branch)
+		if !bootstrapMode(selected) {
+			return selected, true, nil
+		}
+		return admitBootstrap(ctx, dir, selected, j, bootstrapJournalView(j, t.Branch), t, api, p)
 	}
 	if !bootstrapMode(p) {
 		return p, true, nil
@@ -102,10 +116,14 @@ func admitPublication(ctx context.Context, dir string, p Policy, j *Journal, t T
 	if err := validateBootstrapJournal(p, j); err != nil {
 		return p, false, err
 	}
-	if j.BoundPR > 0 {
-		return withBoundPR(p, j.BoundPR), true, nil
+	return admitBootstrap(ctx, dir, p, j, j, t, api, p)
+}
+
+func admitBootstrap(ctx context.Context, dir string, p Policy, j, view *Journal, t Task, api remote, original Policy) (Policy, bool, error) {
+	if view.BoundPR > 0 {
+		return withBoundPR(p, view.BoundPR), true, nil
 	}
-	first, found, err := initialAdvance(j)
+	first, found, err := initialAdvance(view)
 	if err != nil {
 		return p, false, err
 	}
@@ -142,9 +160,16 @@ func admitPublication(ctx context.Context, dir string, p Policy, j *Journal, t T
 		}
 		return p, false, errors.New("PR binding outside active policy")
 	}
-	j.BoundPR = number
-	if err := writeJournal(dir, j); err != nil {
-		return p, false, err
+	if original.PRPublications != nil {
+		if err := bindCatalogPR(dir, original, j, t.Branch, number); err != nil {
+			return p, false, err
+		}
+	} else {
+		j.BoundPR = number
+		if err := writeJournal(dir, j); err != nil {
+			j.BoundPR = 0
+			return p, false, err
+		}
 	}
 	return withBoundPR(p, number), true, nil
 }

@@ -11,8 +11,8 @@ func hasPublication(p Policy) bool {
 	return p.PRPublication != nil || p.PRPublications != nil
 }
 
-// The catalog only binds existing PRs. It does not delegate branch creation,
-// PR creation, bootstrap discovery or a namespace-wide mutation authority.
+// The catalog binds exact branches to existing PRs or approved bootstrap
+// starting SHAs. It does not delegate ref/PR creation or namespace writes.
 func validatePublicationCatalog(p Policy) error {
 	if p.PRPublication != nil || p.StateStorage != "persistent" ||
 		len(p.PRPublications) < 1 || len(p.PRPublications) > maxPublicationBindings {
@@ -23,8 +23,8 @@ func validatePublicationCatalog(p Policy) error {
 	profiles := 0
 	for _, q := range p.PRPublications {
 		profiles += len(q.Profiles)
-		if q.PR <= 0 || q.BootstrapHead != "" || branches[q.Branch] || numbers[q.PR] || profiles > 32 {
-			return errors.New("publication catalog requires unique existing PRs and branches")
+		if q.PR < 0 || branches[q.Branch] || (q.PR > 0 && numbers[q.PR]) || profiles > 32 {
+			return errors.New("publication catalog requires unique PRs and branches")
 		}
 		selected := selectPublication(p, q.Branch)
 		if selected.PRPublication == nil || validatePRPublication(selected) != nil {
@@ -74,5 +74,16 @@ func publicationTransportBound(original, selected Policy) bool {
 	if selected.PRPublications != nil || selected.PRPublication == nil || validatePRPublication(original) != nil {
 		return false
 	}
-	return reflect.DeepEqual(publicationBinding(original, selected.PRPublication.Branch), selected.PRPublication)
+	q := publicationBinding(original, selected.PRPublication.Branch)
+	if q == nil {
+		return false
+	}
+	if q.PR == 0 && selected.PRPublication.PR > 0 {
+		// Read-only discovery verifies the prospective PR before it is
+		// durably bound. Admission/recovery independently require that binding.
+		bound := *q
+		bound.PR, bound.BootstrapHead = selected.PRPublication.PR, ""
+		return reflect.DeepEqual(&bound, selected.PRPublication)
+	}
+	return reflect.DeepEqual(q, selected.PRPublication)
 }

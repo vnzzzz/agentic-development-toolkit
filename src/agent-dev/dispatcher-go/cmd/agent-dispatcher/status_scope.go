@@ -131,7 +131,11 @@ func (s *statusScope) markdown(language string) string {
 		fmt.Fprintf(&b, tr(language, "| Publication branch | `%s` |\n", "| 公開branch | `%s` |\n"), s.Publication.Branch)
 	}
 	for _, q := range s.Publications {
-		fmt.Fprintf(&b, tr(language, "| Publication PR #%d | `%s` → `%s` |\n", "| 公開PR #%d | `%s` → `%s` |\n"), q.PR, q.Branch, q.Base)
+		if q.PR == 0 {
+			fmt.Fprintf(&b, tr(language, "| Bootstrap branch | `%s` → `%s` at `%s` |\n", "| bootstrap branch | `%s` → `%s`、開始 `%s` |\n"), q.Branch, q.Base, q.BootstrapHead)
+		} else {
+			fmt.Fprintf(&b, tr(language, "| Publication PR #%d | `%s` → `%s` |\n", "| 公開PR #%d | `%s` → `%s` |\n"), q.PR, q.Branch, q.Base)
+		}
 	}
 	return b.String()
 }

@@ -239,3 +239,47 @@ func completedOutcome(outcome string) bool {
 	return outcome == "GOAL_CLI_OK" || outcome == "COMMAND_EXITED" ||
 		outcome == "DEVELOPMENT_READY" || outcome == "DEVELOPMENT_NO_CHANGE"
 }
+
+func policyProfile(p Policy) string {
+	if p.Profile == "" {
+		return "goal-readonly"
+	}
+	return p.Profile
+}
+
+func profileSeconds(p Policy) int64 {
+	if p.MaxSeconds != 0 {
+		return p.MaxSeconds
+	}
+	return 120
+}
+
+func validateProfile(p Policy) error {
+	if !validAgentSelection(p.Model, p.Effort) {
+		return errors.New("invalid agent model or effort")
+	}
+	switch policyProfile(p) {
+	case "goal-readonly":
+		if len(p.ValidationCommands) != 0 {
+			return errors.New("read-only profile cannot authorize validation commands")
+		}
+		if p.MaxSeconds < 0 || p.MaxSeconds > 14400 {
+			return errors.New("invalid read-only bounds")
+		}
+	case "goal-validation", "goal-development":
+		if p.MaxSeconds < 1 || p.MaxSeconds > 14400 ||
+			(policyProfile(p) == "goal-validation" && len(p.ValidationCommands) < 1) || len(p.ValidationCommands) > 32 {
+			return errors.New("invalid validation bounds")
+		}
+		// Literal locally authored rules, not an independent shell sandbox.
+		for _, cmd := range p.ValidationCommands {
+			if len(cmd) > 256 || strings.TrimSpace(cmd) != cmd || cmd == "" ||
+				strings.ContainsAny(cmd, "*?[](){}|;&<>$\\\r\n\x00") || strings.ContainsRune(cmd, 96) {
+				return errors.New("invalid literal validation command")
+			}
+		}
+	default:
+		return errors.New("unknown profile")
+	}
+	return nil
+}

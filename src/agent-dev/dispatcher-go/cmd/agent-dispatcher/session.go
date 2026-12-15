@@ -100,3 +100,47 @@ func prepareTaskWorkspace(ctx context.Context, dir string, p Policy, t Task) (Po
 	}
 	return p, nil
 }
+
+func gitRead(ctx context.Context, p Policy, args ...string) ([]byte, error) {
+	if sessionMode(p) {
+		return sessionGit(ctx, p.Workspace, args...)
+	}
+	path, err := exec.LookPath("git")
+	if err != nil {
+		return nil, err
+	}
+	return runCommand(ctx, 20*time.Second, 16<<20, p.Workspace, agentEnv(), nil, path, append([]string{"--no-optional-locks", "-C", p.Workspace}, args...)...)
+}
+
+func workspaceState(ctx context.Context, p Policy) (string, string, error) {
+	root, err := gitRead(ctx, p, "rev-parse", "--show-toplevel")
+	if err != nil || strings.TrimSpace(string(root)) != p.Workspace {
+		return "", "", errors.New("wrong workspace")
+	}
+	origin, err := gitRead(ctx, p, "remote", "get-url", "origin")
+	if err != nil {
+		return "", "", err
+	}
+	url := strings.TrimSuffix(strings.TrimSpace(string(origin)), ".git")
+	if url != "https://github.com/"+p.Repo && url != "git@github.com:"+p.Repo && url != "ssh://git@github.com/"+p.Repo {
+		return "", "", errors.New("origin mismatch")
+	}
+	head, err := gitRead(ctx, p, "rev-parse", "HEAD")
+	h := strings.TrimSpace(string(head))
+	if err != nil || !shaRE.MatchString(h) {
+		return "", "", errors.New("invalid HEAD")
+	}
+	var hashes []string
+	for _, args := range [][]string{
+		{"status", "--porcelain=v1", "-z", "--untracked-files=all"},
+		{"diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--"},
+		{"diff", "--cached", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--"},
+	} {
+		data, err := gitRead(ctx, p, args...)
+		if err != nil {
+			return "", "", err
+		}
+		hashes = append(hashes, digest(data))
+	}
+	return h, strings.Join(hashes, ":"), nil
+}

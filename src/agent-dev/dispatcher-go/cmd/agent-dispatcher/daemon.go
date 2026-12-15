@@ -19,12 +19,13 @@ const startupCleanupGrace = 20 * time.Second
 // No daemon PID is used as authority. The existing journal lock governs
 // execution, and STOP is the only operator cancellation mechanism.
 type daemonLifecycle struct {
-	PolicySHA   string            `json:"policy_sha256"`
-	Phase       string            `json:"phase"`
-	StartedAt   time.Time         `json:"started_at"`
-	EndedAt     time.Time         `json:"ended_at"`
-	Transport   *transportSummary `json:"transport,omitempty"`
-	FinalStatus string            `json:"final_status,omitempty"`
+	PolicySHA    string                `json:"policy_sha256"`
+	Phase        string                `json:"phase"`
+	StartedAt    time.Time             `json:"started_at"`
+	EndedAt      time.Time             `json:"ended_at"`
+	Transport    *transportSummary     `json:"transport,omitempty"`
+	FinalStatus  string                `json:"final_status,omitempty"`
+	ReadRecovery *readRecoveryEvidence `json:"read_recovery,omitempty"`
 
 	DispatcherResources *resourceEvidence `json:"dispatcher_resources,omitempty"`
 }
@@ -43,6 +44,10 @@ func readLifecycle(dir, policySHA string) (*daemonLifecycle, error) {
 		state.StartedAt.IsZero() ||
 		(state.Phase != "STARTING" && state.Phase != "ACTIVE" && state.Phase != "EXITED" && state.Phase != "HALTED") {
 		return nil, errors.New("invalid detached lifecycle")
+	}
+	if state.ReadRecovery != nil && (state.Phase != "ACTIVE" ||
+		state.ReadRecovery.ConsecutiveTimeouts < 1 || state.ReadRecovery.RetryAfter.IsZero()) {
+		return nil, errors.New("invalid read recovery diagnostics")
 	}
 	if !validTransportSummary(state.Transport) || !validResourceEvidence(state.DispatcherResources) {
 		return nil, errors.New("invalid transport diagnostics")

@@ -80,10 +80,10 @@ func TestDetailedRejectionReasonsAndBoundedProjection(t *testing.T) {
 	p.Profiles = map[string]ExecutionProfile{"check": {Mode: "command", MaxSeconds: 30, Argv: []string{"/bin/true"}}}
 	base := catalogComment(p, head, "check", "run")
 	for _, tc := range []struct {
-		key string
+		key   string
 		value any
-		body bool
-		want string
+		body  bool
+		want  string
 	}{
 		{"profile", "unknown", false, "UNKNOWN_PROFILE"},
 		{"priority", nil, false, "INVALID_SCHEMA"},

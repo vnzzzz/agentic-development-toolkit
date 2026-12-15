@@ -107,6 +107,7 @@ func cli(args []string) error {
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	dir := fs.String("state", "", "absolute private state directory")
 	policy := fs.String("policy", "", "local policy JSON (check-policy or init)")
+	grant := fs.String("grant", "", "managed grant identity")
 	wait := fs.Duration("wait", 0, "bounded queue polling window, max 24h (start or run)")
 	detach := fs.Bool("detach", false, "explicit detached start of bounded worktree session")
 	child := fs.Bool("detached-child", false, "internal startup handshake")
@@ -115,6 +116,12 @@ func cli(args []string) error {
 	}
 	if *dir == "" || fs.NArg() != 0 || *wait < 0 || *wait > 24*time.Hour {
 		return errors.New("invalid arguments")
+	}
+	if strings.HasPrefix(args[0], "supervisor-") || strings.HasPrefix(args[0], "grant-") {
+		return supervisorCLI(args[0], *dir, *policy, *grant, *wait, *detach, *child)
+	}
+	if *grant != "" {
+		return errors.New("unexpected grant identity")
 	}
 	if (*detach && args[0] != "start") || (*child && args[0] != "run") {
 		return errors.New("unexpected lifecycle arguments")

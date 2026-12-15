@@ -39,6 +39,7 @@ func artifactFixture(t *testing.T) (retainedGrant, string) {
 	p.Issue++
 	p.PublishText = false
 	p.ExecutionBudget = "grant"
+	p.LiveStatus, p.PublishScope = true, true
 	p.MaxTasks = 4
 	p.Profiles = map[string]ExecutionProfile{
 		"produce": {Mode: "command", Argv: []string{"/usr/bin/printf", "%s", "private-fixture-bytes"}, StdoutArtifactMaxBytes: 128},
@@ -156,5 +157,49 @@ func TestArtifactPolicyAndNonzero(t *testing.T) {
 	spec.StdoutArtifactMaxBytes = 1
 	if _, err := executeCommand(context.Background(), p, task, spec, agentEnv()); err == nil {
 		t.Fatal("size limit ignored")
+	}
+}
+
+func TestArtifactScopeAndRetainedPublication(t *testing.T) {
+	g, head := artifactFixture(t)
+	p, j := g.Policy, g.Journal
+	scope := initialStatusSnapshot(p, j)
+	body, err := scope.body()
+	if err != nil || strings.Contains(body, "private-fixture-bytes") || strings.Contains(body, "/usr/bin/") {
+		t.Fatal("private scope disclosure", err)
+	}
+	s, err := parseStatus(body)
+	if err != nil || s.Scope == nil || !strings.Contains(body, "stdout_artifact_max_bytes") ||
+		!strings.Contains(body, "stdin_from_profiles") {
+		t.Fatal("artifact capabilities not discoverable", err)
+	}
+	ctx := context.Background()
+	first := artifactComment(t, p, head, "produce", taskID, 101, "", "")
+	api := &fakeRemote{p: p, list: []Comment{first}, lost: true, committed: false}
+	if worked, err := runCycle(ctx, g.Dir, p, j, api, execute); err == nil || worked || api.posts != 1 {
+		t.Fatal("missing result POST should be uncertain", err)
+	}
+	r := j.Records[taskID]
+	if r.State != "PUBLISHING" || verifyStoredArtifact(g.Dir, p, j, r) != nil {
+		t.Fatal("missing retained output before reconciliation")
+	}
+	if err := os.WriteFile(artifactPath(g.Dir, taskID), []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reconcilePending(ctx, g.Dir, j, p, api); err == nil || api.posts != 1 {
+		t.Fatal("changed output allowed reconciliation or duplicate POST", err)
+	}
+	// Even with the expected digest and an otherwise valid task,
+	// the PUBLISHING producer is not yet reusable.
+	sha := digest([]byte("private-fixture-bytes"))
+	t2, err := parseTask(artifactComment(t, p, head, "consume", "6b90c027-ea3c-4b82-96d7-121220260074", 201, taskID, sha), p, head, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := artifactSource(p, j, t2); err == nil {
+		t.Fatal("unpublished producer accepted")
+	}
+	if _, err := artifactSource(p, &Journal{Records: map[string]Record{}}, t2); err == nil {
+		t.Fatal("cross-grant reference accepted")
 	}
 }

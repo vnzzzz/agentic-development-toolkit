@@ -8,7 +8,10 @@ import (
 	"slices"
 )
 
-const maxStdoutArtifactBytes = 1 << 20
+const (
+	maxStdoutArtifactBytes  = 1 << 20
+	maxArtifactProducerLinks = 128
+)
 
 var artifactSHA256RE = regexp.MustCompile("^[0-9a-f]{64}$")
 
@@ -26,6 +29,7 @@ type artifactReference struct {
 // publishes the raw stdout/tail. Task and grant limits bound retained bytes
 // (at most 32 MiB per grant, 1 GiB per 32-grant supervisor).
 func validateArtifactCatalog(p Policy) error {
+	links := 0
 	for _, s := range p.Profiles {
 		if s.StdoutArtifactMaxBytes == 0 && s.StdinFromProfiles == nil {
 			continue
@@ -35,6 +39,10 @@ func validateArtifactCatalog(p Policy) error {
 			s.StdoutArtifactMaxBytes > maxStdoutArtifactBytes || len(s.StdinFromProfiles) > 32 ||
 			(s.StdinFromProfiles != nil && len(s.StdinFromProfiles) == 0) {
 			return errors.New("artifact handoff requires bounded private command session")
+		}
+		links += len(s.StdinFromProfiles)
+		if links > maxArtifactProducerLinks {
+			return errors.New("artifact producer catalog exceeds limit")
 		}
 		seen := map[string]bool{}
 		for _, name := range s.StdinFromProfiles {
@@ -137,8 +145,8 @@ func storeStdoutArtifact(ctx context.Context, dir string, p Policy, t Task, spec
 	}
 	data := *terminal.artifactStdout
 	a := artifactDescriptor{SHA256: digest(data), Bytes: int64(len(data))}
-	if a.Bytes > spec.StdoutArtifactMaxBytes {
-		return nil, errors.New("artifact size exceeds local bound")
+	if a.Bytes > spec.StdoutArtifactMaxBytes || !artifactMatchesReport(a, terminal.Result, 0) {
+		return nil, errors.New("artifact exceeds local bound or differs from command evidence")
 	}
 	if err := writeNew(artifactPath(dir, t.ID), data); err != nil {
 		return nil, err
@@ -147,6 +155,18 @@ func storeStdoutArtifact(ctx context.Context, dir string, p Policy, t Task, spec
 		return nil, err
 	}
 	return &a, nil
+}
+
+func artifactMatchesReport(a artifactDescriptor, raw string, exit int) bool {
+	var report struct {
+		ExitCode    int    `json:"exit_code"`
+		ArgvSHA     string `json:"argv_sha256"`
+		StdoutBytes int64  `json:"stdout_bytes"`
+		StdoutSHA   string `json:"stdout_sha256"`
+		StdoutTail  string `json:"stdout_tail"`
+	}
+	return decodeStrict([]byte(raw), &report) == nil && report.ExitCode == exit &&
+		report.StdoutBytes == a.Bytes && report.StdoutSHA == a.SHA256 && artifactSHA256RE.MatchString(report.ArgvSHA)
 }
 
 func verifyStoredArtifact(dir string, p Policy, j *Journal, r Record) error {
@@ -159,15 +179,25 @@ func verifyStoredArtifact(dir string, p Policy, j *Journal, r Record) error {
 	}
 	m, err := parseResultMetadata(r.Body)
 	if err != nil || m.TaskID != r.TaskID || m.TaskSHA != r.TaskSHA || m.CommentID != r.CommentID ||
-		m.PolicySHA != j.PolicySHA || m.Repo != p.Repo {
+		m.PolicySHA != j.PolicySHA || m.Repo != p.Repo || m.ResultSHA != digest([]byte(r.Result)) {
 		return errors.New("invalid artifact result binding")
 	}
 	spec, err := resolveProfile(p, m.Profile)
 	if err != nil {
 		return err
 	}
+	if (len(spec.StdinFromProfiles) != 0) != (m.ArtifactInput != nil) {
+		return errors.New("missing or unexpected input artifact reference")
+	}
+	if m.ArtifactInput != nil {
+		if _, err := artifactSource(p, j, Task{ID: m.TaskID, Profile: m.Profile, CommentID: m.CommentID,
+			ArtifactTaskID: m.ArtifactInput.TaskID, ArtifactSHA: m.ArtifactInput.SHA256}); err != nil {
+			return err
+		}
+	}
 	if spec.StdoutArtifactMaxBytes > 0 && m.ExitCode != nil && *m.ExitCode == 0 {
-		if m.StdoutArtifact == nil || m.StdoutArtifact.Bytes > spec.StdoutArtifactMaxBytes {
+		if m.StdoutArtifact == nil || m.StdoutArtifact.Bytes > spec.StdoutArtifactMaxBytes ||
+			!artifactMatchesReport(*m.StdoutArtifact, r.Result, *m.ExitCode) {
 			return errors.New("missing authorized artifact descriptor")
 		}
 		_, err = readArtifact(dir, r.TaskID, *m.StdoutArtifact)

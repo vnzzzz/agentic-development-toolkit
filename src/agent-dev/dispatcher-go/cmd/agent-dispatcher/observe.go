@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -68,6 +69,7 @@ type statusSnapshot struct {
 	LastResult      int64  `json:"last_result_comment_id,omitempty"`
 	Reason          string `json:"reason,omitempty"`
 	PolicyExpiresAt string `json:"policy_expires_at"`
+	Scope           *statusScope `json:"scope,omitempty"`
 }
 
 type statusRemote interface {
@@ -98,7 +100,7 @@ func statusIdentity(c Comment, p Policy, s statusSnapshot) bool {
 	return err == nil && c.ID > p.After && c.User.ID == p.Publisher && c.IssueURL == issueURL(p) &&
 		c.Created != "" && c.Updated != "" &&
 		got.Version == 2 && got.GrantID == s.GrantID && got.Language == s.Language && got.Repo == s.Repo && got.Issue == s.Issue &&
-		got.SessionID == s.SessionID && got.PolicySHA == s.PolicySHA
+		got.SessionID == s.SessionID && got.PolicySHA == s.PolicySHA && reflect.DeepEqual(got.Scope, s.Scope)
 }
 
 func findStatus(all []Comment, p Policy, binding *StatusBinding, s statusSnapshot) (int64, error) {
@@ -140,7 +142,7 @@ func nowStamp() string { return time.Now().UTC().Format(time.RFC3339Nano) }
 func initialStatusSnapshot(p Policy, j *Journal) statusSnapshot {
 	return statusSnapshot{Version: 2, GrantID: p.GrantID, Language: p.CollaborationLanguage, Repo: p.Repo, Issue: p.Issue, SessionID: j.Status.SessionID,
 		PolicySHA: j.PolicySHA, Phase: "STARTING", HeartbeatAt: nowStamp(),
-		PolicyExpiresAt: p.Expires.UTC().Format(time.RFC3339), MaxTasks: p.MaxTasks}
+		PolicyExpiresAt: p.Expires.UTC().Format(time.RFC3339), MaxTasks: p.MaxTasks, Scope: disclosedScope(p)}
 }
 
 func openLiveObserver(ctx context.Context, dir string, p Policy, j *Journal, api statusRemote) (*liveObserver, error) {
@@ -152,6 +154,13 @@ func openLiveObserver(ctx context.Context, dir string, p Policy, j *Journal, api
 	}
 	b := j.Status
 	s := initialStatusSnapshot(p, j)
+	// Scope is immutable and explicitly disclosed; inspect the exact new
+	// metadata and Markdown projection once before any status mutation.
+	if s.Scope != nil {
+		if err := scanStatusScope(ctx, p, s); err != nil {
+			return nil, err
+		}
+	}
 	all, err := api.comments(ctx)
 	if err != nil {
 		// Only the first read, before any status creation intent or POST.

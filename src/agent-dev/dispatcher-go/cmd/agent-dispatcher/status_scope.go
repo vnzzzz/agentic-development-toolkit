@@ -1,0 +1,101 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// This is an explicitly disclosed projection, never execution authority.
+// No commands, executable paths, agent homes, model prompts or file paths.
+type statusScope struct {
+	ApprovedHeads    []string             `json:"approved_heads,omitempty"`
+	ApprovedBranches []string             `json:"approved_branches,omitempty"`
+	Profiles         []statusScopeProfile `json:"profiles"`
+	GrantBudget      bool                 `json:"grant_budget"`
+	Publication      *PRPublication       `json:"pr_publication,omitempty"`
+}
+
+type statusScopeProfile struct {
+	Name       string `json:"name"`
+	Mode       string `json:"mode"`
+	MaxSeconds int64  `json:"max_seconds"`
+}
+
+func disclosedScope(p Policy) *statusScope {
+	if !p.PublishScope {
+		return nil
+	}
+	s := &statusScope{
+		ApprovedHeads:    p.ApprovedHeads,
+		ApprovedBranches: p.ApprovedBranches,
+		GrantBudget:      grantLifetimeBudget(p),
+		Publication:      p.PRPublication,
+	}
+	for _, name := range profileNames(p) {
+		spec, _ := resolveProfile(p, name)
+		s.Profiles = append(s.Profiles, statusScopeProfile{Name: name, Mode: spec.Mode, MaxSeconds: profileTimeoutLimit(p, spec)})
+	}
+	return s
+}
+
+func (s *statusScope) valid(maxTasks int) bool {
+	p := Policy{ApprovedHeads: s.ApprovedHeads, ApprovedBranches: s.ApprovedBranches,
+		MaxTasks: maxTasks, PRPublication: s.Publication, Profiles: map[string]ExecutionProfile{}}
+	if !sessionMode(p) || validateSession(p) != nil || len(s.Profiles) < 1 || len(s.Profiles) > 32 {
+		return false
+	}
+	last := ""
+	for _, v := range s.Profiles {
+		if !profileNameRE.MatchString(v.Name) || v.Name <= last || v.MaxSeconds < 0 ||
+			v.MaxSeconds > 14400 || (!s.GrantBudget && v.MaxSeconds == 0) {
+			return false
+		}
+		switch v.Mode {
+		case "command", "goal-readonly", "goal-validation", "goal-development":
+		default:
+			return false
+		}
+		last = v.Name
+		p.Profiles[v.Name] = ExecutionProfile{Mode: v.Mode}
+	}
+	return validatePRPublication(p) == nil
+}
+
+func (s *statusScope) markdown(language string) string {
+	var b strings.Builder
+	if len(s.ApprovedBranches) != 0 {
+		fmt.Fprintf(&b, tr(language, "| Authorized branches | `%s` |\n", "| 認可branch | `%s` |\n"), strings.Join(s.ApprovedBranches, "`, `"))
+	} else {
+		fmt.Fprintf(&b, tr(language, "| Authorized HEADs | `%s` |\n", "| 認可HEAD | `%s` |\n"), strings.Join(s.ApprovedHeads, "`, `"))
+	}
+	var names []string
+	for _, p := range s.Profiles {
+		names = append(names, p.Name)
+	}
+	fmt.Fprintf(&b, tr(language, "| Authorized profiles | `%s` |\n", "| 認可profile | `%s` |\n"), strings.Join(names, "`, `"))
+	budget := tr(language, "Per-task deadline required", "task別の期限指定が必要")
+	if s.GrantBudget {
+		budget = tr(language, "Grant lifetime (optional narrower task cap)", "grant期限（task別の上限指定は任意）")
+	}
+	fmt.Fprintf(&b, tr(language, "| Execution budget | %s |\n", "| 実行時間 | %s |\n"), budget)
+	if s.Publication != nil {
+		fmt.Fprintf(&b, tr(language, "| Publication branch | `%s` |\n", "| 公開branch | `%s` |\n"), s.Publication.Branch)
+	}
+	return b.String()
+}
+
+func scanStatusScope(parent context.Context, p Policy, s statusSnapshot) error {
+	if !s.Scope.valid(s.MaxTasks) {
+		return scanUninspectable
+	}
+	data, err := json.Marshal(s.Scope)
+	if err != nil {
+		return scanUninspectable
+	}
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	defer cancel()
+	return scanInputs(ctx, p.scannerPath(), [][]byte{data, []byte(s.Scope.markdown(s.Language))})
+}

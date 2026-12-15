@@ -418,15 +418,24 @@ func supervisorStatus(root string) error {
 	}
 	_, blocked := grantHistory(grants, "")
 	rows := make([]map[string]any, 0, len(grants))
+	stopped := supervisorStopped(root)
+	eligible := 0
 	for _, g := range grants {
 		p, j := g.Policy, g.Journal
 		journalSHA, err := grantJournalDigest(g)
 		if err != nil {
 			return err
 		}
+		gateOpen := allowed(g.Dir, p) && !taskLimitReached(p, j)
+		if gateOpen {
+			eligible++
+		}
 		rows = append(rows, map[string]any{
 			"grant_id": p.GrantID, "issue": p.Issue, "policy_sha256": j.PolicySHA,
-			"expires_at": p.Expires, "authorization_gate_open": allowed(g.Dir, p) && !taskLimitReached(p, j),
+			"expires_at": p.Expires, "authorization_gate_open": gateOpen,
+			"authorization_state": grantAuthorizationState(g, stopped, time.Now()),
+			"remaining_tasks": max(0, p.MaxTasks-len(j.Records)),
+			"publish_scope": p.PublishScope,
 			"abandoned_unknown": g.Abandoned, "journal_sha256": journalSHA,
 			"max_tasks": p.MaxTasks, "reserved": len(j.Records), "profile_names": profileNames(p),
 			"approved_heads": p.ApprovedHeads, "approved_branches": p.ApprovedBranches,
@@ -441,7 +450,8 @@ func supervisorStatus(root string) error {
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{
 		"repo": i.Repo, "identity": i.Identity, "grants": rows, "lifecycle": lifecycle,
 		"grant_capacity": maxGrants, "grant_slots_remaining": maxGrants - len(grants),
-		"lock": lockStatus, "stopped": supervisorStopped(root), "admission_blocked_by_history": blocked != nil,
+		"lock": lockStatus, "stopped": stopped, "admission_blocked_by_history": blocked != nil,
+		"eligible_grants": eligible, "next_action": supervisorNextAction(lifecycle, lockStatus, stopped, blocked != nil, eligible, maxGrants-len(grants)),
 		"state_persistence_verified": false, "remaining_worker_processes": nil,
 	})
 }

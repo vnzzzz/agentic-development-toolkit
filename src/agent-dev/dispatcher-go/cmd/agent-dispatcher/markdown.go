@@ -187,6 +187,9 @@ func parseStatus(body string) (statusSnapshot, error) {
 	if err := decodePublisherMetadata(body, statusMarker, &s); err != nil || s.Version != 2 || !validLanguage(s.Language) || (s.GrantID != "" && !grantIDRE.MatchString(s.GrantID)) {
 		return s, errors.New("invalid status metadata")
 	}
+	if s.Scope != nil && !s.Scope.valid(s.MaxTasks) {
+		return s, errors.New("invalid disclosed scope")
+	}
 	expected, err := s.body()
 	if err != nil || body != expected {
 		return s, errors.New("status rendering mismatch")
@@ -214,6 +217,9 @@ func (s statusSnapshot) markdown() string {
 	fmt.Fprintf(&b, tr(s.Language, "| Heartbeat (UTC) | %s |\n| Last successful poll (UTC) | %s |\n| Session expires (UTC) | %s |\n", "| ハートビート (UTC) | %s |\n| 最終取得成功 (UTC) | %s |\n| 有効期限 (UTC) | %s |\n"), s.HeartbeatAt, s.LastPollAt, s.PolicyExpiresAt)
 	if s.GrantID != "" {
 		fmt.Fprintf(&b, "| Grant | `%s` |\n", s.GrantID)
+	}
+	if s.Scope != nil {
+		b.WriteString(s.Scope.markdown(s.Language))
 	}
 	if s.TaskID != "" {
 		fmt.Fprintf(&b, tr(s.Language, "| Current task | `%s` |\n| Input SHA | `%s` |\n| Started (UTC) | %s |\n", "| 実行中タスク | `%s` |\n| 入力SHA | `%s` |\n| 開始 (UTC) | %s |\n"), s.TaskID, s.BaseSHA, s.StartedAt)

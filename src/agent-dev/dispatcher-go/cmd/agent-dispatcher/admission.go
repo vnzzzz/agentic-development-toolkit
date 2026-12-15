@@ -20,6 +20,15 @@ func resultTask(c Comment, p Policy) (string, error) {
 }
 
 func selectTask(comments []Comment, j *Journal, p Policy, head string, now time.Time) (*Task, error) {
+	return selectTaskWithHistory(comments, j, p, head, now, nil)
+}
+
+type replayHistory struct {
+	tasks    map[string]bool
+	comments map[int64]bool
+}
+
+func selectTaskWithHistory(comments []Comment, j *Journal, p Policy, head string, now time.Time, prior *replayHistory) (*Task, error) {
 	known := map[int64]bool{}
 	for _, r := range j.Records {
 		known[r.CommentID] = true
@@ -55,7 +64,7 @@ func selectTask(comments []Comment, j *Journal, p Policy, head string, now time.
 			}
 			continue
 		}
-		if c.ID <= p.After || c.User.ID != p.Author || !strings.HasPrefix(c.Body, taskMarker) || known[c.ID] {
+		if c.ID <= p.After || c.User.ID != p.Author || !taskForPolicy(c, p) || known[c.ID] {
 			continue
 		}
 		// An API/transport identity inconsistency is not an ordinary invalid task.
@@ -65,6 +74,9 @@ func selectTask(comments []Comment, j *Journal, p Policy, head string, now time.
 		t, err := parseTask(c, p, head, now)
 		if errors.Is(err, errStopped) {
 			return nil, err
+		}
+		if prior != nil && (prior.comments[c.ID] || prior.tasks[t.ID]) {
+			return nil, errors.New("task identity reused across grants")
 		}
 		if idRE.MatchString(t.ID) {
 			if _, ok := j.Records[t.ID]; ok {
@@ -145,7 +157,7 @@ func pendingCandidates(all []Comment, j *Journal, p Policy) int {
 	}
 	n := 0
 	for _, c := range all {
-		if c.ID > p.After && c.User.ID == p.Author && strings.HasPrefix(c.Body, taskMarker) && !known[c.ID] {
+		if c.ID > p.After && c.User.ID == p.Author && taskForPolicy(c, p) && !known[c.ID] {
 			if _, rejected := j.Rejections[c.ID]; !rejected {
 				n++
 			}

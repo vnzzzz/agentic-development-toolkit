@@ -128,6 +128,9 @@ func cli(args []string) error {
 		if err != nil {
 			return err
 		}
+		if p.GrantID != "" {
+			return errors.New("grant identity is assigned by local enrollment")
+		}
 		if args[0] == "check-policy" {
 			if err := checkPolicy(*dir, p); err != nil {
 				return err

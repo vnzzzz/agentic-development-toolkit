@@ -10,7 +10,11 @@ func runCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote,
 	return runObservedCycle(ctx, dir, p, j, api, launch, nil)
 }
 
-func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote, launch func(context.Context, Policy, Task) (Terminal, error), obs *liveObserver) (worked bool, runErr error) {
+func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api remote, launch func(context.Context, Policy, Task) (Terminal, error), obs *liveObserver) (bool, error) {
+	return runCycleWithHistory(ctx, dir, p, j, api, launch, obs, nil)
+}
+
+func runCycleWithHistory(ctx context.Context, dir string, p Policy, j *Journal, api remote, launch func(context.Context, Policy, Task) (Terminal, error), obs *liveObserver, prior *replayHistory) (worked bool, runErr error) {
 	if ctx.Err() != nil || !allowed(dir, p) {
 		return false, errStopped
 	}
@@ -64,7 +68,7 @@ func runObservedCycle(ctx context.Context, dir string, p Policy, j *Journal, api
 		}
 	}
 	before := len(j.Rejections)
-	t, err := selectTask(all, j, p, head, time.Now())
+	t, err := selectTaskWithHistory(all, j, p, head, time.Now(), prior)
 	if err != nil {
 		return false, err
 	}

@@ -203,6 +203,9 @@ func loadState(dir string) (Policy, *Journal, error) {
 	if err != nil {
 		return p, nil, err
 	}
+	if p.GrantID != "" {
+		return p, nil, errors.New("managed grant requires supervisor")
+	}
 	if err := validatePolicyEnvironment(p); err != nil {
 		return p, nil, err
 	}
@@ -301,10 +304,14 @@ func loadHistory(dir string) (Policy, *Journal, error) {
 }
 
 func lockState(dir string) (*os.File, error) {
+	return lockNamedState(dir, "lock")
+}
+
+func lockNamedState(dir, name string) (*os.File, error) {
 	if err := canonicalDir(dir); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, "lock")
+	path := filepath.Join(dir, name)
 	if err := privateInfo(path, 0600, false); err != nil {
 		return nil, err
 	}
@@ -333,7 +340,19 @@ func stopState(dir string) error {
 
 func allowed(dir string, p Policy) bool {
 	_, err := os.Lstat(filepath.Join(dir, "STOP"))
-	return errors.Is(err, os.ErrNotExist) && time.Now().Before(p.Expires)
+	if !errors.Is(err, os.ErrNotExist) || !time.Now().Before(p.Expires) {
+		return false
+	}
+	// Apply the supervisor STOP gate at the final launch and publication
+	// checks as well as at the polling boundary.
+	if p.GrantID != "" {
+		if filepath.Base(dir) != "grant-"+p.GrantID {
+			return false
+		}
+		_, err = os.Lstat(filepath.Join(filepath.Dir(dir), "STOP"))
+		return errors.Is(err, os.ErrNotExist)
+	}
+	return true
 }
 
 func transition(dir string, j *Journal, r Record) error {

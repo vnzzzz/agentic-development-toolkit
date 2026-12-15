@@ -10,6 +10,7 @@ import (
 // Local policy is an explicit, expiring delegation, never inferred from a
 // GitHub actor. Validation commands are locally authorized, not remote flags.
 type Policy struct {
+	GrantID               string                      `json:"grant_id,omitempty"`
 	Version               int                         `json:"version"`
 	Repo                  string                      `json:"repo"`
 	Issue                 int64                       `json:"issue"`
@@ -62,6 +63,9 @@ func validatePolicyShape(p Policy, dir string) error {
 		p.Author < 1 || p.Publisher < 1 || p.Author == p.Publisher || p.After < 1 ||
 		!filepath.IsAbs(p.Workspace) || p.Expires.IsZero() {
 		return errors.New("invalid local policy")
+	}
+	if p.GrantID != "" && (!grantIDRE.MatchString(p.GrantID) || !sessionMode(p) || p.MaxTasks < 1 || p.StateStorage != "persistent") {
+		return errors.New("managed grant requires bounded persistent session")
 	}
 	if err := validateSession(p); err != nil {
 		return err

@@ -316,7 +316,7 @@ func runAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, api 
 		Language: p.CollaborationLanguage, Agent: selection.engine(), RequestedModel: selection.Model, RequestedEffort: selection.Effort,
 		TaskSHA: t.SHA, Profile: t.Profile, CommandVariant: t.CommandVariant, State: "COMPLETED", Outcome: outcome, NumTurns: terminal.Turns,
 		ResultSHA: digest([]byte(terminal.Result)), BaseSHA: t.BaseSHA, PolicySHA: j.PolicySHA,
-		Branch: t.Branch, ExitCode: terminal.CommandExit, Candidate: terminal.Candidate}
+		Branch: t.Branch, ExitCode: terminal.CommandExit, Candidate: terminal.Candidate, CommandDiagnostic: terminal.commandDiagnostic}
 	if t.ArtifactTaskID != "" {
 		m.ArtifactInput = &artifactReference{TaskID: t.ArtifactTaskID, SHA256: t.ArtifactSHA}
 	}

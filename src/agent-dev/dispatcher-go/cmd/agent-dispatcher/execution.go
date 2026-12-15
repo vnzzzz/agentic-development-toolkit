@@ -8,16 +8,17 @@ import (
 var errPermissionDenied = errors.New("CLI reported permission denial")
 
 type Terminal struct {
-	Type           string              `json:"type"`
-	Subtype        string              `json:"subtype"`
-	Error          *bool               `json:"is_error"`
-	Turns          int                 `json:"num_turns"`
-	Result         string              `json:"result"`
-	Denied         []any               `json:"permission_denials"`
-	CommandExit    *int                `json:"-"`
-	Candidate      *Candidate          `json:"-"`
-	artifactStdout *[]byte             `json:"-"`
-	artifactFile   *artifactDescriptor `json:"-"`
+	commandDiagnostic *commandDiagnostic  `json:"-"`
+	Type              string              `json:"type"`
+	Subtype           string              `json:"subtype"`
+	Error             *bool               `json:"is_error"`
+	Turns             int                 `json:"num_turns"`
+	Result            string              `json:"result"`
+	Denied            []any               `json:"permission_denials"`
+	CommandExit       *int                `json:"-"`
+	Candidate         *Candidate          `json:"-"`
+	artifactStdout    *[]byte             `json:"-"`
+	artifactFile      *artifactDescriptor `json:"-"`
 }
 
 func execute(ctx context.Context, p Policy, t Task) (Terminal, error) {

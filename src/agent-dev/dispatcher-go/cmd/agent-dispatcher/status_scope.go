@@ -19,6 +19,7 @@ type statusScope struct {
 }
 
 type statusScopeProfile struct {
+	DiagnosticStdout       bool     `json:"diagnostic_stdout,omitempty"`
 	FileArtifactMaxBytes   int64    `json:"file_artifact_max_bytes,omitempty"`
 	FileFromProfiles       []string `json:"file_from_profiles,omitempty"`
 	StdoutArtifactMaxBytes int64    `json:"stdout_artifact_max_bytes,omitempty"`
@@ -41,7 +42,7 @@ func disclosedScope(p Policy) *statusScope {
 	}
 	for _, name := range profileNames(p) {
 		spec, _ := resolveProfile(p, name)
-		s.Profiles = append(s.Profiles, statusScopeProfile{Name: name, Mode: spec.Mode, MaxSeconds: profileTimeoutLimit(p, spec), CommandVariants: commandVariantNames(spec), StdoutArtifactMaxBytes: spec.StdoutArtifactMaxBytes, StdinFromProfiles: append([]string(nil), spec.StdinFromProfiles...), FileArtifactMaxBytes: spec.FileArtifactMaxBytes, FileFromProfiles: append([]string(nil), spec.FileFromProfiles...)})
+		s.Profiles = append(s.Profiles, statusScopeProfile{Name: name, Mode: spec.Mode, MaxSeconds: profileTimeoutLimit(p, spec), CommandVariants: commandVariantNames(spec), StdoutArtifactMaxBytes: spec.StdoutArtifactMaxBytes, StdinFromProfiles: append([]string(nil), spec.StdinFromProfiles...), FileArtifactMaxBytes: spec.FileArtifactMaxBytes, FileFromProfiles: append([]string(nil), spec.FileFromProfiles...), DiagnosticStdout: spec.DiagnosticStdout})
 	}
 	return s
 }
@@ -79,10 +80,10 @@ func (s *statusScope) valid(maxTasks int) bool {
 			prior = name
 		}
 		last = v.Name
-		p.Profiles[v.Name] = ExecutionProfile{Mode: v.Mode, StdoutArtifactMaxBytes: v.StdoutArtifactMaxBytes, StdinFromProfiles: v.StdinFromProfiles, FileArtifactMaxBytes: v.FileArtifactMaxBytes, FileFromProfiles: v.FileFromProfiles}
+		p.Profiles[v.Name] = ExecutionProfile{Mode: v.Mode, StdoutArtifactMaxBytes: v.StdoutArtifactMaxBytes, StdinFromProfiles: v.StdinFromProfiles, FileArtifactMaxBytes: v.FileArtifactMaxBytes, FileFromProfiles: v.FileFromProfiles, DiagnosticStdout: v.DiagnosticStdout}
 	}
 	p.StateStorage = "persistent"
-	return validatePRPublication(p) == nil && validateArtifactCatalog(p) == nil
+	return validatePRPublication(p) == nil && validateArtifactCatalog(p) == nil && validateDiagnosticCatalog(p) == nil
 }
 
 func (s *statusScope) markdown(language string) string {
@@ -103,6 +104,9 @@ func (s *statusScope) markdown(language string) string {
 		}
 	}
 	for _, p := range s.Profiles {
+		if p.DiagnosticStdout {
+			fmt.Fprintf(&b, tr(language, "| Structured diagnostic for `%s` | stdout v1 |\n", "| `%s` の構造化診断 | stdout v1 |\n"), p.Name)
+		}
 		if p.StdoutArtifactMaxBytes > 0 {
 			fmt.Fprintf(&b, tr(language, "| Artifact output for `%s` | stdout, max %d bytes |\n", "| `%s` の成果物出力 | stdout、最大 %d byte |\n"), p.Name, p.StdoutArtifactMaxBytes)
 		}

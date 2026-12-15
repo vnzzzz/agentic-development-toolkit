@@ -92,6 +92,9 @@ func publish(parent context.Context, dir string, j *Journal, p Policy, r Record,
 	fail := func(stage string, err error) error {
 		return recordFailure(dir, j, r.TaskID, stage, err, ctx.Err(), time.Since(start))
 	}
+	if err := verifyCommandDiagnostic(p, j, r); err != nil {
+		return fail("RESULT_PREFLIGHT", err)
+	}
 	if err := verifyStoredArtifact(dir, p, j, r); err != nil {
 		return fail("RESULT_PREFLIGHT", err)
 	}
@@ -203,6 +206,9 @@ func reconcilePending(parent context.Context, dir string, j *Journal, p Policy, 
 	// In this explicit mode leave the original evidence unchanged on failure.
 	ctx, bound := context.WithTimeout(parent, resultPublicationBudget)
 	defer bound()
+	if err := verifyCommandDiagnostic(p, j, *pending); err != nil {
+		return err
+	}
 	if err := verifyStoredArtifact(dir, p, j, *pending); err != nil {
 		return err
 	}

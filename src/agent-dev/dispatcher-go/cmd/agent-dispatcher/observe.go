@@ -71,6 +71,7 @@ type statusSnapshot struct {
 	PolicyExpiresAt  string            `json:"policy_expires_at"`
 	Scope            *statusScope      `json:"scope,omitempty"`
 	RecentRejections []statusRejection `json:"recent_rejections,omitempty"`
+	WorkItems        *statusWorkItems  `json:"work_items,omitempty"`
 }
 
 type statusRemote interface {
@@ -421,8 +422,20 @@ func (o *liveObserver) setPhase(ctx context.Context, j *Journal, phase string, t
 		o.mu.Lock()
 		before = o.snapshot
 	}
+	items := disclosedWorkItems(o.p, j)
+	if !reflect.DeepEqual(before.WorkItems, items) {
+		projection := before
+		projection.WorkItems = items
+		o.mu.Unlock()
+		if err := scanWorkItemsProjection(ctx, o.p, projection); err != nil {
+			return o.fail(false)
+		}
+		o.mu.Lock()
+		before = o.snapshot
+	}
 	s := &o.snapshot
 	s.RecentRejections = recent
+	s.WorkItems = items
 	s.Phase, s.Reason = phase, reason
 	s.Published, s.Rejected = 0, len(j.Rejections)
 	for _, r := range j.Records {

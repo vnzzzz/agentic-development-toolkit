@@ -220,6 +220,9 @@ func parseStatus(body string) (statusSnapshot, error) {
 	if err := decodePublisherMetadata(body, statusMarker, &s); err != nil || s.Version != 2 || !validLanguage(s.Language) || (s.GrantID != "" && !grantIDRE.MatchString(s.GrantID)) {
 		return s, errors.New("invalid status metadata")
 	}
+	if !validWorkItemsProjection(s) {
+		return s, errors.New("invalid work item projection")
+	}
 	if !validRejectionProjection(s) {
 		return s, errors.New("invalid rejection projection")
 	}
@@ -272,6 +275,7 @@ func (s statusSnapshot) markdown() string {
 	if s.LastResult > 0 {
 		fmt.Fprintf(&b, tr(s.Language, "| Latest result | [Open report](https://github.com/%s/issues/%d#issuecomment-%d) |\n", "| 最新結果 | [報告を開く](https://github.com/%s/issues/%d#issuecomment-%d) |\n"), s.Repo, s.Issue, s.LastResult)
 	}
+	b.WriteString(s.workItemsMarkdown())
 	b.WriteString(s.rejectionMarkdown())
 	fmt.Fprintf(&b, tr(s.Language, "\n**Next:** %s\n\nHeartbeat older than 10 minutes: state unknown.\n", "\n**次の対応:** %s\n\nハートビートが10分以上古い場合、状態は不明。\n"), next)
 	return b.String()

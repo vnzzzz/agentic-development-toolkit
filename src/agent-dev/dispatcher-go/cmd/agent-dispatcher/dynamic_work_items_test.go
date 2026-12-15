@@ -83,9 +83,10 @@ func TestDynamicUnplannedWorkItems(t *testing.T) {
 	api := &dynamicTestRemote{
 		bootstrapCatalogRemote: bootstrapCatalogRemote{
 			catalogPRRemote: catalogPRRemote{fakeRemote: fakeRemote{p: p}, heads: map[string]string{a: head, b: head}},
-			prs: map[string]int64{},
+			prs:             map[string]int64{},
 		},
-		dir: dir, base: head,
+		dir:  dir,
+		base: head,
 	}
 	ctx := context.Background()
 	ids := []string{taskID, second, "6b90c027-ea3c-4b82-96d7-121220260152", "6b90c027-ea3c-4b82-96d7-121220260153"}
@@ -130,9 +131,10 @@ func TestDynamicRegistrationProofAndIdentity(t *testing.T) {
 	api := &dynamicTestRemote{
 		bootstrapCatalogRemote: bootstrapCatalogRemote{
 			catalogPRRemote: catalogPRRemote{fakeRemote: fakeRemote{p: p}, heads: map[string]string{branch: head}},
-			prs: map[string]int64{},
+			prs:             map[string]int64{},
 		},
-		dir: dir, base: "0000000000000000000000000000000000000000",
+		dir:  dir,
+		base: "0000000000000000000000000000000000000000",
 	}
 	task := Task{ID: taskID, Branch: branch, Profile: "develop", BaseSHA: head}
 	if err := registerDynamicWorkItem(context.Background(), dir, p, j, task, api); err == nil || len(j.DynamicItems) != 0 {
@@ -158,5 +160,48 @@ func TestDynamicRegistrationProofAndIdentity(t *testing.T) {
 	j.DynamicItems["feat/foreign"] = head
 	if validateDynamicJournal(p, j) == nil {
 		t.Fatal("corrupt namespace accepted")
+	}
+}
+
+func TestDynamicScopeProjection(t *testing.T) {
+	dir, p, j, head := dynamicFixture(t)
+	branch := dynamicNamespace(p) + taskID
+	s := initialStatusSnapshot(p, j)
+	s.WorkItems = disclosedWorkItems(p, j)
+	body, err := s.body()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := parseStatus(body)
+	if err != nil || parsed.Scope == nil || parsed.WorkItems == nil || parsed.Scope.DynamicGrantID != p.GrantID || parsed.WorkItems.Remaining != 2 {
+		t.Fatal("delegation not discoverable", err)
+	}
+	api := &dynamicTestRemote{
+		bootstrapCatalogRemote: bootstrapCatalogRemote{
+			catalogPRRemote: catalogPRRemote{fakeRemote: fakeRemote{p: p}, heads: map[string]string{branch: head}},
+			prs:             map[string]int64{},
+		},
+		dir:  dir,
+		base: head,
+	}
+	if err := registerDynamicWorkItem(context.Background(), dir, p, j, Task{ID: taskID, Branch: branch, Profile: "develop", BaseSHA: head}, api); err != nil {
+		t.Fatal(err)
+	}
+	s.WorkItems = disclosedWorkItems(p, j)
+	body, err = s.body()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err = parseStatus(body)
+	if err != nil || parsed.WorkItems == nil || parsed.WorkItems.Remaining != 1 || len(parsed.WorkItems.Items) != 1 || parsed.WorkItems.Items[0].Branch != branch {
+		t.Fatal("registration not projected", err)
+	}
+	s.WorkItems.Items[0].Branch = "feat/foreign"
+	if validWorkItemsProjection(s) {
+		t.Fatal("foreign projection accepted")
+	}
+	p.PublishScope = false
+	if disclosedWorkItems(p, j) != nil || disclosedScope(p) != nil {
+		t.Fatal("non-opt-in scope disclosed")
 	}
 }

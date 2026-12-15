@@ -17,6 +17,8 @@ type statusScope struct {
 	GrantBudget      bool                 `json:"grant_budget"`
 	Publication      *PRPublication       `json:"pr_publication,omitempty"`
 	Publications     []PRPublication      `json:"pr_publications,omitempty"`
+	DynamicWorkItems *DynamicWorkItems    `json:"dynamic_work_items,omitempty"`
+	DynamicGrantID   string               `json:"dynamic_grant_id,omitempty"`
 }
 
 type statusScopeProfile struct {
@@ -41,6 +43,10 @@ func disclosedScope(p Policy) *statusScope {
 		GrantBudget:      grantLifetimeBudget(p),
 		Publication:      p.PRPublication,
 		Publications:     p.PRPublications,
+		DynamicWorkItems: p.DynamicWorkItems,
+	}
+	if p.DynamicWorkItems != nil {
+		s.DynamicGrantID = p.GrantID
 	}
 	for _, name := range profileNames(p) {
 		spec, _ := resolveProfile(p, name)
@@ -51,7 +57,11 @@ func disclosedScope(p Policy) *statusScope {
 
 func (s *statusScope) valid(maxTasks int) bool {
 	p := Policy{ApprovedHeads: s.ApprovedHeads, ApprovedBranches: s.ApprovedBranches,
-		MaxTasks: maxTasks, PRPublication: s.Publication, PRPublications: s.Publications, Profiles: map[string]ExecutionProfile{}}
+		MaxTasks: maxTasks, PRPublication: s.Publication, PRPublications: s.Publications, Profiles: map[string]ExecutionProfile{},
+		DynamicWorkItems: s.DynamicWorkItems, GrantID: s.DynamicGrantID}
+	if (s.DynamicWorkItems == nil && s.DynamicGrantID != "") || (s.DynamicWorkItems != nil && dynamicNamespace(p) == "") {
+		return false
+	}
 	if !sessionMode(p) || validateSession(p) != nil || len(s.Profiles) < 1 || len(s.Profiles) > 32 {
 		return false
 	}
@@ -129,6 +139,9 @@ func (s *statusScope) markdown(language string) string {
 	fmt.Fprintf(&b, tr(language, "| Execution budget | %s |\n", "| 実行時間 | %s |\n"), budget)
 	if s.Publication != nil {
 		fmt.Fprintf(&b, tr(language, "| Publication branch | `%s` |\n", "| 公開branch | `%s` |\n"), s.Publication.Branch)
+	}
+	if q := s.DynamicWorkItems; q != nil {
+		fmt.Fprintf(&b, tr(language, "| Delegated new branches | `agent/%s/<initial-task-uuid>` |\n| Delegated base | `%s` |\n| Delegated profiles | `%s` |\n| Work item cap | %d |\n", "| 委譲新規branch | `agent/%s/<initial-task-uuid>` |\n| 委譲base | `%s` |\n| 委譲profile | `%s` |\n| work item上限 | %d |\n"), s.DynamicGrantID, q.Base, strings.Join(q.Profiles, "`, `"), q.MaxItems)
 	}
 	for _, q := range s.Publications {
 		if q.PR == 0 {

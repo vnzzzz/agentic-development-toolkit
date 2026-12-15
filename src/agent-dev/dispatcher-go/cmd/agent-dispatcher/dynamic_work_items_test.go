@@ -268,3 +268,71 @@ func TestDynamicRegisteredStartRecheckedBeforeReservation(t *testing.T) {
 		t.Fatal("registered stale start did not remain immutable and unreserved", err)
 	}
 }
+
+func TestDynamicRegisteredMismatchedTaskRequiresRemoteProof(t *testing.T) {
+	for _, mode := range []string{"valid", "existing-pr", "invalid-ref", "changed-comment"} {
+		t.Run(mode, func(t *testing.T) {
+			dir, p, j, head := dynamicFixture(t)
+			branch := dynamicNamespace(p) + taskID
+			api := &dynamicTestRemote{
+				bootstrapCatalogRemote: bootstrapCatalogRemote{
+					catalogPRRemote: catalogPRRemote{fakeRemote: fakeRemote{p: p}, heads: map[string]string{branch: head}},
+					prs:             map[string]int64{},
+				},
+				dir:  dir,
+				base: head,
+			}
+			task := Task{ID: taskID, Branch: branch, Profile: "develop", BaseSHA: head}
+			if err := registerDynamicWorkItem(context.Background(), dir, p, j, task, api); err != nil {
+				t.Fatal(err)
+			}
+			// Even a known local mismatch requires fresh remote proof.
+			task.BaseSHA = "1111111111111111111111111111111111111111"
+			if err := checkDynamicAdmission(p, j, task); err != nil {
+				t.Fatal("selection bypassed remote proof", err)
+			}
+			switch mode {
+			case "existing-pr":
+				api.prs[branch] = 101
+			case "invalid-ref":
+				api.heads[branch] = ""
+			}
+			c := catalogPRComment(t, p, branch, task.BaseSHA, taskID, "develop", 101)
+			api.list = append(api.list, c)
+			if mode == "changed-comment" {
+				// Exercise the exact-comment gate with a changed remote
+				// body using the existing fake fetch override below.
+				changed := c
+				changed.Body += "\nchanged"
+				proxy := &dynamicChangedCommentRemote{dynamicTestRemote: api, changed: changed}
+				if worked, err := runCycle(context.Background(), dir, p, j, proxy, execute); err == nil || worked || len(j.Rejections) != 0 || len(j.Records) != 0 {
+					t.Fatal("changed comment became a recoverable rejection", err)
+				}
+				return
+			}
+			worked, err := runCycle(context.Background(), dir, p, j, api, execute)
+			if worked || len(j.Records) != 0 || len(api.pushes) != 0 || j.DynamicItems[branch] != head {
+				t.Fatal("unexpected mutation", err)
+			}
+			if mode == "valid" {
+				if err != nil || j.Rejections[c.ID].Reason != "STALE_DYNAMIC_START" {
+					t.Fatal("proven mismatch not rejected", err)
+				}
+			} else if err == nil || len(j.Rejections) != 0 {
+				t.Fatal("invalid proof treated as ordinary rejection", err)
+			}
+		})
+	}
+}
+
+type dynamicChangedCommentRemote struct {
+	*dynamicTestRemote
+	changed Comment
+}
+
+func (f *dynamicChangedCommentRemote) fetch(ctx context.Context, id int64) (Comment, error) {
+	if id == f.changed.ID {
+		return f.changed, nil
+	}
+	return f.dynamicTestRemote.fetch(ctx, id)
+}

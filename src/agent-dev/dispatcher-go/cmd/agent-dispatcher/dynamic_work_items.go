@@ -114,14 +114,9 @@ func checkDynamicAdmission(p Policy, j *Journal, t Task) error {
 	if !dynamicBranch(p, t.Branch) || !dynamicProfile(p, t.Profile) {
 		return rejectScope
 	}
-	if start, ok := j.DynamicItems[t.Branch]; ok {
-		_, advanced, err := initialAdvance(bootstrapJournalView(j, t.Branch))
-		if err != nil {
-			return err
-		}
-		if !advanced && t.BaseSHA != start {
-			return errDynamicStartStale
-		}
+	if _, ok := j.DynamicItems[t.Branch]; ok {
+		// Selection must not classify start drift before exact comment
+		// re-fetch and remote identity/PR-history proof.
 		return nil
 	}
 	if remainingWorkItems(p, j) == 0 || t.Branch != dynamicNamespace(p)+t.ID {
@@ -141,7 +136,7 @@ func registerDynamicWorkItem(ctx context.Context, dir string, p Policy, j *Journ
 	if err := checkDynamicAdmission(p, j, t); err != nil {
 		return err
 	}
-	_, registered := j.DynamicItems[t.Branch]
+	start, registered := j.DynamicItems[t.Branch]
 	if registered {
 		_, advanced, err := initialAdvance(bootstrapJournalView(j, t.Branch))
 		if err != nil || advanced {
@@ -152,13 +147,20 @@ func registerDynamicWorkItem(ctx context.Context, dir string, p Policy, j *Journ
 	if !ok {
 		return errors.New("dynamic start proof unavailable")
 	}
-	if err := prover.proveDynamicStart(ctx, p, t.Branch, t.BaseSHA); err != nil {
+	expected := t.BaseSHA
+	if registered {
+		expected = start
+	}
+	if err := prover.proveDynamicStart(ctx, p, t.Branch, expected); err != nil {
 		return admissionReadError(ctx, dir, p, err)
 	}
 	if ctx.Err() != nil || !allowed(dir, p) {
 		return errStopped
 	}
 	if registered {
+		if t.BaseSHA != start {
+			return errDynamicStartStale
+		}
 		return nil // reverified existing immutable starting SHA
 	}
 	before := j.DynamicItems

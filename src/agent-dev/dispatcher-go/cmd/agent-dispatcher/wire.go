@@ -202,8 +202,7 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	if !now.Before(t.Expires) {
 		return t, errTaskExpired
 	}
-	if p.PRPublication != nil && spec.Mode == "goal-development" &&
-		(!p.PRPublication.allowsProfile(t.Profile) || t.Branch != p.PRPublication.Branch) {
+	if hasPublication(p) && spec.Mode == "goal-development" && !publicationTask(p, t) {
 		return t, rejectScope
 	}
 	if grantLifetimeBudget(p) {

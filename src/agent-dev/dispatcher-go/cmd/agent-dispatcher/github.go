@@ -64,7 +64,7 @@ func (g github) verifyScope(ctx context.Context, write bool) error {
 	// Require the scoped-helper contract even for validation-only sessions.
 	// Never fall back to an older helper or an unscoped token.
 	if write {
-		if p.PRPublication != nil {
+		if hasPublication(p) {
 			if err := verifyPublicationPermissions(ctx, p); err != nil {
 				return err
 			}

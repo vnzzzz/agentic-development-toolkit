@@ -24,6 +24,9 @@ func withBoundPR(p Policy, number int64) Policy {
 }
 
 func publicationForRecord(p Policy, j *Journal, r Record) Policy {
+	if p.PRPublications != nil && r.Advance != nil {
+		return selectPublication(p, r.Advance.Branch)
+	}
 	if bootstrapMode(p) && j.BoundPR > 0 && r.Advance != nil && r.Advance.PR == j.BoundPR {
 		return withBoundPR(p, j.BoundPR)
 	}
@@ -87,6 +90,12 @@ func requireNoBootstrapPR(ctx context.Context, p Policy, expected string, api re
 }
 
 func admitPublication(ctx context.Context, dir string, p Policy, j *Journal, t Task, api remote) (Policy, bool, error) {
+	if p.PRPublications != nil {
+		if !publicationTask(p, t) || validatePRPublication(p) != nil {
+			return p, false, errors.New("task outside authorized publication catalog")
+		}
+		return selectPublication(p, t.Branch), true, nil
+	}
 	if !bootstrapMode(p) {
 		return p, true, nil
 	}

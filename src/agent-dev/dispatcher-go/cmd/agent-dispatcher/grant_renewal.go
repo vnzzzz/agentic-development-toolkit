@@ -71,7 +71,7 @@ func planGrantRenewal(root string, i grantInventory, grants []retainedGrant, sou
 	if old == nil || old.Abandoned || unresolvedGrant(*old) {
 		return plan, p, errors.New("renewal requires a known, resolved source grant")
 	}
-	if old.Policy.PRPublication != nil {
+	if hasPublication(old.Policy) {
 		return plan, p, errors.New("PR publication requires explicit new policy; cannot renew its binding")
 	}
 	stop := filepath.Join(old.Dir, "STOP")

@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	maxStdoutArtifactBytes  = 1 << 20
+	maxStdoutArtifactBytes   = 1 << 20
 	maxArtifactProducerLinks = 128
 )
 

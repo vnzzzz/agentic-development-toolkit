@@ -97,6 +97,9 @@ func TestPrivateArtifactHandoff(t *testing.T) {
 			t.Fatal("invalid producer accepted")
 		}
 	}
+	// Fake GitHub IDs must be globally unique and increasing across
+	// task and result comments; do not collide with the consumer ID.
+	api.postBase = 299
 	api.list = append(api.list, second)
 	if worked, err := runCycle(ctx, g.Dir, p, j, api, execute); err != nil || !worked || api.posts != 2 {
 		t.Fatal("consumer failed", err)
@@ -110,7 +113,7 @@ func TestPrivateArtifactHandoff(t *testing.T) {
 	if err != nil || len(reloaded.Records) != 2 {
 		t.Fatal("history reload", err)
 	}
-	third := artifactComment(t, p, head, "consume", "6b90c027-ea3c-4b82-96d7-121220260073", 203, taskID, sha)
+	third := artifactComment(t, p, head, "consume", "6b90c027-ea3c-4b82-96d7-121220260073", 303, taskID, sha)
 	api.list = append(api.list, third)
 	if err := os.WriteFile(artifactPath(g.Dir, taskID), []byte("changed"), 0600); err != nil {
 		t.Fatal(err)

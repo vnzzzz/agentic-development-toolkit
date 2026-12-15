@@ -127,3 +127,52 @@ func TestDetailedRejectionReasonsAndBoundedProjection(t *testing.T) {
 		t.Fatal("projection outside opt-in accepted")
 	}
 }
+
+func TestTentativeRejectionsNotPublishedOnIntegrityConflict(t *testing.T) {
+	root, p, _, head := grantFixture(t)
+	p.Issue++
+	p.LiveStatus, p.PublishScope = true, true
+	p.ExecutionBudget = "grant"
+	p.Profile = ""
+	p.Profiles = map[string]ExecutionProfile{
+		"check": {Mode: "command", Argv: []string{"/bin/true"}, CommandVariants: map[string][]string{"fast": {}}},
+	}
+	if _, err := enrollGrant(root, p); err != nil {
+		t.Fatal(err)
+	}
+	_, grants, err := snapshotInventory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := grants[1]
+	p, j := g.Policy, g.Journal
+	ctx := context.Background()
+	api := &statusFixture{fakeRemote: &fakeRemote{p: p}}
+	o, err := openLiveObserver(ctx, g.Dir, p, j, api)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := variantComment(t, p, head, "unknown", true)
+	bad.ID = 301
+	duplicate := bad
+	duplicate.ID++
+	api.list = append(api.list, bad, duplicate)
+	worked, runErr := runObservedCycle(ctx, g.Dir, p, j, api, func(context.Context, Policy, Task) (Terminal, error) {
+		t.Fatal("conflicting instructions launched")
+		return Terminal{}, nil
+	}, o)
+	if runErr == nil || worked || len(j.Records) != 0 || len(j.Rejections) != 0 {
+		t.Fatal("tentative rejection survived integrity failure", runErr)
+	}
+	if err := o.finish(j, runErr, false); err != nil {
+		t.Fatal(err)
+	}
+	s, err := parseStatus(api.list[0].Body)
+	if err != nil || s.Phase != "BLOCKED" || s.Rejected != 0 || len(s.RecentRejections) != 0 {
+		t.Fatal("unpersisted rejection appeared in final status", err)
+	}
+	_, stored, err := loadHistory(g.Dir)
+	if err != nil || len(stored.Rejections) != 0 || len(stored.Records) != 0 {
+		t.Fatal("tentative rejection was persisted", err)
+	}
+}

@@ -14,6 +14,7 @@ import (
 // A catalog is local immutable authorization, not an instruction supplied by
 // a task. The wire profile field selects one exact name; no remote arguments.
 type ExecutionProfile struct {
+	DiagnosticStdout       bool                `json:"diagnostic_stdout,omitempty"`
 	FileArtifactMaxBytes   int64               `json:"file_artifact_max_bytes,omitempty"`
 	FileFromProfiles       []string            `json:"file_from_profiles,omitempty"`
 	StdoutArtifactMaxBytes int64               `json:"stdout_artifact_max_bytes,omitempty"`
@@ -130,6 +131,9 @@ func validateCatalogShape(p Policy) error {
 		return errors.New("catalog requires bounded worktree session and no legacy profile")
 	}
 	if err := validateArtifactCatalog(p); err != nil {
+		return err
+	}
+	if err := validateDiagnosticCatalog(p); err != nil {
 		return err
 	}
 	variantCount := 0
@@ -273,6 +277,13 @@ func executeCommand(ctx context.Context, p Policy, t Task, s ExecutionProfile, e
 		"stdout_tail": strings.ToValidUTF8(string(tail), "\uFFFD"),
 	}
 	result := Terminal{CommandExit: &code}
+	if s.DiagnosticStdout {
+		result.commandDiagnostic = collectCommandDiagnostic(data, code)
+		evidence["command_diagnostic"] = result.commandDiagnostic
+		// Keep only the bounded safe projection and full stdout digest
+		// for this opt-in mode. Never retain arbitrary diagnostic text.
+		evidence["stdout_tail"] = ""
+	}
 	if s.FileArtifactMaxBytes > 0 && code == 0 {
 		a, err := captureFileArtifact(t.artifactIODir, s.FileArtifactMaxBytes)
 		if err != nil {

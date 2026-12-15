@@ -62,38 +62,39 @@ func decodePublisherMetadata(body, marker string, out any) error {
 }
 
 type resultMetadata struct {
-	Version         int                 `json:"version"`
-	Language        string              `json:"collaboration_language,omitempty"`
-	Agent           string              `json:"agent,omitempty"`
-	RequestedModel  string              `json:"requested_model,omitempty"`
-	RequestedEffort string              `json:"requested_effort,omitempty"`
-	Repo            string              `json:"repo"`
-	TaskID          string              `json:"task_id"`
-	CommentID       int64               `json:"comment_id"`
-	TaskSHA         string              `json:"task_sha256"`
-	Profile         string              `json:"profile"`
-	CommandVariant  string              `json:"command_variant,omitempty"`
-	State           string              `json:"state"`
-	Outcome         string              `json:"outcome"`
-	NumTurns        int                 `json:"num_turns"`
-	ResultSHA       string              `json:"result_sha256"`
-	DisplaySHA      string              `json:"display_sha256"`
-	BaseSHA         string              `json:"base_sha"`
-	PolicySHA       string              `json:"policy_sha256"`
-	Branch          string              `json:"branch,omitempty"`
-	ExitCode        *int                `json:"exit_code,omitempty"`
-	Candidate       *Candidate          `json:"candidate,omitempty"`
-	Advance         *PRAdvance          `json:"pr_advance,omitempty"`
-	StdoutArtifact  *artifactDescriptor `json:"stdout_artifact,omitempty"`
-	ArtifactInput   *artifactReference  `json:"artifact_input,omitempty"`
-	FileArtifact    *artifactDescriptor `json:"file_artifact,omitempty"`
+	Version           int                 `json:"version"`
+	Language          string              `json:"collaboration_language,omitempty"`
+	Agent             string              `json:"agent,omitempty"`
+	RequestedModel    string              `json:"requested_model,omitempty"`
+	RequestedEffort   string              `json:"requested_effort,omitempty"`
+	Repo              string              `json:"repo"`
+	TaskID            string              `json:"task_id"`
+	CommentID         int64               `json:"comment_id"`
+	TaskSHA           string              `json:"task_sha256"`
+	Profile           string              `json:"profile"`
+	CommandVariant    string              `json:"command_variant,omitempty"`
+	State             string              `json:"state"`
+	Outcome           string              `json:"outcome"`
+	NumTurns          int                 `json:"num_turns"`
+	ResultSHA         string              `json:"result_sha256"`
+	DisplaySHA        string              `json:"display_sha256"`
+	BaseSHA           string              `json:"base_sha"`
+	PolicySHA         string              `json:"policy_sha256"`
+	Branch            string              `json:"branch,omitempty"`
+	ExitCode          *int                `json:"exit_code,omitempty"`
+	Candidate         *Candidate          `json:"candidate,omitempty"`
+	Advance           *PRAdvance          `json:"pr_advance,omitempty"`
+	StdoutArtifact    *artifactDescriptor `json:"stdout_artifact,omitempty"`
+	ArtifactInput     *artifactReference  `json:"artifact_input,omitempty"`
+	FileArtifact      *artifactDescriptor `json:"file_artifact,omitempty"`
+	CommandDiagnostic *commandDiagnostic  `json:"command_diagnostic,omitempty"`
 }
 
 func parseResultMetadata(body string) (resultMetadata, error) {
 	var m resultMetadata
 	_, visible, err := splitComment(body, resultMarker)
 	if err != nil || decodePublisherMetadata(body, resultMarker, &m) != nil ||
-		m.Version != 3 || !validArtifactResult(m) || (m.CommandVariant != "" && (!profileNameRE.MatchString(m.CommandVariant) || m.Agent != "command" || m.ExitCode == nil || m.Outcome != "COMMAND_EXITED")) || !validLanguage(m.Language) || !validAgentSelection(m.RequestedModel, m.RequestedEffort) || m.State != "COMPLETED" || m.DisplaySHA != digest([]byte(visible)) {
+		m.Version != 3 || !validDiagnosticResult(m) || !validArtifactResult(m) || (m.CommandVariant != "" && (!profileNameRE.MatchString(m.CommandVariant) || m.Agent != "command" || m.ExitCode == nil || m.Outcome != "COMMAND_EXITED")) || !validLanguage(m.Language) || !validAgentSelection(m.RequestedModel, m.RequestedEffort) || m.State != "COMPLETED" || m.DisplaySHA != digest([]byte(visible)) {
 		return m, errors.New("invalid result metadata")
 	}
 	return m, nil
@@ -162,6 +163,9 @@ func (m resultMetadata) body(issue int64, publishText bool, report string) (stri
 		fmt.Fprintf(&s, tr(m.Language, "| Exit code | %d |\n", "| 終了コード | %d |\n"), *m.ExitCode)
 	} else {
 		fmt.Fprintf(&s, tr(m.Language, "| Turns | %d |\n", "| ターン数 | %d |\n"), m.NumTurns)
+	}
+	if m.CommandDiagnostic != nil {
+		s.WriteString(m.CommandDiagnostic.markdown(m.Language))
 	}
 	if m.StdoutArtifact != nil {
 		fmt.Fprintf(&s, tr(m.Language, "| Retained stdout SHA-256 | `%s` (%d bytes) |\n", "| 保持stdout SHA-256 | `%s` (%d byte) |\n"), m.StdoutArtifact.SHA256, m.StdoutArtifact.Bytes)

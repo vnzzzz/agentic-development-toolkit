@@ -186,12 +186,18 @@ func enrollGrant(root string, p Policy) (string, error) {
 	if p.GrantID != "" || !i.matches(p) || len(i.Grants) >= maxGrants {
 		return "", errors.New("grant outside supervisor identity or capacity")
 	}
+	if supervisorStopped(root) {
+		return "", errors.New("supervisor stopped; owner recovery required")
+	}
 	id, err := randomGrantID()
 	if err != nil {
 		return "", err
 	}
 	p.GrantID = id
 	dir := filepath.Join(root, "grant-"+id)
+	if err := checkPolicy(dir, p); err != nil {
+		return "", err
+	}
 	if err := initState(dir, p); err != nil {
 		return "", err
 	}

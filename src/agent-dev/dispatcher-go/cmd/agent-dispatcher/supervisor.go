@@ -288,6 +288,9 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 		if err := r.observer.healthy(); err != nil {
 			return false, err
 		}
+		if r.ctx.Err() != nil || !allowed(g.Dir, g.Policy) {
+			return false, errStopped
+		}
 		return runCycleWithHistory(r.ctx, g.Dir, g.Policy, g.Journal, r.api, execute, r.observer, prior)
 	}
 	next, idle, failures := 0, 0, 0
@@ -394,6 +397,7 @@ func supervisorStatus(root string) error {
 	}
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{
 		"repo": i.Repo, "identity": i.Identity, "grants": rows, "lifecycle": lifecycle,
+		"grant_capacity": maxGrants, "grant_slots_remaining": maxGrants - len(grants),
 		"lock": lockStatus, "stopped": supervisorStopped(root), "admission_blocked_by_history": blocked != nil,
 		"state_persistence_verified": false, "remaining_worker_processes": nil,
 	})

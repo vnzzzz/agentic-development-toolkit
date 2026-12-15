@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -94,5 +95,101 @@ func TestSupervisorCrashRequiresExplicitRecovery(t *testing.T) {
 	}
 	if err := supervisorReady(root, i, grants); err == nil {
 		t.Fatal("unclean supervisor restarted")
+	}
+}
+
+type retiringRemote struct {
+	fakeRemote
+	retire func()
+}
+
+func (r *retiringRemote) comments(context.Context) ([]Comment, error) {
+	r.retire()
+	return nil, errors.New("canceled remote read")
+}
+
+func TestSupervisorRevocationDuringPollContinuesOtherGrant(t *testing.T) {
+	root, p, first, head := grantFixture(t)
+	p.Issue++
+	second, err := enrollGrant(root, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, grants, err := snapshotInventory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := 0
+	var visited []string
+	worked, _, err := supervisorPass(context.Background(), grants, &next,
+		func(ctx context.Context, g retainedGrant, prior *replayHistory) (bool, error) {
+			visited = append(visited, g.Policy.GrantID)
+			if g.Policy.GrantID == first {
+				api := &retiringRemote{retire: func() {
+					if err := stopState(g.Dir); err != nil {
+						t.Fatal(err)
+					}
+				}}
+				return runCycleWithHistory(ctx, g.Dir, g.Policy, g.Journal, api,
+					func(context.Context, Policy, Task) (Terminal, error) {
+						t.Fatal("revoked grant launched")
+						return Terminal{}, nil
+					}, nil, prior)
+			}
+			api := &fakeRemote{p: g.Policy, list: []Comment{grantComment(g.Policy, head, taskID, 102)}}
+			return runCycleWithHistory(ctx, g.Dir, g.Policy, g.Journal, api, success, nil, prior)
+		})
+	if err != nil || !worked || len(visited) != 2 || visited[1] != second {
+		t.Fatalf("other grant did not continue: %v %v %v", visited, worked, err)
+	}
+}
+
+func TestSupervisorRevocationDuringExecutionBlocksOtherGrant(t *testing.T) {
+	root, p, first, head := grantFixture(t)
+	p.Issue++
+	if _, err := enrollGrant(root, p); err != nil {
+		t.Fatal(err)
+	}
+	_, grants, err := snapshotInventory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, launches := 0, 0
+	_, _, err = supervisorPass(context.Background(), grants, &next,
+		func(ctx context.Context, g retainedGrant, prior *replayHistory) (bool, error) {
+			if g.Policy.GrantID != first {
+				t.Fatal("other grant admitted after uncertain execution")
+			}
+			api := &fakeRemote{p: g.Policy, list: []Comment{grantComment(g.Policy, head, taskID, 101)}}
+			return runCycleWithHistory(ctx, g.Dir, g.Policy, g.Journal, api,
+				func(context.Context, Policy, Task) (Terminal, error) {
+					launches++
+					if err := stopState(g.Dir); err != nil {
+						t.Fatal(err)
+					}
+					return Terminal{}, context.Canceled
+				}, nil, prior)
+		})
+	if err == nil || launches != 1 {
+		t.Fatalf("uncertain execution not detected: %v %d", err, launches)
+	}
+	_, grants, err = snapshotInventory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := grantHistory(grants, ""); err == nil {
+		t.Fatal("durable uncertain record did not block admission")
+	}
+}
+
+func TestSupervisorInvalidEnrollmentDoesNotPoisonExistingState(t *testing.T) {
+	root, p, _, _ := grantFixture(t)
+	p.StateStorage = "volatile"
+	if _, err := enrollGrant(root, p); err == nil {
+		t.Fatal("invalid grant enrolled")
+	}
+	_, grants, err := snapshotInventory(root)
+	if err != nil || len(grants) != 1 {
+		t.Fatalf("invalid enrollment damaged inventory: %v", err)
 	}
 }

@@ -12,6 +12,15 @@ import (
 const commentSeparator = "\n-->\n\n"
 
 func commandPrompt(t Task) string {
+	body := fixedCommandPrompt(t)
+	if t.ArtifactTaskID == "" {
+		return body
+	}
+	idx := strings.LastIndex(body, "\n\n")
+	return body[:idx] + fmt.Sprintf(tr(t.Language, "\n\n**Artifact task:** `%s`\n\n**Artifact SHA-256:** `%s`", "\n\n**成果物タスク:** `%s`\n\n**成果物SHA-256:** `%s`"), t.ArtifactTaskID, t.ArtifactSHA) + body[idx:]
+}
+
+func fixedCommandPrompt(t Task) string {
 	if t.CommandVariant != "" {
 		return fmt.Sprintf(tr(t.Language, "## ▶️ Run validation\n\n**Profile:** `%s`\n\n**Input:** `%s`\n\n**Variant:** `%s`\n\nExecute the locally authorized fixed command. No remote arguments.", "## ▶️ 検証を実行\n\n**プロファイル:** `%s`\n\n**入力:** `%s`\n\n**選択肢:** `%s`\n\nローカルで許可された固定コマンドを実行する。リモート引数は指定しない。"), t.Profile, t.BaseSHA, t.CommandVariant)
 	}
@@ -53,35 +62,37 @@ func decodePublisherMetadata(body, marker string, out any) error {
 }
 
 type resultMetadata struct {
-	Version         int        `json:"version"`
-	Language        string     `json:"collaboration_language,omitempty"`
-	Agent           string     `json:"agent,omitempty"`
-	RequestedModel  string     `json:"requested_model,omitempty"`
-	RequestedEffort string     `json:"requested_effort,omitempty"`
-	Repo            string     `json:"repo"`
-	TaskID          string     `json:"task_id"`
-	CommentID       int64      `json:"comment_id"`
-	TaskSHA         string     `json:"task_sha256"`
-	Profile         string     `json:"profile"`
-	CommandVariant  string     `json:"command_variant,omitempty"`
-	State           string     `json:"state"`
-	Outcome         string     `json:"outcome"`
-	NumTurns        int        `json:"num_turns"`
-	ResultSHA       string     `json:"result_sha256"`
-	DisplaySHA      string     `json:"display_sha256"`
-	BaseSHA         string     `json:"base_sha"`
-	PolicySHA       string     `json:"policy_sha256"`
-	Branch          string     `json:"branch,omitempty"`
-	ExitCode        *int       `json:"exit_code,omitempty"`
-	Candidate       *Candidate `json:"candidate,omitempty"`
-	Advance         *PRAdvance `json:"pr_advance,omitempty"`
+	Version         int                 `json:"version"`
+	Language        string              `json:"collaboration_language,omitempty"`
+	Agent           string              `json:"agent,omitempty"`
+	RequestedModel  string              `json:"requested_model,omitempty"`
+	RequestedEffort string              `json:"requested_effort,omitempty"`
+	Repo            string              `json:"repo"`
+	TaskID          string              `json:"task_id"`
+	CommentID       int64               `json:"comment_id"`
+	TaskSHA         string              `json:"task_sha256"`
+	Profile         string              `json:"profile"`
+	CommandVariant  string              `json:"command_variant,omitempty"`
+	State           string              `json:"state"`
+	Outcome         string              `json:"outcome"`
+	NumTurns        int                 `json:"num_turns"`
+	ResultSHA       string              `json:"result_sha256"`
+	DisplaySHA      string              `json:"display_sha256"`
+	BaseSHA         string              `json:"base_sha"`
+	PolicySHA       string              `json:"policy_sha256"`
+	Branch          string              `json:"branch,omitempty"`
+	ExitCode        *int                `json:"exit_code,omitempty"`
+	Candidate       *Candidate          `json:"candidate,omitempty"`
+	Advance         *PRAdvance          `json:"pr_advance,omitempty"`
+	StdoutArtifact  *artifactDescriptor `json:"stdout_artifact,omitempty"`
+	ArtifactInput   *artifactReference  `json:"artifact_input,omitempty"`
 }
 
 func parseResultMetadata(body string) (resultMetadata, error) {
 	var m resultMetadata
 	_, visible, err := splitComment(body, resultMarker)
 	if err != nil || decodePublisherMetadata(body, resultMarker, &m) != nil ||
-		m.Version != 3 || (m.CommandVariant != "" && (!profileNameRE.MatchString(m.CommandVariant) || m.Agent != "command" || m.ExitCode == nil || m.Outcome != "COMMAND_EXITED")) || !validLanguage(m.Language) || !validAgentSelection(m.RequestedModel, m.RequestedEffort) || m.State != "COMPLETED" || m.DisplaySHA != digest([]byte(visible)) {
+		m.Version != 3 || !validArtifactResult(m) || (m.CommandVariant != "" && (!profileNameRE.MatchString(m.CommandVariant) || m.Agent != "command" || m.ExitCode == nil || m.Outcome != "COMMAND_EXITED")) || !validLanguage(m.Language) || !validAgentSelection(m.RequestedModel, m.RequestedEffort) || m.State != "COMPLETED" || m.DisplaySHA != digest([]byte(visible)) {
 		return m, errors.New("invalid result metadata")
 	}
 	return m, nil
@@ -149,6 +160,12 @@ func (m resultMetadata) body(issue int64, publishText bool, report string) (stri
 		fmt.Fprintf(&s, tr(m.Language, "| Exit code | %d |\n", "| 終了コード | %d |\n"), *m.ExitCode)
 	} else {
 		fmt.Fprintf(&s, tr(m.Language, "| Turns | %d |\n", "| ターン数 | %d |\n"), m.NumTurns)
+	}
+	if m.StdoutArtifact != nil {
+		fmt.Fprintf(&s, tr(m.Language, "| Retained stdout SHA-256 | `%s` (%d bytes) |\n", "| 保持stdout SHA-256 | `%s` (%d byte) |\n"), m.StdoutArtifact.SHA256, m.StdoutArtifact.Bytes)
+	}
+	if m.ArtifactInput != nil {
+		fmt.Fprintf(&s, tr(m.Language, "| Input artifact task | `%s` |\n| Input artifact SHA-256 | `%s` |\n", "| 入力成果物タスク | `%s` |\n| 入力成果物SHA-256 | `%s` |\n"), m.ArtifactInput.TaskID, m.ArtifactInput.SHA256)
 	}
 	if m.Candidate != nil && m.Candidate.SHA != "" {
 		fmt.Fprintf(&s, tr(m.Language, "| Candidate | `%s` (%d files) |\n", "| 候補コミット | `%s` (%d ファイル) |\n"), m.Candidate.SHA, m.Candidate.Files)

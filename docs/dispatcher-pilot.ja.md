@@ -123,6 +123,8 @@ source検証では[開発・保守手順](dev-container-feature.ja.md#dispatcher
 
 ### 協働言語・実装担当
 
+private stdout連携（限定persistent sessionかつ `publish_text: false` のみ）: 信頼済みcommand profileで `stdout_artifact_max_bytes`（1〜1048576）を明示すると、zero exitの全stdoutをjournal横のDispatcher管理0600 fileに保持する。result metadata `stdout_artifact` はSHA-256とbyte数のみで、file path・raw stdoutは公開しない。consumer command profileに `stdin_from_profiles: ["produce"]` を設定すると、taskに `artifact_task_id`（先行公開済みproducer UUID）と `artifact_sha256`（完全SHA-256）を必須とする。可視固定形式では末尾指示の前に成果物タスク・成果物SHA-256（英語 Artifact task / Artifact SHA-256）を追加する。同じgrant/session内の先行公開済みtaskかつlocal承認済みproducer profileのみ参照し、reserve前に実byteを再照合してstdinへ渡す。引数やpathとして扱わない。result metadata `artifact_input` に参照を結び付ける。非zero exitは再利用可能出力なし。欠損・改変はlaunchを阻止、実行後のsize超過・保持失敗はuncertain。自動再生成・削除・upload・grant越境・任意file選択なし。catalog全体でproducer profile参照は128件まで。grant/task上限で保持stdoutは1grant最大32 MiB、32grant supervisor最大1 GiB（volume全体quotaではない）。digest/size公開とcommand信頼性を確認する。同一UID accessはOS隔離ではない。opt-in scope metadataはproducer上限・許可producer名のみ公開する。
+
 local `collaboration_language` は `ja` または `en`（省略時英語）、他値は拒否。可視status・result・固定command形式に適用し、agentにも同言語での協働・報告を指示する。識別子・source・log・証跡原文を保持し、モデルの遵守は保証しない。通常の議論・進捗・報告・GitHub `@codex review` はlocal workerを起動しない。承認済み投稿者による厳密な先頭task envelopeのみadmission対象。
 
 named development profileの `agent` で `claude`（既定）または `codex` を選択。任意のliteral local `model`・`effort` はremote引数ではない。対応pairは導入CLIが決め、省略時CLI既定。resultには要求設定を記録するが、実model選択の独立確認ではない。固定command profileでは指定不可。部分policy例：

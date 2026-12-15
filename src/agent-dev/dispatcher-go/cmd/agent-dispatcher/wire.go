@@ -31,6 +31,10 @@ type Comment struct {
 }
 
 type Task struct {
+	ArtifactTaskID string
+	ArtifactSHA    string
+	artifactStdin  string
+	artifactReady  bool
 	ID             string
 	BaseSHA        string
 	Branch         string
@@ -120,6 +124,14 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	if len(p.ApprovedBranches) != 0 {
 		expectedFields++
 	}
+	_, hasArtifactTask := m["artifact_task_id"]
+	_, hasArtifactSHA := m["artifact_sha256"]
+	if hasArtifactTask {
+		expectedFields++
+	}
+	if hasArtifactSHA {
+		expectedFields++
+	}
 	_, hasVariant := m["command_variant"]
 	if hasVariant {
 		expectedFields++
@@ -140,12 +152,16 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	s := func(k string) string { v, _ := m[k].(string); return v }
 	n := func(k string) int64 { v, _ := m[k].(int64); return v }
 	t = Task{ID: s("task_id"), BaseSHA: s("base_sha"), Branch: s("branch"), Language: p.CollaborationLanguage, Prompt: prompt, Timeout: n("timeout_seconds"),
-		Priority: n("priority"), Profile: s("profile"), CommandVariant: s("command_variant"), CommentID: c.ID, SHA: digest([]byte(c.Body))}
+		Priority: n("priority"), Profile: s("profile"), CommandVariant: s("command_variant"), ArtifactTaskID: s("artifact_task_id"), ArtifactSHA: s("artifact_sha256"), CommentID: c.ID, SHA: digest([]byte(c.Body))}
 	// Require the priority field even if it is zero.
 	_, priorityOK := m["priority"].(int64)
 	spec, profileErr := resolveProfile(p, t.Profile)
 	if hasVariant != (t.CommandVariant != "") || !validCommandSelection(spec, t.CommandVariant) {
 		return t, errors.New("command variant outside local profile")
+	}
+	if hasArtifactTask != (t.ArtifactTaskID != "") || hasArtifactSHA != (t.ArtifactSHA != "") ||
+		!validArtifactSelection(spec, t) {
+		return t, errors.New("artifact input outside local profile")
 	}
 	if grantLifetimeBudget(p) && !hasTimeout {
 		t.Timeout = profileTimeoutLimit(p, spec)
@@ -182,7 +198,7 @@ func parseTask(c Comment, p Policy, head string, now time.Time) (Task, error) {
 	if grantLifetimeBudget(p) {
 		for key := range m {
 			switch key {
-			case "version", "task_id", "repo", "profile", "base_sha", "priority", "timeout_seconds", "expires_at", "command_variant":
+			case "version", "task_id", "repo", "profile", "base_sha", "priority", "timeout_seconds", "expires_at", "command_variant", "artifact_task_id", "artifact_sha256":
 			case "grant_id":
 				if p.GrantID == "" {
 					return t, errors.New("unexpected grant field")

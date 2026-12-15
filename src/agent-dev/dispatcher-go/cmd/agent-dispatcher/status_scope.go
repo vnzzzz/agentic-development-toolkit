@@ -16,6 +16,7 @@ type statusScope struct {
 	Profiles         []statusScopeProfile `json:"profiles"`
 	GrantBudget      bool                 `json:"grant_budget"`
 	Publication      *PRPublication       `json:"pr_publication,omitempty"`
+	Publications     []PRPublication      `json:"pr_publications,omitempty"`
 }
 
 type statusScopeProfile struct {
@@ -39,6 +40,7 @@ func disclosedScope(p Policy) *statusScope {
 		ApprovedBranches: append([]string(nil), p.ApprovedBranches...),
 		GrantBudget:      grantLifetimeBudget(p),
 		Publication:      p.PRPublication,
+		Publications:     p.PRPublications,
 	}
 	for _, name := range profileNames(p) {
 		spec, _ := resolveProfile(p, name)
@@ -49,7 +51,7 @@ func disclosedScope(p Policy) *statusScope {
 
 func (s *statusScope) valid(maxTasks int) bool {
 	p := Policy{ApprovedHeads: s.ApprovedHeads, ApprovedBranches: s.ApprovedBranches,
-		MaxTasks: maxTasks, PRPublication: s.Publication, Profiles: map[string]ExecutionProfile{}}
+		MaxTasks: maxTasks, PRPublication: s.Publication, PRPublications: s.Publications, Profiles: map[string]ExecutionProfile{}}
 	if !sessionMode(p) || validateSession(p) != nil || len(s.Profiles) < 1 || len(s.Profiles) > 32 {
 		return false
 	}
@@ -127,6 +129,9 @@ func (s *statusScope) markdown(language string) string {
 	fmt.Fprintf(&b, tr(language, "| Execution budget | %s |\n", "| 実行時間 | %s |\n"), budget)
 	if s.Publication != nil {
 		fmt.Fprintf(&b, tr(language, "| Publication branch | `%s` |\n", "| 公開branch | `%s` |\n"), s.Publication.Branch)
+	}
+	for _, q := range s.Publications {
+		fmt.Fprintf(&b, tr(language, "| Publication PR #%d | `%s` → `%s` |\n", "| 公開PR #%d | `%s` → `%s` |\n"), q.PR, q.Branch, q.Base)
 	}
 	return b.String()
 }

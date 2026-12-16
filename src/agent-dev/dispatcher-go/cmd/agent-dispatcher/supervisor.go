@@ -493,6 +493,12 @@ func revokeGrant(root, id string) error {
 // Owner recovery is local and explicit. It never clears grant revocation,
 // unresolved records or replay history; preserve the old lifecycle first.
 func recoverSupervisor(root string) error {
+	return recoverSupervisorMode(root, false)
+}
+
+// Automatic recovery is limited to an opted-in startup with resolved history.
+// Both the container and root locks must be held before classifying stale state.
+func recoverSupervisorMode(root string, automatic bool) error {
 	containerLock, err := lockDispatcher()
 	if err != nil {
 		return err
@@ -514,11 +520,14 @@ func recoverSupervisor(root string) error {
 	if err != nil {
 		return err
 	}
+	if automatic && (len(grants) == 0 || supervisorStopped(root) || old == nil || old.Phase != "ACTIVE") {
+		return errors.New("automatic recovery requires stale ACTIVE, retained grants and no owner STOP")
+	}
 	id, err := randomGrantID()
 	if err != nil {
 		return err
 	}
-	data, err := json.Marshal(map[string]any{"previous": old, "stopped": supervisorStopped(root), "recovered_at": time.Now().UTC()})
+	data, err := json.Marshal(map[string]any{"previous": old, "stopped": supervisorStopped(root), "recovered_at": time.Now().UTC(), "automatic": automatic})
 	if err != nil {
 		return err
 	}
@@ -531,6 +540,10 @@ func recoverSupervisor(root string) error {
 		if err := saveLifecycle(root, *old); err != nil {
 			return err
 		}
+	}
+	if automatic {
+		// Never remove an owner STOP, even if it appeared during recovery.
+		return nil
 	}
 	path := filepath.Join(root, "STOP")
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {

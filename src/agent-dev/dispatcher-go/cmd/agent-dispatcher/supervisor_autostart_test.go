@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -25,7 +26,11 @@ func TestAutostartOptIn(t *testing.T) {
 
 func TestAutostartLifecycleDecisions(t *testing.T) {
 	root, p, id, _ := grantFixture(t)
-	i, _, err := snapshotInventory(root)
+	i, grants, err := snapshotInventory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := grantJournalDigest(grants[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,26 +65,101 @@ func TestAutostartLifecycleDecisions(t *testing.T) {
 		t.Fatal("reattach attempted second launch", err)
 	}
 	lock.Close()
-	if err := ensureSupervisorState(root, p.Workspace, start); err == nil || starts != 1 {
-		t.Fatal("stale ACTIVE automatically restarted")
+	if err := ensureSupervisorState(root, p.Workspace, start); err != nil || starts != 2 {
+		t.Fatal("resolved stale ACTIVE did not restart", err)
 	}
-	lifecycle.Phase, lifecycle.EndedAt = "EXITED", time.Now().UTC()
-	if err := saveLifecycle(root, lifecycle); err != nil {
+	recovered, err := readLifecycle(root, i.Identity)
+	if err != nil || recovered == nil || recovered.Phase != "EXITED" {
+		t.Fatal("recovery did not prepare clean startup", err)
+	}
+	audits, err := filepath.Glob(filepath.Join(root, "recovery-*.json"))
+	if err != nil || len(audits) != 1 {
+		t.Fatal("missing recovery audit", err)
+	}
+	data, err := os.ReadFile(audits[0])
+	if err != nil {
 		t.Fatal(err)
+	}
+	var audit struct {
+		Previous  daemonLifecycle `json:"previous"`
+		Automatic bool            `json:"automatic"`
+		Stopped   bool            `json:"stopped"`
+	}
+	if err := json.Unmarshal(data, &audit); err != nil || !audit.Automatic || audit.Stopped || audit.Previous.Phase != "ACTIVE" || !audit.Previous.StartedAt.Equal(lifecycle.StartedAt) {
+		t.Fatal("incorrect recovery audit", err)
+	}
+	_, grants, err = snapshotInventory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := grantJournalDigest(grants[0])
+	if err != nil || after != before {
+		t.Fatal("automatic recovery changed grant journal", err)
 	}
 	if err := revokeGrant(root, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureSupervisorState(root, p.Workspace, start); err != nil || starts != 2 {
+	if err := ensureSupervisorState(root, p.Workspace, start); err != nil || starts != 3 {
 		t.Fatal("clean restart with retired grants failed", err)
+	}
+	if err := saveLifecycle(root, lifecycle); err != nil {
+		t.Fatal(err)
 	}
 	if err := stopState(root); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureSupervisorState(root, p.Workspace, start); err != nil || starts != 2 {
+	if err := ensureSupervisorState(root, p.Workspace, start); err != nil || starts != 3 {
 		t.Fatal("owner STOP ignored", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "STOP")); err != nil {
 		t.Fatal("owner STOP removed")
+	}
+}
+
+func TestAutostartDoesNotRecoverUnresolvedOrOtherLifecycle(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		phase      string
+		unresolved bool
+	}{
+		{name: "starting", phase: "STARTING"},
+		{name: "halted", phase: "HALTED"},
+		{name: "reserved", phase: "ACTIVE", unresolved: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, p, _, _ := grantFixture(t)
+			i, grants, err := snapshotInventory(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.unresolved {
+				g := grants[0]
+				r := Record{TaskID: taskID, CommentID: 101, TaskSHA: digest([]byte("task")), State: "RESERVED"}
+				if err := transition(g.Dir, g.Journal, r); err != nil {
+					t.Fatal(err)
+				}
+			}
+			lifecycle := daemonLifecycle{PolicySHA: i.Identity, Phase: tc.phase, StartedAt: time.Now().UTC()}
+			if tc.phase == "HALTED" {
+				lifecycle.EndedAt = time.Now().UTC()
+			}
+			if err := saveLifecycle(root, lifecycle); err != nil {
+				t.Fatal(err)
+			}
+			if err := ensureSupervisorState(root, p.Workspace, func(string, bool) error {
+				t.Fatal("blocked lifecycle started")
+				return nil
+			}); err == nil {
+				t.Fatal("blocked lifecycle recovered")
+			}
+			got, err := readLifecycle(root, i.Identity)
+			if err != nil || got == nil || got.Phase != tc.phase {
+				t.Fatal("blocked lifecycle modified", err)
+			}
+			audits, err := filepath.Glob(filepath.Join(root, "recovery-*.json"))
+			if err != nil || len(audits) != 0 {
+				t.Fatal("blocked lifecycle created recovery audit", err)
+			}
+		})
 	}
 }

@@ -13,19 +13,21 @@ import (
 // Renewal is a new local authorization, not an extension of the original
 // immutable grant. Preview binds the complete candidate and retired source.
 type grantRenewalPlan struct {
-	SourceGrant      string    `json:"source_grant_id"`
-	SourcePolicySHA  string    `json:"source_policy_sha256"`
-	SourceJournalSHA string    `json:"source_journal_sha256"`
-	Repo             string    `json:"repo"`
-	Issue            int64     `json:"issue"`
-	ApprovedHeads    []string  `json:"approved_heads,omitempty"`
-	ApprovedBranches []string  `json:"approved_branches,omitempty"`
-	ProfileNames     []string  `json:"profile_names"`
-	Expires          time.Time `json:"expires_at"`
-	MaxTasks         int       `json:"max_tasks"`
-	After            int64     `json:"after_comment_id"`
-	SlotsRemaining   int       `json:"grant_slots_remaining"`
-	ApprovalSHA      string    `json:"approval_sha256"`
+	SourceGrant      string            `json:"source_grant_id"`
+	SourcePolicySHA  string            `json:"source_policy_sha256"`
+	SourceJournalSHA string            `json:"source_journal_sha256"`
+	Repo             string            `json:"repo"`
+	Issue            int64             `json:"issue"`
+	ApprovedHeads    []string          `json:"approved_heads,omitempty"`
+	ApprovedBranches []string          `json:"approved_branches,omitempty"`
+	ProfileNames     []string          `json:"profile_names"`
+	Expires          time.Time         `json:"expires_at"`
+	MaxTasks         int               `json:"max_tasks"`
+	After            int64             `json:"after_comment_id"`
+	SlotsRemaining   int               `json:"grant_slots_remaining"`
+	ApprovalSHA      string            `json:"approval_sha256"`
+	DynamicWorkItems *DynamicWorkItems `json:"dynamic_work_items,omitempty"`
+	SourceNamespace  string            `json:"source_namespace,omitempty"`
 }
 
 // Use known local history; a fresh random grant ID also prevents old tasks matching.
@@ -71,8 +73,8 @@ func planGrantRenewal(root string, i grantInventory, grants []retainedGrant, sou
 	if old == nil || old.Abandoned || unresolvedGrant(*old) {
 		return plan, p, errors.New("renewal requires a known, resolved source grant")
 	}
-	if hasPublication(old.Policy) {
-		return plan, p, errors.New("PR publication requires explicit new policy; cannot renew its binding")
+	if old.Policy.PRPublication != nil || old.Policy.PRPublications != nil {
+		return plan, p, errors.New("existing PR publication bindings require explicit new authorization")
 	}
 	stop := filepath.Join(old.Dir, "STOP")
 	_, err := os.Lstat(stop)
@@ -133,6 +135,7 @@ func planGrantRenewal(root string, i grantInventory, grants []retainedGrant, sou
 		Repo: p.Repo, Issue: p.Issue, ApprovedHeads: p.ApprovedHeads, ApprovedBranches: p.ApprovedBranches,
 		ProfileNames: profileNames(p), Expires: p.Expires, MaxTasks: p.MaxTasks, After: p.After,
 		SlotsRemaining: maxGrants - len(grants), ApprovalSHA: digest(binding),
+		DynamicWorkItems: p.DynamicWorkItems, SourceNamespace: dynamicNamespace(old.Policy),
 	}
 	return plan, p, nil
 }

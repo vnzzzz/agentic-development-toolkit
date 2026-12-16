@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -37,7 +38,7 @@ func TestSummaryCLIFormatsAndHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	human := out.String()
-	for _, want := range []string{p.Repo, "Open grant gates: 1", second, "revoked: 1", "Start the supervisor", "Local snapshot only"} {
+	for _, want := range []string{p.Repo, "Open grant gates:", second, "revoked: 1", "Start the supervisor", "Local snapshot only", "==> Next", "supervisor-start --state "+summaryCommand([]string{root})+" --detach"} {
 		if !strings.Contains(human, want) {
 			t.Fatalf("missing %q in %s", want, human)
 		}
@@ -68,7 +69,7 @@ func TestSummaryCLIFormatsAndHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if err := summaryCLI(nil, &out); err != nil || !strings.Contains(out.String(), "Authorize or renew a grant") || !strings.Contains(out.String(), "Open grant gates: 0") {
+	if err := summaryCLI(nil, &out); err != nil || !strings.Contains(out.String(), "Authorize or renew a grant") || !strings.Contains(out.String(), "Authorization needed") {
 		t.Fatal("missing retired-grant guidance", out.String(), err)
 	}
 	_, grants, err = snapshotInventory(root)
@@ -126,5 +127,49 @@ func TestSummaryCLIHelpAndInvalidArguments(t *testing.T) {
 		if err := summaryCLI(args, &out); err == nil || out.Len() != 0 {
 			t.Fatal("invalid arguments accepted or stdout polluted", args, err, out.String())
 		}
+	}
+}
+
+func TestSummaryTerminalStyling(t *testing.T) {
+	root, _, _, _ := grantFixture(t)
+	report, err := supervisorStatusSnapshot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plain, styled bytes.Buffer
+	if err := writeSupervisorSummary(&plain, report, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSupervisorSummary(&styled, report, true); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(plain.String(), "\x1b") || !strings.Contains(styled.String(), "\x1b[1;36m==> Dispatcher\x1b[0m") {
+		t.Fatal("incorrect terminal styling")
+	}
+	if summaryTerminal(&plain) {
+		t.Fatal("non-file writer treated as terminal")
+	}
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("NO_COLOR", "")
+	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devNull.Close()
+	if summaryTerminal(devNull) {
+		t.Fatal("non-terminal character device treated as terminal")
+	}
+	plain.Reset()
+	if err := summaryCLI([]string{"--state", root, "--plain"}, &plain); err != nil || strings.Contains(plain.String(), "\x1b") {
+		t.Fatal("plain output failed", err)
+	}
+}
+
+func TestSummaryCommandQuotesStateRoot(t *testing.T) {
+	if got := summaryCommand([]string{"agent-dispatcher", "supervisor-start", "--state", "/a b/$HOME/it's", "--detach"}); got != "agent-dispatcher supervisor-start --state '/a b/$HOME/it'\"'\"'s' --detach" {
+		t.Fatal("incorrect POSIX command quoting", got)
+	}
+	if got := summaryCommand([]string{"bad\x1b[0m"}); got != "" {
+		t.Fatal("terminal control character emitted")
 	}
 }

@@ -60,7 +60,7 @@ func summaryNextAction(action string) string {
 	case "WAIT_FOR_CONNECTIVITY_OR_INSPECT":
 		return "Wait for connectivity to recover, or inspect the read failure."
 	case "CHECK_LIVE_STATUS_OR_SUBMIT_AUTHORIZED_TASK":
-		return "Check the GitHub live status or submit an authorized task."
+		return "Check GitHub live status, then submit an authorized task."
 	case "REVIEW_UNRESOLVED_HISTORY":
 		return "Review unresolved history before admitting new work."
 	case "REVIEW_AND_RECOVER_SUPERVISOR":
@@ -70,7 +70,7 @@ func summaryNextAction(action string) string {
 	case "GRANT_CAPACITY_REACHED":
 		return "Review retained grant capacity; do not delete history."
 	case "ADD_OR_RENEW_GRANT":
-		return "Authorize or renew a grant when more work is needed."
+		return "Authorize or renew a grant only when more work is needed."
 	default:
 		return "Review the full JSON status before taking action."
 	}
@@ -117,21 +117,21 @@ func summaryAccent(styled bool, code, text string) string {
 func summaryHeadline(action string) (string, string) {
 	switch action {
 	case "CHECK_LIVE_STATUS_OR_SUBMIT_AUTHORIZED_TASK":
-		return ">> Authorized work available", "36"
+		return "Authorization available", "36"
 	case "ADD_OR_RENEW_GRANT":
-		return "-- Authorization needed", "33"
+		return "No active authorization", "36"
 	case "START_SUPERVISOR":
-		return "-- Supervisor not started", "33"
+		return "Start required", "33"
 	case "WAIT_FOR_CONNECTIVITY_OR_INSPECT":
-		return "-- Waiting for connectivity", "33"
+		return "Waiting for connectivity", "33"
 	case "VERIFY_STOP_COMPLETION":
-		return "-- Stop requested", "33"
+		return "Stop requested", "33"
 	case "CHECK_IN_FLIGHT_OR_UNRESOLVED":
-		return "-- Work in flight or unresolved", "33"
+		return "Work in flight or unresolved", "33"
 	case "REVIEW_UNRESOLVED_HISTORY", "REVIEW_AND_RECOVER_SUPERVISOR", "GRANT_CAPACITY_REACHED", "INSPECT_LOCK_AND_LIFECYCLE":
-		return "!! Review required", "31"
+		return "Review required", "31"
 	default:
-		return "-- Check status", "33"
+		return "Check status", "33"
 	}
 }
 
@@ -169,10 +169,14 @@ func writeSupervisorSummary(out io.Writer, report map[string]any, styled bool) e
 	if report["lock"] != "idle" {
 		lock = "Held or unavailable"
 	}
-	fmt.Fprintf(&b, "%s  %s\n", accent("1;36", "==> Dispatcher"), version)
-	fmt.Fprintln(&b, accent("1;"+tone, headline))
-	fmt.Fprintf(&b, "  %-16s %s\n  %-16s %s (local snapshot)\n  %-16s %s\n", "Project", report["repo"], "Lifecycle", phase, "Lock", lock)
-	fmt.Fprintf(&b, "  %s %d\n  %-16s %d/%d remaining\n", "Open grant gates:", report["eligible_grants"], "Retained slots", report["grant_slots_remaining"], report["grant_capacity"])
+	fmt.Fprintf(&b, "%s  %s\n", accent("1", "Dispatcher"), version)
+	fmt.Fprintf(&b, "%s\n\n", report["repo"])
+	fmt.Fprintf(&b, "  %s\n", accent("1;"+tone, headline))
+	fmt.Fprintf(&b, "  %s\n", summaryNextAction(action))
+	fmt.Fprintf(&b, "  Local state: %s; lock: %s\n", phase, strings.ToLower(lock))
+	if action == "GRANT_CAPACITY_REACHED" {
+		fmt.Fprintf(&b, "  Retained grant capacity: %d/%d remaining\n", report["grant_slots_remaining"], report["grant_capacity"])
+	}
 	if report["stopped"] == true {
 		fmt.Fprintln(&b, accent("33", "  Stop requested: yes"))
 	}
@@ -193,7 +197,7 @@ func writeSupervisorSummary(out io.Writer, report map[string]any, styled bool) e
 		switch state {
 		case "ELIGIBLE", "IN_FLIGHT_OR_UNRESOLVED", "STOP_STATE_UNAVAILABLE":
 			if !shown {
-				fmt.Fprintf(&b, "\n%s\n", accent("1;36", "==> Grants"))
+				fmt.Fprintf(&b, "\n%s\n", accent("1", "Authorization"))
 				shown = true
 			}
 			fmt.Fprintf(&b, "  %s  (issue #%d)\n", g["grant_id"], g["issue"])
@@ -204,7 +208,7 @@ func writeSupervisorSummary(out io.Writer, report map[string]any, styled bool) e
 				used = min(10, max(0, reserved*10/total))
 			}
 			meter := strings.Repeat("#", used) + strings.Repeat("-", 10-used)
-			fmt.Fprintf(&b, "    %-14s [%s] %d/%d reserved; %d remaining\n", "Tasks", meter, reserved, total, g["remaining_tasks"])
+			fmt.Fprintf(&b, "    %-14s %d remaining [%s] (%d/%d reserved)\n", "Task budget", g["remaining_tasks"], meter, reserved, total)
 			fmt.Fprintf(&b, "    %-14s %s\n    %-14s %s\n", "Expires (UTC)", g["expires_at"].(time.Time).UTC().Format(time.RFC3339), "Profiles", strings.Join(g["profile_names"].([]string), ", "))
 		}
 	}
@@ -220,8 +224,11 @@ func writeSupervisorSummary(out io.Writer, report map[string]any, styled bool) e
 		}
 		fmt.Fprintf(&b, "\n  Grant history: %s\n", strings.Join(history, " | "))
 	}
-	fmt.Fprintf(&b, "\n%s\n  %s\n", accent("1;36", "==> Next"), summaryNextAction(action))
-	for _, advice := range report["recovery_advice"].([]recoveryAdvice) {
+	adviceRows := report["recovery_advice"].([]recoveryAdvice)
+	if len(adviceRows) > 0 {
+		fmt.Fprintf(&b, "\n%s\n", accent("1", "Next steps"))
+	}
+	for _, advice := range adviceRows {
 		if advice.GrantID != "" {
 			fmt.Fprintf(&b, "  Grant %s: ", advice.GrantID)
 		} else if advice.Reason != action || advice.OwnerDecision {
@@ -242,7 +249,7 @@ func writeSupervisorSummary(out io.Writer, report map[string]any, styled bool) e
 			}
 		}
 	}
-	fmt.Fprintln(&b, "\nLocal snapshot only; check GitHub live status for liveness. Use --json for exact metadata.")
+	fmt.Fprintln(&b, "\nLocal snapshot only. Full details: summary --json.")
 	_, err := io.WriteString(out, b.String())
 	return err
 }

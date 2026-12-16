@@ -38,7 +38,7 @@ func TestSummaryCLIFormatsAndHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	human := out.String()
-	for _, want := range []string{p.Repo, "Open grant gates:", second, "revoked: 1", "Start the supervisor", "Local snapshot only", "==> Next", "supervisor-start --state "+summaryCommand([]string{root})+" --detach"} {
+	for _, want := range []string{p.Repo, "Start required", second, "revoked: 1", "Start the supervisor", "Local snapshot only", "Next steps", "supervisor-start --state " + summaryCommand([]string{root}) + " --detach"} {
 		if !strings.Contains(human, want) {
 			t.Fatalf("missing %q in %s", want, human)
 		}
@@ -69,7 +69,7 @@ func TestSummaryCLIFormatsAndHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if err := summaryCLI(nil, &out); err != nil || !strings.Contains(out.String(), "Authorize or renew a grant") || !strings.Contains(out.String(), "Authorization needed") {
+	if err := summaryCLI(nil, &out); err != nil || !strings.Contains(out.String(), "Authorize or renew a grant") || !strings.Contains(out.String(), "No active authorization") {
 		t.Fatal("missing retired-grant guidance", out.String(), err)
 	}
 	_, grants, err = snapshotInventory(root)
@@ -101,7 +101,7 @@ func TestSummaryCLIBlockedAndConnectivity(t *testing.T) {
 	var out bytes.Buffer
 	err = summaryCLI([]string{"--state", root}, &out)
 	lock.Close()
-	if err != nil || !strings.Contains(out.String(), "Connectivity retry:") || !strings.Contains(out.String(), "Wait for connectivity") || !strings.Contains(out.String(), "Held or unavailable") {
+	if err != nil || !strings.Contains(out.String(), "Connectivity retry:") || !strings.Contains(out.String(), "Wait for connectivity") || !strings.Contains(out.String(), "held or unavailable") {
 		t.Fatal("missing connectivity guidance", out.String(), err)
 	}
 	g := grants[0]
@@ -143,7 +143,7 @@ func TestSummaryTerminalStyling(t *testing.T) {
 	if err := writeSupervisorSummary(&styled, report, true); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(plain.String(), "\x1b") || !strings.Contains(styled.String(), "\x1b[1;36m==> Dispatcher\x1b[0m") {
+	if strings.Contains(plain.String(), "\x1b") || !strings.Contains(styled.String(), "\x1b[1mDispatcher\x1b[0m") {
 		t.Fatal("incorrect terminal styling")
 	}
 	if summaryTerminal(&plain) {

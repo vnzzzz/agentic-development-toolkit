@@ -493,13 +493,13 @@ func revokeGrant(root, id string) error {
 // Owner recovery is local and explicit. It never clears grant revocation,
 // unresolved records or replay history; preserve the old lifecycle first.
 func recoverSupervisor(root string) error {
-	return recoverSupervisorMode(root, false)
+	return recoverSupervisorMode(root, false, lockDispatcher)
 }
 
 // Automatic recovery is limited to an opted-in startup with resolved history.
 // Both the container and root locks must be held before classifying stale state.
-func recoverSupervisorMode(root string, automatic bool) error {
-	containerLock, err := lockDispatcher()
+func recoverSupervisorMode(root string, automatic bool, lockContainer func() (*os.File, error)) error {
+	containerLock, err := lockContainer()
 	if err != nil {
 		return err
 	}

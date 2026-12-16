@@ -26,6 +26,8 @@ func TestAutostartOptIn(t *testing.T) {
 
 func TestAutostartLifecycleDecisions(t *testing.T) {
 	root, p, id, _ := grantFixture(t)
+	lockDir := filepath.Join(t.TempDir(), "container-lock")
+	lockContainer := func() (*os.File, error) { return lockDispatcherAt(lockDir) }
 	i, grants, err := snapshotInventory(root)
 	if err != nil {
 		t.Fatal(err)
@@ -47,10 +49,10 @@ func TestAutostartLifecycleDecisions(t *testing.T) {
 		starts++
 		return nil
 	}
-	if err := ensureSupervisorState(root, "/another/workspace", start); err == nil || starts != 0 {
+	if err := ensureSupervisorState(root, "/another/workspace", start, lockContainer); err == nil || starts != 0 {
 		t.Fatal("other checkout accepted")
 	}
-	if err := ensureSupervisorState(root, p.Workspace, start); err != nil || starts != 1 {
+	if err := ensureSupervisorState(root, p.Workspace, start, lockContainer); err != nil || starts != 1 {
 		t.Fatal("initial start failed", err)
 	}
 	lifecycle := daemonLifecycle{PolicySHA: i.Identity, Phase: "ACTIVE", StartedAt: time.Now().UTC()}
@@ -61,11 +63,24 @@ func TestAutostartLifecycleDecisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureSupervisorState(root, p.Workspace, start); err != nil || starts != 1 {
+	if err := ensureSupervisorState(root, p.Workspace, start, lockContainer); err != nil || starts != 1 {
 		t.Fatal("reattach attempted second launch", err)
 	}
 	lock.Close()
-	if err := ensureSupervisorState(root, p.Workspace, start); err != nil || starts != 2 {
+	containerLock, err := lockContainer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = ensureSupervisorState(root, p.Workspace, start, lockContainer)
+	containerLock.Close()
+	if err == nil || starts != 1 {
+		t.Fatal("stale recovery bypassed container lock", err)
+	}
+	blocked, err := readLifecycle(root, i.Identity)
+	if err != nil || blocked == nil || blocked.Phase != "ACTIVE" {
+		t.Fatal("contended recovery modified lifecycle", err)
+	}
+	if err := ensureSupervisorState(root, p.Workspace, start, lockContainer); err != nil || starts != 2 {
 		t.Fatal("resolved stale ACTIVE did not restart", err)
 	}
 	recovered, err := readLifecycle(root, i.Identity)
@@ -99,7 +114,7 @@ func TestAutostartLifecycleDecisions(t *testing.T) {
 	if err := revokeGrant(root, id); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureSupervisorState(root, p.Workspace, start); err != nil || starts != 3 {
+	if err := ensureSupervisorState(root, p.Workspace, start, lockContainer); err != nil || starts != 3 {
 		t.Fatal("clean restart with retired grants failed", err)
 	}
 	if err := saveLifecycle(root, lifecycle); err != nil {
@@ -108,7 +123,7 @@ func TestAutostartLifecycleDecisions(t *testing.T) {
 	if err := stopState(root); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureSupervisorState(root, p.Workspace, start); err != nil || starts != 3 {
+	if err := ensureSupervisorState(root, p.Workspace, start, lockContainer); err != nil || starts != 3 {
 		t.Fatal("owner STOP ignored", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "STOP")); err != nil {
@@ -128,6 +143,8 @@ func TestAutostartDoesNotRecoverUnresolvedOrOtherLifecycle(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, p, _, _ := grantFixture(t)
+			lockDir := filepath.Join(t.TempDir(), "container-lock")
+			lockContainer := func() (*os.File, error) { return lockDispatcherAt(lockDir) }
 			i, grants, err := snapshotInventory(root)
 			if err != nil {
 				t.Fatal(err)
@@ -149,7 +166,7 @@ func TestAutostartDoesNotRecoverUnresolvedOrOtherLifecycle(t *testing.T) {
 			if err := ensureSupervisorState(root, p.Workspace, func(string, bool) error {
 				t.Fatal("blocked lifecycle started")
 				return nil
-			}); err == nil {
+			}, lockContainer); err == nil {
 				t.Fatal("blocked lifecycle recovered")
 			}
 			got, err := readLifecycle(root, i.Identity)

@@ -121,10 +121,10 @@ func TestSummaryCLIHelpAndInvalidArguments(t *testing.T) {
 	if err := summaryCLI([]string{"--help"}, &out); err != nil || !strings.Contains(out.String(), "-json") {
 		t.Fatal("help failed", err)
 	}
-	for _, args := range [][]string{{"--state", ""}, {"unexpected"}, {"--state", t.TempDir()}} {
+	for _, args := range [][]string{{"--state", ""}, {"unexpected"}, {"--json", "--unknown"}, {"--state", t.TempDir()}} {
 		out.Reset()
-		if err := summaryCLI(args, &out); err == nil {
-			t.Fatal("invalid arguments accepted", args)
+		if err := summaryCLI(args, &out); err == nil || out.Len() != 0 {
+			t.Fatal("invalid arguments accepted or stdout polluted", args, err, out.String())
 		}
 	}
 }

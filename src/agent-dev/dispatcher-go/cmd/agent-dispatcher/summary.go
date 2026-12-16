@@ -18,11 +18,14 @@ func summaryCLI(args []string, out io.Writer) error {
 		root = defaultSupervisorRoot
 	}
 	fs := flag.NewFlagSet("summary", flag.ContinueOnError)
-	fs.SetOutput(out)
+	fs.SetOutput(io.Discard) // parse failures belong on stderr, not JSON stdout
 	state := fs.String("state", root, "absolute supervisor state directory")
 	asJSON := fs.Bool("json", false, "full supervisor status JSON")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
+			fs.SetOutput(out)
+			fmt.Fprintln(out, "Usage: agent-dispatcher summary [--state ROOT] [--json]")
+			fs.PrintDefaults()
 			return nil
 		}
 		return err

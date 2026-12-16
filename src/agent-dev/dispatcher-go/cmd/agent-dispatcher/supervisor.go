@@ -262,7 +262,7 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 		if r == nil {
 			grantCtx, grantCancel := context.WithDeadline(ctx, g.Policy.Expires)
 			watchGate(grantCtx, grantCancel, func() bool { return allowed(g.Dir, g.Policy) })
-			r = &activeGrant{ctx: grantCtx, cancel: grantCancel, api: github{p: g.Policy, stats: stats}, journal: g.Journal}
+			r = &activeGrant{ctx: grantCtx, cancel: grantCancel, api: github{p: g.Policy, stats: stats, dir: g.Dir}, journal: g.Journal}
 			// Keep the existing runtime, scanner and scoped App gates at
 			// activation of each new grant, not in the idle supervisor.
 			retire := func(err error) (bool, error) {
@@ -439,6 +439,10 @@ func supervisorStatus(root string) error {
 			"abandoned_unknown":   g.Abandoned, "journal_sha256": journalSHA,
 			"max_tasks": p.MaxTasks, "reserved": len(j.Records), "profile_names": profileNames(p),
 			"pr_publications":       p.PRPublications,
+			"dynamic_work_items":    p.DynamicWorkItems,
+			"dynamic_namespace":     dynamicNamespace(p),
+			"dynamic_items":         j.DynamicItems,
+			"remaining_work_items":  remainingWorkItems(p, j),
 			"bound_prs":             j.BoundPRs,
 			"command_variant_names": catalogVariantNames(p),
 			"approved_heads":        p.ApprovedHeads, "approved_branches": p.ApprovedBranches,

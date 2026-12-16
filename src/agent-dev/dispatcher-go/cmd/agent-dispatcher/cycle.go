@@ -132,7 +132,7 @@ func runCycleWithHistory(ctx context.Context, dir string, p Policy, j *Journal, 
 			return false, err
 		}
 		if !ready {
-			if p.PRPublications == nil {
+			if p.PRPublications == nil && p.DynamicWorkItems == nil {
 				break
 			}
 			waiting[t.Branch] = true
@@ -172,10 +172,18 @@ func prepareAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, 
 	// Bootstrap PR discovery is read-only and occurs before reservation.
 	// A not-yet-created PR is a normal wait, not an uncertain execution.
 	if publicationTask(p, *t) {
+		original := p
 		var ready bool
 		p, ready, err = admitPublication(ctx, dir, p, j, *t, api)
 		if err != nil {
 			return p, false, err
+		}
+		if original.DynamicWorkItems != nil && original.PublishScope {
+			// Registration and PR binding are durable. Scan and disclose
+			// their projection before reserving a worker.
+			if err := obs.phase(ctx, j, "IDLE", nil, ""); err != nil {
+				return p, false, admissionReadError(ctx, dir, original, err)
+			}
 		}
 		if !ready {
 			return p, false, nil

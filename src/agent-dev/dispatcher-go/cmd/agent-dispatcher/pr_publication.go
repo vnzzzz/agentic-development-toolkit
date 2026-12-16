@@ -25,6 +25,9 @@ type PRAdvance struct {
 }
 
 func validatePRPublication(p Policy) error {
+	if p.DynamicWorkItems != nil {
+		return validateDynamicWorkItems(p)
+	}
 	if p.PRPublications != nil {
 		return validatePublicationCatalog(p)
 	}
@@ -57,6 +60,9 @@ func (q *PRPublication) allowsProfile(name string) bool {
 }
 
 func publicationTask(p Policy, t Task) bool {
+	if p.DynamicWorkItems != nil {
+		return dynamicBranch(p, t.Branch) && dynamicProfile(p, t.Profile)
+	}
 	q := publicationBinding(p, t.Branch)
 	return q != nil && q.allowsProfile(t.Profile) && t.Branch == q.Branch
 }
@@ -234,7 +240,7 @@ func validatePRHead(p Policy, pr prInfo, ref branchReference, defaultBranch stri
 }
 
 func (g github) prHead(ctx context.Context, p Policy) (string, error) {
-	if p.Repo != g.p.Repo || p.PRPublication == nil || validatePRPublication(p) != nil || !publicationTransportBound(g.p, p) {
+	if p.Repo != g.p.Repo || p.PRPublication == nil || validatePRPublication(p) != nil || !g.publicationBound(p, nil) {
 		return "", errors.New("PR read outside local scope")
 	}
 	q := p.PRPublication
@@ -271,7 +277,7 @@ func advancePushArgs(url string, a PRAdvance) []string {
 
 func (g github) pushAdvance(ctx context.Context, p Policy, a PRAdvance) error {
 	q := p.PRPublication
-	if p.Repo != g.p.Repo || q == nil || validatePRPublication(p) != nil || !publicationTransportBound(g.p, p) || a.PR != q.PR ||
+	if p.Repo != g.p.Repo || q == nil || validatePRPublication(p) != nil || !g.publicationBound(p, &a) || a.PR != q.PR ||
 		a.Branch != q.Branch || !shaRE.MatchString(a.OldSHA) || !shaRE.MatchString(a.NewSHA) ||
 		a.OldSHA == a.NewSHA || ctx.Err() != nil {
 		return errors.New("PR advance outside local scope")
@@ -290,6 +296,11 @@ func (g github) pushAdvance(ctx context.Context, p Policy, a PRAdvance) error {
 		return advanceFailure("PUSH_PREFLIGHT")
 	}
 	if q.PR == 0 {
+		if g.p.DynamicWorkItems != nil {
+			if err := g.proveDynamicStart(ctx, g.p, q.Branch, a.OldSHA); err != nil {
+				return advanceFailure("PUSH_PREFLIGHT")
+			}
+		}
 		if a.OldSHA != q.BootstrapHead {
 			return advanceFailure("PUSH_PREFLIGHT")
 		}

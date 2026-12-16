@@ -137,7 +137,7 @@ func recoverGrantPublication(root, id string, publishReady bool) error {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), resultPublicationBudget)
 		defer cancel()
-		api := github{p: p}
+		api := github{p: p, dir: g.Dir}
 		if err := api.verifyScope(ctx, publishReady); err != nil {
 			return err
 		}

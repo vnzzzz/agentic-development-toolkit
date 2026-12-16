@@ -17,6 +17,7 @@ func decimal(n int64) string { return strconv.FormatInt(n, 10) }
 type github struct {
 	p     Policy
 	stats *transportStats
+	dir   string // canonical managed grant state, required for delegated writes
 }
 
 func (g github) call(ctx context.Context, purpose string, input []byte, out any, args ...string) error {

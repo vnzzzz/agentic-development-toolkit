@@ -35,6 +35,7 @@ type Policy struct {
 	PublishScope          bool                        `json:"publish_scope,omitempty"`
 	PRPublication         *PRPublication              `json:"pr_publication,omitempty"`
 	PRPublications        []PRPublication             `json:"pr_publications,omitempty"`
+	DynamicWorkItems      *DynamicWorkItems           `json:"dynamic_work_items,omitempty"`
 	PreparationSeconds    int64                       `json:"preparation_seconds,omitempty"`
 	ExecutionBudget       string                      `json:"execution_budget,omitempty"`
 	// Operator declaration, not proof of a persistent mount. Empty is legacy/unknown.

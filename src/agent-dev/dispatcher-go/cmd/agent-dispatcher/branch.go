@@ -49,6 +49,9 @@ func approvedBranch(p Policy, name string) bool {
 	if !validBranch(name) {
 		return false
 	}
+	if dynamicBranch(p, name) {
+		return true
+	}
 	for _, scope := range p.ApprovedBranches {
 		if scope == name || (strings.HasSuffix(scope, "/") && strings.HasPrefix(name, scope)) {
 			return true

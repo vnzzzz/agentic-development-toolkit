@@ -1,0 +1,236 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"maps"
+	"net/url"
+	"reflect"
+	"slices"
+	"strings"
+)
+
+// An explicit finite local delegation, distinct from read branch scope.
+// Only a fresh grant-specific namespace is writable by this contract.
+type DynamicWorkItems struct {
+	Base     string   `json:"base"`
+	Profiles []string `json:"profiles"`
+	MaxItems int      `json:"max_items"`
+}
+
+func dynamicNamespace(p Policy) string {
+	if p.DynamicWorkItems == nil || !grantIDRE.MatchString(p.GrantID) {
+		return ""
+	}
+	return "agent/" + p.GrantID + "/"
+}
+
+func dynamicBranch(p Policy, branch string) bool {
+	prefix := dynamicNamespace(p)
+	return prefix != "" && strings.HasPrefix(branch, prefix) && idRE.MatchString(strings.TrimPrefix(branch, prefix))
+}
+
+func dynamicProfile(p Policy, profile string) bool {
+	return p.DynamicWorkItems != nil && slices.Contains(p.DynamicWorkItems.Profiles, profile)
+}
+
+func validateDynamicWorkItems(p Policy) error {
+	q := p.DynamicWorkItems
+	if q == nil || p.PRPublication != nil || p.PRPublications != nil ||
+		p.StateStorage != "persistent" || len(p.ApprovedHeads) != 0 || len(p.ApprovedBranches) < 1 ||
+		len(p.ApprovedBranches) > 31 || !validBranch(q.Base) || strings.HasPrefix(q.Base, "agent/") ||
+		!slices.Contains(p.ApprovedBranches, q.Base) || q.MaxItems < 1 || q.MaxItems > maxPublicationBindings ||
+		q.MaxItems > p.MaxTasks || len(q.Profiles) < 1 || len(q.Profiles)*q.MaxItems > 32 ||
+		(p.GrantID != "" && !grantIDRE.MatchString(p.GrantID)) {
+		return errors.New("invalid dynamic work-item delegation")
+	}
+	seen := map[string]bool{}
+	for _, name := range q.Profiles {
+		if seen[name] || p.Profiles[name].Mode != "goal-development" {
+			return errors.New("invalid delegated development profile")
+		}
+		seen[name] = true
+	}
+	return nil
+}
+
+func remainingWorkItems(p Policy, j *Journal) int {
+	if p.DynamicWorkItems == nil {
+		return 0
+	}
+	return max(0, p.DynamicWorkItems.MaxItems-len(j.DynamicItems))
+}
+
+// Derive an exact catalog from durable start SHAs and the immutable envelope.
+// The original stored policy and policy SHA never change.
+func dynamicCatalog(p Policy, j *Journal) Policy {
+	if p.DynamicWorkItems == nil {
+		return p
+	}
+	q := p.DynamicWorkItems
+	namespace := dynamicNamespace(p)
+	p.DynamicWorkItems = nil
+	p.ApprovedBranches = slices.Clone(p.ApprovedBranches)
+	if !slices.Contains(p.ApprovedBranches, namespace) {
+		p.ApprovedBranches = append(p.ApprovedBranches, namespace)
+	}
+	for _, branch := range slices.Sorted(maps.Keys(j.DynamicItems)) {
+		p.PRPublications = append(p.PRPublications, PRPublication{
+			Branch: branch, Base: q.Base, Profiles: slices.Clone(q.Profiles), BootstrapHead: j.DynamicItems[branch],
+		})
+	}
+	return p
+}
+
+func validateDynamicJournal(p Policy, j *Journal) error {
+	if validateDynamicWorkItems(p) != nil || dynamicNamespace(p) == "" ||
+		len(j.DynamicItems) > p.DynamicWorkItems.MaxItems || j.BoundPR != 0 {
+		return errors.New("invalid dynamic work-item journal")
+	}
+	for branch, sha := range j.DynamicItems {
+		if !dynamicBranch(p, branch) || !shaRE.MatchString(sha) {
+			return errors.New("invalid retained dynamic binding")
+		}
+	}
+	if len(j.DynamicItems) == 0 {
+		if len(j.BoundPRs) != 0 {
+			return errors.New("PR bound without dynamic registration")
+		}
+		for _, r := range j.Records {
+			if r.Advance != nil {
+				return errors.New("advance without dynamic registration")
+			}
+		}
+		return nil
+	}
+	return validateCatalogJournal(dynamicCatalog(p, j), j)
+}
+
+func checkDynamicAdmission(p Policy, j *Journal, t Task) error {
+	if !dynamicBranch(p, t.Branch) || !dynamicProfile(p, t.Profile) {
+		return rejectScope
+	}
+	if _, ok := j.DynamicItems[t.Branch]; ok {
+		return nil
+	}
+	if remainingWorkItems(p, j) == 0 || t.Branch != dynamicNamespace(p)+t.ID {
+		return rejectScope
+	}
+	return nil
+}
+
+type dynamicStartRemote interface {
+	proveDynamicStart(context.Context, Policy, string, string) error
+}
+
+func registerDynamicWorkItem(ctx context.Context, dir string, p Policy, j *Journal, t Task, api remote) error {
+	if err := validateDynamicJournal(p, j); err != nil {
+		return err
+	}
+	if err := checkDynamicAdmission(p, j, t); err != nil {
+		return err
+	}
+	if _, ok := j.DynamicItems[t.Branch]; ok {
+		return nil
+	}
+	prover, ok := api.(dynamicStartRemote)
+	if !ok {
+		return errors.New("dynamic start proof unavailable")
+	}
+	if err := prover.proveDynamicStart(ctx, p, t.Branch, t.BaseSHA); err != nil {
+		return admissionReadError(ctx, dir, p, err)
+	}
+	if ctx.Err() != nil || !allowed(dir, p) {
+		return errStopped
+	}
+	before := j.DynamicItems
+	j.DynamicItems = maps.Clone(before)
+	if j.DynamicItems == nil {
+		j.DynamicItems = map[string]string{}
+	}
+	j.DynamicItems[t.Branch] = t.BaseSHA
+	if err := validateDynamicJournal(p, j); err != nil {
+		j.DynamicItems = before
+		return err
+	}
+	if err := writeJournal(dir, j); err != nil {
+		j.DynamicItems = before
+		return err
+	}
+	return nil
+}
+
+// No claim of branch creator provenance: the coordinator and repository
+// writers are trusted. Fresh namespace + exact current base + no PR history
+// is the explicit admission contract. Recheck before initial push.
+func (g github) proveDynamicStart(ctx context.Context, p Policy, branch, sha string) error {
+	if !reflect.DeepEqual(p, g.p) || validateDynamicWorkItems(p) != nil ||
+		!dynamicBranch(p, branch) || !shaRE.MatchString(sha) {
+		return errors.New("dynamic proof outside grant")
+	}
+	var repo struct {
+		DefaultBranch string `json:"default_branch"`
+	}
+	if err := g.call(ctx, "metadata-read", nil, &repo, "--method", "GET", "repos/"+p.Repo); err != nil {
+		return err
+	}
+	if repo.DefaultBranch == "" || branch == repo.DefaultBranch {
+		return errors.New("dynamic default branch forbidden")
+	}
+	for _, name := range []string{p.DynamicWorkItems.Base, branch} {
+		var ref branchReference
+		if err := g.call(ctx, "contents-read", nil, &ref, "--method", "GET", "repos/"+p.Repo+"/git/ref/heads/"+name); err != nil {
+			return err
+		}
+		if ref.Ref != "refs/heads/"+name || ref.Object.Type != "commit" || ref.Object.SHA != sha {
+			return errors.New("dynamic start must equal exact current base and branch")
+		}
+	}
+	owner, _, _ := strings.Cut(p.Repo, "/")
+	query := url.Values{"state": {"all"}, "head": {owner + ":" + branch}, "per_page": {"2"}}
+	var prs []prInfo
+	if err := g.call(ctx, "pull-requests-read", nil, &prs, "--method", "GET", "repos/"+p.Repo+"/pulls?"+query.Encode()); err != nil {
+		return err
+	}
+	if prs == nil || len(prs) != 0 {
+		return errors.New("dynamic branch has existing PR history")
+	}
+	return nil
+}
+
+// Read-only discovery can inspect a prospective PR. A delegated push needs
+// both the exact durable bound identity and the persisted ADVANCING intent.
+func dynamicPublicationBound(original Policy, j *Journal, selected Policy, advance *PRAdvance) bool {
+	if validateDynamicJournal(original, j) != nil || selected.PRPublication == nil ||
+		!publicationTransportBound(dynamicCatalog(original, j), selected) {
+		return false
+	}
+	q := selected.PRPublication
+	if _, ok := j.DynamicItems[q.Branch]; !ok {
+		return false
+	}
+	if advance == nil {
+		return true
+	}
+	if q.PR != j.BoundPRs[q.Branch] || advance.PR != q.PR || advance.Branch != q.Branch {
+		return false
+	}
+	for _, r := range j.Records {
+		if r.State == "ADVANCING" && r.Advance != nil && *r.Advance == *advance &&
+			validateAdvanceRecord(selected, r) == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (g github) publicationBound(selected Policy, advance *PRAdvance) bool {
+	if g.p.DynamicWorkItems == nil {
+		return publicationTransportBound(g.p, selected)
+	}
+	if g.dir == "" {
+		return false
+	}
+	p, j, err := loadHistory(g.dir)
+	return err == nil && reflect.DeepEqual(g.p, p) && dynamicPublicationBound(p, j, selected, advance)
+}

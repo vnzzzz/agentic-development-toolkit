@@ -112,6 +112,8 @@ agent-dispatcher grant-renew --state ROOT --grant OLD_ID --expires-at RFC3339 --
 
 localの `supervisor-status` はgrantごとの `authorization_state`・`remaining_tasks`、rootの `eligible_grants`・`next_action` も表示する。policy本文を調べず期限切れ・失効・上限到達・実行中/不明履歴・STOP・通信待ちを区別できる。lock保持/取得不可やACTIVE snapshotはlivenessの証明ではない。次actionは案内であり承認ではない。不明履歴を確認してから復旧し、再実行/resetしない。
 
+local復旧では `supervisor-status` が `next_action` に加え `recovery_advice` を表示する。対象grant・exact journal digest・該当command引数を示し、task/result本文は出力しない。lock保持中または取得不可なら復旧commandを提示しない。履歴解決済みのidle rootではstatusを確認後、明示的に `agent-dispatcher supervisor-recover --state ROOT --detach` を実行すれば復旧と通常起動を1回で要求できる。従来の `supervisor-recover` と同じSTOP復旧権限を要求し、起動失敗は別途報告して復旧済み状態を巻き戻さない。不明POST/push/status intentは既存 `supervisor-reconcile` が設定済みApp経由でreadbackし、既知READY resultはgrant有効時に別途明示 `supervisor-publish` が必要。不明実行を自動放棄・再実行しない。必要時に既存revoke/abandon判断へ使うjournal digestを表示する。案内はsnapshotであり稼働証明・認可ではなく、各commandが従来の検査を再実行する。
+
 `publish_scope: true` ではlive statusに直近5件までの受理拒否をcomment ID降順で表示する。認可authorによるroute特定可能かつ永続記録済みの拒否のみを対象とし、comment ID・有効な場合のtask UUID・固定理由codeを含める。新規公開projectionはscanして既存statusを更新し、拒否ごとのcommentは追加しない。拒否指示には予約・launchがない。編集・再利用せず、正常かつ認可範囲内の場合のみ契約を修正して新規UUID/commentを提出する。route不明envelope・別author・整合性衝突は通常の修正可能な拒否と分類しない。旧journalは読取可能だが新規理由code記録・projection公開後にdowngradeしない。
 
 初期化・確認後、consumerの `postStartCommand` に起動commandを明示設定できる。実行lock保持中かつlifecycle snapshotがACTIVEの場合、再起動commandは二重processを起動しない。lock/snapshotはlivenessの証明ではない。Featureの既定hookは追加せず、古いSTARTING/ACTIVEやHALTEDは明示復旧を要求する。grantの期限切れ・失効・予算消化は当該grantの受理を停止するがsupervisor自体は終了しない。有効grantなしではlocal登録確認だけを行う。有限grant数・task上限・期限は認可の上限でありOSのCPU/RSS/disk quotaではない。

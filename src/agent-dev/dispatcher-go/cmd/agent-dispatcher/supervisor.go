@@ -463,11 +463,16 @@ func supervisorStatus(root string) error {
 		lockStatus = "idle"
 		lock.Close()
 	}
+	action := supervisorNextAction(lifecycle, lockStatus, stopped, blocked != nil, eligible, maxGrants-len(grants))
+	advice, err := supervisorRecoveryAdvice(root, grants, action, lockStatus)
+	if err != nil {
+		return err
+	}
 	return json.NewEncoder(os.Stdout).Encode(map[string]any{
 		"repo": i.Repo, "identity": i.Identity, "grants": rows, "lifecycle": lifecycle,
 		"grant_capacity": maxGrants, "grant_slots_remaining": maxGrants - len(grants),
 		"lock": lockStatus, "stopped": stopped, "admission_blocked_by_history": blocked != nil,
-		"eligible_grants": eligible, "next_action": supervisorNextAction(lifecycle, lockStatus, stopped, blocked != nil, eligible, maxGrants-len(grants)),
+		"eligible_grants": eligible, "next_action": action, "recovery_advice": advice,
 		"state_persistence_verified": false, "remaining_worker_processes": nil,
 	})
 }
@@ -541,7 +546,7 @@ func recoverSupervisor(root string) error {
 }
 
 func supervisorCLI(command, root, policy, grant, journalSHA string, wait time.Duration, detach, child bool) error {
-	if wait != 0 || (detach && command != "supervisor-start") || (child && command != "supervisor-run") {
+	if wait != 0 || (detach && command != "supervisor-start" && command != "supervisor-recover") || (child && command != "supervisor-run") {
 		return errors.New("unexpected supervisor arguments")
 	}
 	if command == "grant-abandon" {
@@ -557,6 +562,9 @@ func supervisorCLI(command, root, policy, grant, journalSHA string, wait time.Du
 	case "supervisor-reconcile", "supervisor-publish":
 		if policy != "" || !grantIDRE.MatchString(grant) {
 			return errors.New("grant identity required")
+		}
+		if err := supervisorAppSession(root, command, []string{"--state", root, "--grant", grant}); err != nil {
+			return err
 		}
 		return recoverGrantPublication(root, grant, command == "supervisor-publish")
 	case "supervisor-init", "grant-add":
@@ -604,7 +612,17 @@ func supervisorCLI(command, root, policy, grant, journalSHA string, wait time.Du
 	case "supervisor-stop":
 		return stopState(root)
 	case "supervisor-recover":
-		return recoverSupervisor(root)
+		// Explicit local recovery is the Owner decision. --detach also
+		// requests the ordinary authenticated startup; neither action
+		// can abandon or replay unresolved work.
+		if err := recoverSupervisor(root); err != nil {
+			return err
+		}
+		if detach {
+			fmt.Println("SUPERVISOR_RECOVERED; starting")
+			return startSupervisor(root, true)
+		}
+		return nil
 	}
 	return errors.New("unknown supervisor command")
 }

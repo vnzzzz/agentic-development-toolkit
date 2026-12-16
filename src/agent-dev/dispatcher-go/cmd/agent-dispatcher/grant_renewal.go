@@ -209,7 +209,7 @@ func grantRenewCLI(args []string) error {
 	if len(selected) == 0 {
 		plan, id, err = renewGrant(*root, *source, expires, *tasks, *after, *approve)
 	} else {
-		if err := continuationAppSession(*root, args); err != nil {
+		if err := supervisorAppSession(*root, "grant-renew", args); err != nil {
 			return err
 		}
 		plan, id, err = renewGrantContinuing(*root, *source, expires, *tasks, *after, *approve, selected, readContinuationHeads)

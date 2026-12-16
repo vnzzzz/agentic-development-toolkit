@@ -62,3 +62,71 @@ func supervisorNextAction(lifecycle *daemonLifecycle, lock string, stopped, bloc
 	}
 	return "ADD_OR_RENEW_GRANT"
 }
+
+// Advisory local status, not authority to run an action. Commands are argv
+// arrays, so callers need not parse policy/journal JSON or shell fragments.
+type recoveryAdvice struct {
+	Reason        string     `json:"reason"`
+	GrantID       string     `json:"grant_id,omitempty"`
+	JournalSHA    string     `json:"journal_sha256,omitempty"`
+	Commands      [][]string `json:"commands,omitempty"`
+	OwnerDecision bool       `json:"owner_decision_required"`
+}
+
+func supervisorRecoveryAdvice(root string, grants []retainedGrant, action, lockStatus string) ([]recoveryAdvice, error) {
+	advice := []recoveryAdvice{}
+	if lockStatus != "idle" {
+		// A locked or unavailable root may still have a live task.
+		return advice, nil
+	}
+	command := func(name string, args ...string) []string {
+		return append([]string{"agent-dispatcher", name, "--state", root}, args...)
+	}
+	switch action {
+	case "START_SUPERVISOR":
+		advice = append(advice, recoveryAdvice{Reason: action, Commands: [][]string{command("supervisor-start", "--detach")}})
+	case "REVIEW_AND_RECOVER_SUPERVISOR":
+		advice = append(advice, recoveryAdvice{Reason: action, OwnerDecision: true, Commands: [][]string{command("supervisor-recover", "--detach")}})
+	case "REVIEW_UNRESOLVED_HISTORY":
+		for _, g := range grants {
+			if g.Abandoned || !unresolvedGrant(g) {
+				continue
+			}
+			sha, err := grantJournalDigest(g)
+			if err != nil {
+				return nil, err
+			}
+			a := recoveryAdvice{GrantID: g.Policy.GrantID, JournalSHA: sha, OwnerDecision: true}
+			args := []string{"--grant", g.Policy.GrantID}
+			switch {
+			case g.Journal.Status != nil && g.Journal.Status.Intent && g.Journal.Status.CommentID == 0:
+				a.Reason = "READBACK_STATUS_INTENT"
+				a.Commands = [][]string{command("supervisor-reconcile", args...)}
+			default:
+				a.Reason = "REVIEW_UNKNOWN_EFFECT"
+				for _, r := range g.Journal.Records {
+					switch r.State {
+					case "ADVANCING", "PUBLISHING":
+						a.Reason = "READBACK_PUBLICATION_INTENT"
+						a.Commands = [][]string{command("supervisor-reconcile", args...)}
+					case "READY":
+						if allowed(g.Dir, g.Policy) {
+							a.Reason = "APPROVE_READY_PUBLICATION"
+							a.Commands = [][]string{command("supervisor-publish", args...)}
+						} else {
+							a.Reason = "REVIEW_RETIRED_READY_RESULT"
+						}
+					}
+				}
+			}
+			// Do not present abandonment as an automatic fallback.
+			// The exact digest is available for the existing explicit
+			// revoke/abandon procedure after the Owner checks evidence.
+			advice = append(advice, a)
+		}
+		if len(advice) == 0 {
+			advice = append(advice, recoveryAdvice{Reason: "REVIEW_HISTORY_INTEGRITY", OwnerDecision: true})
+		}
+	}
+	return advice, nil
+}

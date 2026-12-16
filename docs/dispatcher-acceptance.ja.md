@@ -40,4 +40,8 @@ result完了は後続taskの自動scheduleではない。queue受理は既存の
 
 ## 統合受入
 
-一般導入前に、同一local許可済みvalidation commandを独立確認した2つのexact input commitで実行し、既知失敗から修正commitへの新UUID・成功を確認。immutable task/result binding、exit/result digest、判定証跡、再起動/replay防止、有限上限、STOPを検証する。汎用fixtureはResearchiや特定runtimeに依存せず、実consumerは別途実認証App伝送・実data・resource実測を証明する。
+一般導入前に、同一local許可済みvalidation commandを独立確認した2つのexact input commitで実行し、既知失敗から修正commitへの新UUID・成功を確認。immutable task/result binding、exit/result digest、判定証跡、再起動/replay防止、有限上限、STOPを検証する。
+
+Toolkitの提供側は、runtime非依存の結合fixtureと、公開Feature・実認証App伝送を使った代表的な実Dev Container検証により受入を行う。例外系には再現可能な障害注入を用い、利用projectでの実障害を提供側受入の前提にしない。通常のOwner操作数とresource挙動を測定し、wrapper実行回数と内部HTTP request・token操作数を区別する。未検証条件と測定限界は担当Issueに記録する。
+
+利用側はproject固有の設定・profile・data依存の検証を別途行う。十分検証済みの提供側Issueのcloseを特定consumerの導入に依存させない。汎用的な欠陥はprivate projectの証跡を公開せず提供側へ還元する。

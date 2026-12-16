@@ -30,7 +30,7 @@ Claude CodeやCodexのGitHub書き込みには、個人アカウントとは別�
 
 ## 任意の開発委譲
 
-Dispatcherは明示的に許可した範囲のagent taskをlocalで実行する、任意の開発手法です。Feature導入のみで委譲やdaemon起動は有効になりません。[Dispatcherの起動と運用](docs/dispatcher-lifecycle.ja.md)で準備・起動・確認手順を、[Dispatcher仕様](docs/dispatcher-pilot.ja.md)でpolicy・task/result形式を確認できます。
+Dispatcherは明示的に許可した範囲のagent taskをlocalで実行する、任意の開発手法です。Feature導入のみで委譲やdaemon起動は有効になりません。通常のmanaged運用は[再利用可能なproject設定と認可](docs/dispatcher-lifecycle.ja.md#再利用可能なproject設定と認可)と任意の自動起動から始めます。[起動と運用ガイド](docs/dispatcher-lifecycle.ja.md)には手動session・復旧手順も、[Dispatcher仕様](docs/dispatcher-pilot.ja.md)にはpolicy・task/result形式を記載しています。
 
 ## ドキュメント
 

@@ -40,4 +40,8 @@ A completed result does not automatically schedule another task. Queue admission
 
 ## Integration acceptance
 
-Before general adoption, verify two independently identified exact input commits using the same locally approved validation command: a known failing outcome, then a fresh UUID for the corrected commit and a successful outcome. Check immutable task/result binding, exit and result digests, decision evidence, restart/replay prevention, finite cap and stop behavior. Generic fixtures must not depend on Researchi or any particular runtime; the first actual consumer separately proves authenticated App transport, real data, and measured resource behavior.
+Before general adoption, verify two independently identified exact input commits using the same locally approved validation command: a known failing outcome, then a fresh UUID for the corrected commit and a successful outcome. Check immutable task/result binding, exit and result digests, decision evidence, restart/replay prevention, finite cap and stop behavior. 
+
+The Toolkit provider verifies its release with runtime-independent integration fixtures and representative tests in an actual Dev Container using the published Feature and authenticated App transport. Use repeatable fault injection for exceptional paths; a live failure in a downstream project is not a prerequisite for provider acceptance. Measure ordinary operator actions and resource behavior, distinguishing wrapper attempts from underlying HTTP requests or token operations. Record untested conditions and measurement limits in the owning issue.
+
+Each consumer separately verifies its project-specific configuration, profiles and data-dependent checks. Consumer adoption is not a gate for closing a sufficiently tested provider issue; report generalizable defects back to the provider without exposing private project evidence.

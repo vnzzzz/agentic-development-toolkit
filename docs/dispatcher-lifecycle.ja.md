@@ -51,7 +51,7 @@ agent-dispatcher grant-add --state /absolute/supervisor --policy /private/next-p
 
 初回のmanaged設定では `policy-example supervisor` でpersistent state・live status・grant lifetime budgetを含む期限切れのcatalogテンプレートを出力できる。初期化前にplaceholderをlocalで確認済みの値へ変更する。
 
-PR publicationを持たない、解決済みかつ退役済みのgrantの通常更新には、Feature 2.4.0のsourceでlocal preview・承認操作を追加する。policyのコピーやprocess再起動、remote accessは不要。
+既存PR publication bindingを持たない、解決済みかつ退役済みのgrant（動的な新規work itemの委譲を含む）の通常更新には、local preview・承認操作を利用する。policyのコピーやprocess再起動、remote accessは不要。
 
 ```sh
 agent-dispatcher grant-renew --state ROOT --grant OLD_ID --expires-at RFC3339 --max-tasks 16
@@ -59,7 +59,7 @@ agent-dispatcher grant-renew --state ROOT --grant OLD_ID --expires-at RFC3339 --
 agent-dispatcher grant-renew --state ROOT --grant OLD_ID --expires-at RFC3339 --max-tasks 16 --approve APPROVAL_SHA
 ```
 
-previewは新policy全体と元journalをsupervisorに結び付け、command引数・agent home・credentialは出力しない。変更は期限・task上限・comment下限のみ。既定の下限は同じrouteのlocal保持済みcomment IDの最大値で、`--after-comment-id` で明示的に引き上げられる。元grantは期限切れ・予算消化・明示失効のいずれかで、不明な副作用がないことを要求する。承認時はinventory lock下で計画を再検証し、同一policyの登録を拒否して新規grant IDを割り当てる。元grantと履歴は変更しない。PR publication bindingやscopeの変更は既存の明示policy手順を利用する。自動更新、履歴削除、保存上限拡張は行わない。
+previewは新policy全体と元journalをsupervisorに結び付け、command引数・agent home・credentialは出力しない。変更は期限・task上限・comment下限のみ。既定の下限は同じrouteのlocal保持済みcomment IDの最大値で、`--after-comment-id` で明示的に引き上げられる。元grantは期限切れ・予算消化・明示失効のいずれかで、不明な副作用がないことを要求する。承認時はinventory lock下で計画を再検証し、同一policyの登録を拒否して新規grant IDを割り当てる。元grantと履歴は変更しない。動的work itemの委譲ではpreviewに委譲base・profile・item上限・元namespaceも表示する。新grantはこれらの制限を維持し（task上限はitem上限以上）、空のwork item登録と新しい `GRANT_ID` による `agent/<grant-id>/<initial-task-uuid>` で開始する。旧branch・PR binding・task UUID・journal recordは移植しない。既存PRの継続やpublication scope変更には別の明示認可が必要。自動更新、履歴削除、保存上限拡張は行わない。
 
 連携を簡素化するため、新しい限定persistent policyで `live_status: true` に加えて `publish_scope: true` を明示設定できる。status commentの構造化metadataに認可HEAD/branch、profile名・mode・実効timeout上限、grant budget方式、不変PR publication範囲を記載し、可読summaryも表示する。認可前にIssue閲覧者へ公開する値を確認する。起動時のstatus mutation前に新規公開情報をscanし、command引数・path・credential・promptは含めない。既存grantは変更せず、既定は無効で `publish_text` と独立する。scope付きcommentを公開したrouteで旧実行ファイルにdowngradeしない。snapshotは参考情報で、実際の受理はlocalの厳密な認可検査による。
 

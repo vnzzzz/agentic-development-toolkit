@@ -10,17 +10,53 @@ import (
 type timeoutQueue struct {
 	*fakeRemote
 	failures int
+	deadline func(context.Context) error
 }
 
 func (f *timeoutQueue) comments(ctx context.Context) ([]Comment, error) {
 	if f.failures > 0 {
 		f.failures--
+		if f.deadline != nil {
+			return nil, f.deadline(ctx)
+		}
 		return nil, &transportFailure{Method: "GET", Reason: "DEADLINE"}
 	}
 	return f.fakeRemote.comments(ctx)
 }
 
 func TestSupervisorReadRecoverySameJournal(t *testing.T) {
+	testSupervisorReadRecovery(t, 6, nil)
+}
+
+// Exercise the subprocess deadline and transport retry/classification boundary
+// as well as the supervisor's durable admission/recovery path. The remote is
+// synthetic: no live network, credentials or global process settings change.
+func TestSupervisorProcessDeadlineRecovery(t *testing.T) {
+	stats := &transportStats{}
+	dir := t.TempDir()
+	deadline := func(ctx context.Context) error {
+		return withReadRetry(ctx, "GET", stats, func(parent context.Context) error {
+			callCtx, cancel := context.WithTimeout(parent, 250*time.Millisecond)
+			defer cancel()
+			start := time.Now()
+			_, code, err := runCommandExit(callCtx, time.Second, 128, dir, nil, nil, "/bin/sleep", "5")
+			if !errors.Is(callCtx.Err(), context.DeadlineExceeded) || err == nil {
+				t.Fatal("expected actual subprocess deadline", err)
+			}
+			return transportCallFailure("GET", err, code, callCtx.Err(), time.Since(start))
+		})
+	}
+	testSupervisorReadRecovery(t, 1, deadline)
+	got := stats.snapshot()
+	if got.Attempts != 2 || got.Reads != 2 || got.Writes != 0 || got.Retries != 1 ||
+		got.Failures != 2 || !validTransportSummary(got) || got.LastFailure == nil ||
+		!isGETDeadline(got.LastFailure) {
+		t.Fatal("incorrect deadline retry evidence", got)
+	}
+}
+
+func testSupervisorReadRecovery(t *testing.T, failures int, deadline func(context.Context) error) {
+	t.Helper()
 	root, _, _, head := grantFixture(t)
 	_, grants, err := snapshotInventory(root)
 	if err != nil {
@@ -31,7 +67,7 @@ func TestSupervisorReadRecoverySameJournal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	api := &timeoutQueue{fakeRemote: &fakeRemote{p: g.Policy, list: []Comment{grantComment(g.Policy, head, taskID, 101)}}, failures: 6}
+	api := &timeoutQueue{fakeRemote: &fakeRemote{p: g.Policy, list: []Comment{grantComment(g.Policy, head, taskID, 101)}}, failures: failures, deadline: deadline}
 	next, launches := 0, 0
 	cycle := func(ctx context.Context, g retainedGrant, prior *replayHistory) (bool, error) {
 		return runCycleWithHistory(ctx, g.Dir, g.Policy, g.Journal, api,
@@ -40,7 +76,7 @@ func TestSupervisorReadRecoverySameJournal(t *testing.T) {
 				return success(ctx, p, task)
 			}, nil, prior)
 	}
-	for n := 1; n <= 6; n++ {
+	for n := 1; n <= failures; n++ {
 		_, grants, err = snapshotInventory(root)
 		if err != nil {
 			t.Fatal(err)

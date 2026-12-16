@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 )
 
@@ -28,6 +29,7 @@ type grantRenewalPlan struct {
 	ApprovalSHA      string            `json:"approval_sha256"`
 	DynamicWorkItems *DynamicWorkItems `json:"dynamic_work_items,omitempty"`
 	SourceNamespace  string            `json:"source_namespace,omitempty"`
+	ContinuedPRs     []continuedPR     `json:"continued_prs,omitempty"`
 }
 
 // Use known local history; a fresh random grant ID also prevents old tasks matching.
@@ -52,6 +54,10 @@ func renewalWatermark(grants []retainedGrant, issue int64) int64 {
 }
 
 func planGrantRenewal(root string, i grantInventory, grants []retainedGrant, source string, expires time.Time, tasks int, after int64) (grantRenewalPlan, Policy, error) {
+	return planGrantRenewalSelected(root, i, grants, source, expires, tasks, after, nil)
+}
+
+func planGrantRenewalSelected(root string, i grantInventory, grants []retainedGrant, source string, expires time.Time, tasks int, after int64, selected []int64) (grantRenewalPlan, Policy, error) {
 	var plan grantRenewalPlan
 	var p Policy
 	if !grantIDRE.MatchString(source) || !time.Now().Before(expires) || tasks < 1 || tasks > 32 || after < 0 {
@@ -73,7 +79,7 @@ func planGrantRenewal(root string, i grantInventory, grants []retainedGrant, sou
 	if old == nil || old.Abandoned || unresolvedGrant(*old) {
 		return plan, p, errors.New("renewal requires a known, resolved source grant")
 	}
-	if old.Policy.PRPublication != nil || old.Policy.PRPublications != nil {
+	if len(selected) == 0 && (old.Policy.PRPublication != nil || old.Policy.PRPublications != nil) {
 		return plan, p, errors.New("existing PR publication bindings require explicit new authorization")
 	}
 	stop := filepath.Join(old.Dir, "STOP")
@@ -97,6 +103,14 @@ func planGrantRenewal(root string, i grantInventory, grants []retainedGrant, sou
 	p = old.Policy
 	p.GrantID = ""
 	p.Expires, p.MaxTasks, p.After = expires.UTC(), tasks, after
+	var continued []continuedPR
+	if len(selected) != 0 {
+		var err error
+		p, continued, err = continuedPolicy(p, *old, grants, selected)
+		if err != nil {
+			return plan, p, err
+		}
+	}
 	if err := validatePolicy(p, filepath.Join(root, "grant-renewal-preview")); err != nil {
 		return plan, p, err
 	}
@@ -136,6 +150,7 @@ func planGrantRenewal(root string, i grantInventory, grants []retainedGrant, sou
 		ProfileNames: profileNames(p), Expires: p.Expires, MaxTasks: p.MaxTasks, After: p.After,
 		SlotsRemaining: maxGrants - len(grants), ApprovalSHA: digest(binding),
 		DynamicWorkItems: p.DynamicWorkItems, SourceNamespace: dynamicNamespace(old.Policy),
+		ContinuedPRs: continued,
 	}
 	return plan, p, nil
 }
@@ -170,6 +185,15 @@ func grantRenewCLI(args []string) error {
 	tasks := fs.Int("max-tasks", 0, "explicit new task cap (1–32)")
 	after := fs.Int64("after-comment-id", 0, "optional boundary at or above retained local history")
 	approve := fs.String("approve", "", "exact approval_sha256 from local preview; omit for read-only preview")
+	var selected []int64
+	fs.Func("continue-pr", "existing PR number to continue from the source grant (repeatable)", func(v string) error {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 1 {
+			return errors.New("positive PR number required")
+		}
+		selected = append(selected, n)
+		return nil
+	})
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -180,7 +204,16 @@ func grantRenewCLI(args []string) error {
 	if err != nil || fs.NArg() != 0 || *root == "" {
 		return errors.New("invalid renewal arguments; see grant-renew --help")
 	}
-	plan, id, err := renewGrant(*root, *source, expires, *tasks, *after, *approve)
+	var plan grantRenewalPlan
+	var id string
+	if len(selected) == 0 {
+		plan, id, err = renewGrant(*root, *source, expires, *tasks, *after, *approve)
+	} else {
+		if err := continuationAppSession(*root, args); err != nil {
+			return err
+		}
+		plan, id, err = renewGrantContinuing(*root, *source, expires, *tasks, *after, *approve, selected, readContinuationHeads)
+	}
 	if err != nil {
 		return err
 	}

@@ -86,7 +86,7 @@ Dev Container起動・接続時に既存managed Supervisorを自動起動する�
 
 本書の専用owner-private state mountと設定済みDispatcher Appを使用する。既定rootは `/var/lib/agentic-dev/dispatcher-state/supervisor`。独自rootではsetup/authorizeと同じ絶対pathを `AGENT_DISPATCHER_STATE_ROOT` に指定する。Featureの `postStartCommand`・`postAttachCommand` は非root remote userとして組み込み `supervisor-autostart` を呼び出し、opt-inなしでは何もしない。consumer側の別起動hookは不要。opt-inでgrantの作成や権限変更は行わない。同じrootでの `authorize --approve` 成功時も起動を要求し、稼働中Supervisorは後続のlocal承認済みgrantを再起動なしに受け付ける。opt-inなしでは `agent-dispatcher supervisor-start --state ROOT --detach` で明示起動する。`ROOT` はsetup/authorizeと同じ絶対path（独自設定しない場合は上記既定root）。
 
-hookはmount・checkout・保持stateを確認し、既存の限定detached startup/lock/handshakeを再利用する。root lock保持中の再接続は二重起動しない。clean EXITEDからはgrant再認可なしで再起動可能で、期限切れ・失効grantは退役状態を維持する。mount・credential等の不足は起動診断として表示しIDE接続を妨げない。STOP、古いACTIVE/STARTING/HALTED、不明履歴は自動復旧・reset・再実行しない。必要に応じて `supervisor-status` と後述の明示復旧手順を使う。標準start/attach hookでありshutdown hookやhost daemonではない。Docker stop/rebuildでclean exit記録なしにprocessが終了した場合は復旧が必要な可能性がある。通常再起動の無人化を保証する前に実機でstop/rebuildを検証する。
+hookはmount・checkout・保持stateを確認し、既存の限定detached startup/lock/handshakeを再利用する。root lock保持中の再接続は二重起動しない。clean EXITEDからはgrant再認可なしで再起動可能で、期限切れ・失効grantは退役状態を維持する。mount・credential等の不足は起動診断として表示しIDE接続を妨げない。opt-in済みhookは中断後の古いACTIVEについて、既存のcontainer/root lockを取得でき、保持履歴が解決済みでowner STOPがない場合に限り復旧できる。従来の復旧監査に以前のlifecycleを保持し、認可変更・タスク再実行なしに通常の認証付き起動を要求する。STOP、STARTING/HALTED、不明履歴、lock競合は引き続き明示確認が必要で、手動起動の動作は変えない。標準start/attach hookでありshutdown hookやhost daemonではない。通常再起動の無人化を保証する前に実機でstop/rebuildを検証する。
 
 既存PR publication bindingを持たない、解決済みかつ退役済みのgrant（動的な新規work itemの委譲を含む）の通常更新には、local preview・承認操作を利用する。policyのコピーやprocess再起動、remote accessは不要。
 

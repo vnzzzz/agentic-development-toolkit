@@ -101,7 +101,13 @@ func ensureSupervisorState(root, workspace string, start func(string, bool) erro
 		return err
 	}
 	if readyErr != nil {
-		return readyErr
+		// Recheck all retained history and the stale ACTIVE phase under both
+		// existing locks. Do not replay work or clear STOP. STARTING and
+		// HALTED still require the explicit owner recovery procedure.
+		if err := recoverSupervisorMode(root, true); err != nil {
+			return err
+		}
+		fmt.Println("DISPATCHER_AUTOSTART_RECOVERED; resolved stale ACTIVE")
 	}
 	return start(root, true)
 }

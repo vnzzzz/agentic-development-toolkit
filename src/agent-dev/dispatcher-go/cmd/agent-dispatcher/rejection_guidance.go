@@ -24,6 +24,11 @@ const maxRecentRejections = 5
 
 func rejectionReason(err error, detailed bool) string {
 	switch {
+	case errors.Is(err, errDynamicStartStale):
+		if detailed {
+			return "STALE_DYNAMIC_START"
+		}
+		return "STALE_HEAD"
 	case errors.Is(err, errStaleHead):
 		return "STALE_HEAD"
 	case errors.Is(err, errTaskExpired):
@@ -53,7 +58,7 @@ func rejectionReason(err error, detailed bool) string {
 func validRejectionReason(reason string) bool {
 	switch reason {
 	case "INVALID_TASK", "STALE_HEAD", "EXPIRED_TASK", "INVALID_SCHEMA", "INVALID_BODY",
-		"UNKNOWN_PROFILE", "INVALID_VARIANT", "INVALID_TIMING", "OUTSIDE_SCOPE", "INVALID_ARTIFACT":
+		"UNKNOWN_PROFILE", "INVALID_VARIANT", "INVALID_TIMING", "OUTSIDE_SCOPE", "INVALID_ARTIFACT", "STALE_DYNAMIC_START":
 		return true
 	}
 	return false
@@ -110,6 +115,8 @@ func rejectionAdvice(reason, language string) string {
 		return tr(language, "Choose an authorized profile or variant", "認可済みprofile・選択肢を指定")
 	case "INVALID_TIMING", "EXPIRED_TASK":
 		return tr(language, "Check current grant and task deadlines", "grant・task期限を確認")
+	case "STALE_DYNAMIC_START":
+		return tr(language, "Use current exact base and a fresh work-item branch/UUID within the remaining cap", "現在のexact baseと残件数内の新規work item branch/UUIDを使用")
 	case "OUTSIDE_SCOPE", "STALE_HEAD":
 		return tr(language, "Recheck authorized scope and exact HEAD", "認可範囲・exact HEADを再確認")
 	case "INVALID_ARTIFACT":

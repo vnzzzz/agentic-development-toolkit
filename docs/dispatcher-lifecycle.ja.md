@@ -154,7 +154,7 @@ state lockに加え、同一container filesystem・実効UIDの固定private `/t
 
 raw stdout/stderr logは保持せず、detached時のwrapper出力は破棄する。journalは永続実行証跡。preflight失敗時は一般化した起動errorとし、診断はforeground起動を利用する。handshakeはpreflight/ackを確認するもので無期限の稼働保証ではない。不明ackは盲目的再試行せずinspectする。STOPはsessionの永続latchで実行中も検査する。PID指定signal commandは公開しない。
 
-Dev Container lifecycle hook・自動起動/再開は有効化しない。worker tree全体のresource実測・remote cancelは未実装。consumer適用前に導入済みFeatureと実state mountを確認する。
+Dev Container lifecycle起動は既定で無効。明示opt-inで前述のstart/attach hookを有効化できる。異常終了・不明な副作用には引き続き明示復旧が必要。worker tree全体のresource実測・remote cancelは未実装。consumer適用前に導入済みFeatureと実state mountを確認する。
 
 ### 追加の起動・再開安全条件
 

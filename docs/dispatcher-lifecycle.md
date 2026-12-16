@@ -154,7 +154,7 @@ Unknown launch/exit evidence is separate; legacy records remain unknown. Termina
 
 No raw stdout/stderr log is retained; wrapper output is discarded in detached mode and journal remains the durable execution evidence. Failed preflight has a generic startup error; use foreground start for diagnosis. The explicit startup handshake confirms preflight/acknowledgement, not indefinite liveness. Do not retry an ambiguous acknowledgement blindly; inspect first. The current STOP latch is permanent for a session and is checked by the running worker. No PID-based signal command is exposed.
 
-No Dev Container lifecycle hook or automatic startup/resumption is enabled. Full worker-tree resource measurement and remote cancellation are not implemented. Verify the installed Feature and actual state mount in the consumer before adoption.
+Dev Container lifecycle startup is disabled by default; explicit opt-in enables the start/attach hooks described above. Unclean exit or unresolved effects still require explicit recovery. Full worker-tree resource measurement and remote cancellation are not implemented. Verify the installed Feature and actual state mount in the consumer before adoption.
 
 ## Observed bounded sessions
 

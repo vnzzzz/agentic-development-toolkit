@@ -110,6 +110,8 @@ agent-dispatcher grant-renew --state ROOT --grant OLD_ID --expires-at RFC3339 --
 
 連携を簡素化するため、新しい限定persistent policyで `live_status: true` に加えて `publish_scope: true` を明示設定できる。status commentの構造化metadataに認可HEAD/branch、profile名・mode・実効timeout上限、grant budget方式、不変PR publication範囲を記載し、可読summaryも表示する。認可前にIssue閲覧者へ公開する値を確認する。起動時のstatus mutation前に新規公開情報をscanし、command引数・path・credential・promptは含めない。既存grantは変更せず、既定は無効で `publish_text` と独立する。scope付きcommentを公開したrouteで旧実行ファイルにdowngradeしない。snapshotは参考情報で、実際の受理はlocalの厳密な認可検査による。
 
+人間向けの簡潔な状態確認には `agent-dispatcher summary`（または `summary --state ROOT`）を使う。`AGENT_DISPATCHER_STATE_ROOT` が設定済みならそのroot、なければ標準rootを使う。local lifecycle/lockのsnapshot、grant数、次action、対応が必要なgrantと復旧案内を表示する。GitHubへのpollや稼働証明は行わない。`summary --json` は `supervisor-status --state ROOT` と同じ完全なJSONを返す。既存commandとpipe時を含む出力は変更しない。新summaryは非TTYでもplain textを既定とし、色や対話promptを追加しない。
+
 localの `supervisor-status` はgrantごとの `authorization_state`・`remaining_tasks`、rootの `eligible_grants`・`next_action` も表示する。policy本文を調べず期限切れ・失効・上限到達・実行中/不明履歴・STOP・通信待ちを区別できる。lock保持/取得不可やACTIVE snapshotはlivenessの証明ではない。次actionは案内であり承認ではない。不明履歴を確認してから復旧し、再実行/resetしない。
 
 local復旧では `supervisor-status` が `next_action` に加え `recovery_advice` を表示する。対象grant・exact journal digest・該当command引数を示し、task/result本文は出力しない。lock保持中または取得不可なら復旧commandを提示しない。履歴解決済みのidle rootではstatusを確認後、明示的に `agent-dispatcher supervisor-recover --state ROOT --detach` を実行すれば復旧と通常起動を1回で要求できる。従来の `supervisor-recover` と同じSTOP復旧権限を要求し、起動失敗は別途報告して復旧済み状態を巻き戻さない。不明POST/push/status intentは既存 `supervisor-reconcile` が設定済みApp経由でreadbackし、既知READY resultはgrant有効時に別途明示 `supervisor-publish` が必要。不明実行を自動放棄・再実行しない。必要時に既存revoke/abandon判断へ使うjournal digestを表示する。案内はsnapshotであり稼働証明・認可ではなく、各commandが従来の検査を再実行する。

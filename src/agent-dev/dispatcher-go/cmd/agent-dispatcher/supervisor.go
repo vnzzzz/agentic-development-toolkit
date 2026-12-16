@@ -417,13 +417,22 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 }
 
 func supervisorStatus(root string) error {
-	i, grants, err := snapshotInventory(root)
+	report, err := supervisorStatusSnapshot(root)
 	if err != nil {
 		return err
 	}
+	return json.NewEncoder(os.Stdout).Encode(report)
+}
+
+// Share one read-only snapshot between legacy JSON and the human summary.
+func supervisorStatusSnapshot(root string) (map[string]any, error) {
+	i, grants, err := snapshotInventory(root)
+	if err != nil {
+		return nil, err
+	}
 	lifecycle, err := readLifecycle(root, i.Identity)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	_, blocked := grantHistory(grants, "")
 	rows := make([]map[string]any, 0, len(grants))
@@ -433,7 +442,7 @@ func supervisorStatus(root string) error {
 		p, j := g.Policy, g.Journal
 		journalSHA, err := grantJournalDigest(g)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		gateOpen := allowed(g.Dir, p) && !taskLimitReached(p, j)
 		if gateOpen {
@@ -466,15 +475,15 @@ func supervisorStatus(root string) error {
 	action := supervisorNextAction(lifecycle, lockStatus, stopped, blocked != nil, eligible, maxGrants-len(grants))
 	advice, err := supervisorRecoveryAdvice(root, grants, action, lockStatus)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return json.NewEncoder(os.Stdout).Encode(map[string]any{
+	return map[string]any{
 		"repo": i.Repo, "identity": i.Identity, "grants": rows, "lifecycle": lifecycle,
 		"grant_capacity": maxGrants, "grant_slots_remaining": maxGrants - len(grants),
 		"lock": lockStatus, "stopped": stopped, "admission_blocked_by_history": blocked != nil,
 		"eligible_grants": eligible, "next_action": action, "recovery_advice": advice,
 		"state_persistence_verified": false, "remaining_worker_processes": nil,
-	})
+	}, nil
 }
 
 func revokeGrant(root, id string) error {

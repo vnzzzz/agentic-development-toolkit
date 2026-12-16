@@ -1,0 +1,130 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestSummaryCLIFormatsAndHistory(t *testing.T) {
+	root, p, first, _ := grantFixture(t)
+	t.Setenv("AGENT_DISPATCHER_STATE_ROOT", root)
+	p.Issue++
+	second, err := enrollGrant(root, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := revokeGrant(root, first); err != nil {
+		t.Fatal(err)
+	}
+	_, grants, err := snapshotInventory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := map[string]string{}
+	for _, g := range grants {
+		sha, err := grantJournalDigest(g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[g.Policy.GrantID] = sha
+	}
+	var out bytes.Buffer
+	if err := summaryCLI(nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	human := out.String()
+	for _, want := range []string{p.Repo, "Open grant gates: 1", second, "revoked: 1", "Start the supervisor", "Local snapshot only"} {
+		if !strings.Contains(human, want) {
+			t.Fatalf("missing %q in %s", want, human)
+		}
+	}
+	if strings.Contains(human, first) || strings.Contains(human, "journal_sha256") || strings.Contains(human, "\x1b") {
+		t.Fatal("retired details or terminal escapes in human summary", human)
+	}
+	out.Reset()
+	if err := summaryCLI([]string{"--state", root, "--json"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	report, err := supervisorStatusSnapshot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actual, expected any
+	if err := json.Unmarshal(out.Bytes(), &actual); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(want, &expected); err != nil || !reflect.DeepEqual(actual, expected) {
+		t.Fatal("JSON summary differs from existing snapshot", err)
+	}
+	if err := revokeGrant(root, second); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := summaryCLI(nil, &out); err != nil || !strings.Contains(out.String(), "Authorize or renew a grant") || !strings.Contains(out.String(), "Open grant gates: 0") {
+		t.Fatal("missing retired-grant guidance", out.String(), err)
+	}
+	_, grants, err = snapshotInventory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range grants {
+		sha, err := grantJournalDigest(g)
+		if err != nil || sha != before[g.Policy.GrantID] {
+			t.Fatal("summary or revocation changed the retained journal", err)
+		}
+	}
+}
+
+func TestSummaryCLIBlockedAndConnectivity(t *testing.T) {
+	root, _, id, _ := grantFixture(t)
+	i, grants, err := snapshotInventory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycle := daemonLifecycle{PolicySHA: i.Identity, Phase: "ACTIVE", StartedAt: time.Now().UTC(), ReadRecovery: &readRecoveryEvidence{ConsecutiveTimeouts: 3, RetryAfter: time.Now().UTC().Add(time.Minute)}}
+	if err := saveLifecycle(root, lifecycle); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := lockState(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	err = summaryCLI([]string{"--state", root}, &out)
+	lock.Close()
+	if err != nil || !strings.Contains(out.String(), "Connectivity retry:") || !strings.Contains(out.String(), "Wait for connectivity") || !strings.Contains(out.String(), "Held or unavailable") {
+		t.Fatal("missing connectivity guidance", out.String(), err)
+	}
+	g := grants[0]
+	if err := transition(g.Dir, g.Journal, Record{TaskID: taskID, CommentID: 101, TaskSHA: digest([]byte("task")), State: "RESERVED"}); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := summaryCLI([]string{"--state", root}, &out); err != nil || !strings.Contains(out.String(), "Admission blocked") || !strings.Contains(out.String(), id) || !strings.Contains(out.String(), "Owner decision required") || !strings.Contains(out.String(), "do not retry") {
+		t.Fatal("missing unresolved-history guidance", out.String(), err)
+	}
+	if strings.Contains(out.String(), "Start the supervisor") || strings.Contains(out.String(), "Authorize or renew a grant") {
+		t.Fatal("unsafe normal guidance on blocked state", out.String())
+	}
+}
+
+func TestSummaryCLIHelpAndInvalidArguments(t *testing.T) {
+	var out bytes.Buffer
+	if err := summaryCLI([]string{"--help"}, &out); err != nil || !strings.Contains(out.String(), "-json") {
+		t.Fatal("help failed", err)
+	}
+	for _, args := range [][]string{{"--state", ""}, {"unexpected"}, {"--state", t.TempDir()}} {
+		out.Reset()
+		if err := summaryCLI(args, &out); err == nil {
+			t.Fatal("invalid arguments accepted", args)
+		}
+	}
+}

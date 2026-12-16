@@ -53,6 +53,8 @@
     "DISABLE_AUTOUPDATER": "1"
   },
   "postCreateCommand": "/usr/local/share/agentic-dev/post-create.sh",
+  "postStartCommand": ["/usr/local/bin/agent-dispatcher", "supervisor-autostart"],
+  "postAttachCommand": ["/usr/local/bin/agent-dispatcher", "supervisor-autostart"],
   "customizations": {
     "vscode": {
       "extensions": [

@@ -94,6 +94,11 @@ agent-github-auth --help >/dev/null
 command -v agent-dispatcher >/dev/null
 [[ $(command -v agent-dispatcher) == /usr/local/bin/agent-dispatcher ]]
 [[ $(agent-dispatcher --version) =~ ^agent-dispatcher\ [0-9]+\.[0-9]+\.[0-9]+$ ]]
+# Default hooks must not inspect state or authenticate, even if a root
+# was configured. An opt-in missing mount is advisory, not an IDE failure.
+[[ -z $(AGENT_DISPATCHER_AUTOSTART=0 AGENT_DISPATCHER_STATE_ROOT=/not/a/mount/supervisor agent-dispatcher supervisor-autostart 2>&1) ]]
+autostart_output=$(AGENT_DISPATCHER_AUTOSTART=1 AGENT_DISPATCHER_STATE_ROOT=/not/a/mount/supervisor agent-dispatcher supervisor-autostart 2>&1)
+[[ $autostart_output == *DISPATCHER_AUTOSTART_BLOCKED* ]]
 scanner=/usr/local/lib/agent-dev/gitleaks
 [[ -x $scanner && ! -w $scanner ]]
 [[ $(stat -c %u "$scanner") == 0 ]]

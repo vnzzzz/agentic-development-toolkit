@@ -141,7 +141,7 @@ func summaryHeadline(action string) (string, string) {
 
 // Commands are the existing advisory argv, never evaluated here. Quote
 // unusual paths for a POSIX shell and avoid emitting terminal control bytes.
-func summaryCommand(argv []string) string {
+func summaryCommand(argv []string, styled bool) string {
 	args := make([]string, 0, len(argv))
 	for _, arg := range argv {
 		if strings.ContainsFunc(arg, unicode.IsControl) {
@@ -154,7 +154,19 @@ func summaryCommand(argv []string) string {
 		}
 		args = append(args, arg)
 	}
-	return strings.Join(args, " ")
+	line := strings.Join(args, " ")
+	if !styled || len("  $ ")+len(line) <= 80 || len(args) < 4 || args[2] != "--state" {
+		return line
+	}
+	// Keep long recovery commands pasteable on an 80-column terminal.
+	// Split only between complete arguments, never inside a quoted path.
+	const indent = "      "
+	const continuation = " \\\n" + indent
+	tail := strings.Join(args[2:], " ")
+	if len(indent)+len(tail) > 80 && len(args) > 4 {
+		tail = strings.Join(args[2:4], " ") + continuation + strings.Join(args[4:], " ")
+	}
+	return strings.Join(args[:2], " ") + continuation + tail
 }
 
 // A full meter means the entire budget remains. Scale larger budgets to
@@ -226,7 +238,7 @@ func writeSupervisorSummary(out io.Writer, report map[string]any, styled bool) e
 			fmt.Fprintf(&b, "  %s\n", summaryRecoveryReason(advice.Reason))
 		}
 		for _, argv := range advice.Commands {
-			if cmd := summaryCommand(argv); cmd != "" {
+			if cmd := summaryCommand(argv, styled); cmd != "" {
 				fmt.Fprintf(&b, "  %s %s\n", accent("36", "$"), cmd)
 			} else {
 				fmt.Fprintln(&b, "  See --json for the exact command arguments.")

@@ -38,7 +38,7 @@ func TestSummaryCLIFormatsAndHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	human := out.String()
-	for _, want := range []string{p.Repo, "Start required", second, "revoked: 1", "Start the supervisor", "Local snapshot only", "[##]  Tasks left  2/2", "supervisor-start --state " + summaryCommand([]string{root}) + " --detach"} {
+	for _, want := range []string{p.Repo, "Start required", second, "revoked: 1", "Start the supervisor", "Local snapshot only", "[##]  Tasks left  2/2", "supervisor-start --state " + summaryCommand([]string{root}, false) + " --detach"} {
 		if !strings.Contains(human, want) {
 			t.Fatalf("missing %q in %s", want, human)
 		}
@@ -169,10 +169,10 @@ func TestSummaryTerminalStyling(t *testing.T) {
 }
 
 func TestSummaryCommandQuotesStateRoot(t *testing.T) {
-	if got := summaryCommand([]string{"agent-dispatcher", "supervisor-start", "--state", "/a b/$HOME/it's", "--detach"}); got != "agent-dispatcher supervisor-start --state '/a b/$HOME/it'\"'\"'s' --detach" {
+	if got := summaryCommand([]string{"agent-dispatcher", "supervisor-start", "--state", "/a b/$HOME/it's", "--detach"}, false); got != "agent-dispatcher supervisor-start --state '/a b/$HOME/it'\"'\"'s' --detach" {
 		t.Fatal("incorrect POSIX command quoting", got)
 	}
-	if got := summaryCommand([]string{"bad\x1b[0m"}); got != "" {
+	if got := summaryCommand([]string{"bad\x1b[0m"}, true); got != "" {
 		t.Fatal("terminal control character emitted")
 	}
 }
@@ -218,5 +218,26 @@ func TestSummaryRemainingBudget(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "supervisor-start") || strings.Contains(out.String(), "Other grants") {
 		t.Error("unexpected command or duplicate grant")
+	}
+}
+
+func TestSummaryTerminalCommandWrap(t *testing.T) {
+	root := "/var/lib/agentic-dev/dispatcher-state/owner's project"
+	for _, argv := range [][]string{
+		{"agent-dispatcher", "supervisor-recover", "--state", root, "--detach"},
+		{"agent-dispatcher", "supervisor-reconcile", "--state", root, "--grant", strings.Repeat("a", 32)},
+	} {
+		plain, styled := summaryCommand(argv, false), summaryCommand(argv, true)
+		if strings.Contains(plain, "\n") || !strings.Contains(styled, " \\\n      --state ") {
+			t.Fatalf("unexpected command layout: %q vs %q", plain, styled)
+		}
+		for _, line := range strings.Split("  $ "+styled, "\n") {
+			if len(line) > 80 {
+				t.Errorf("terminal line too long: %q", line)
+			}
+		}
+		if strings.ReplaceAll(styled, " \\\n      ", " ") != plain {
+			t.Fatalf("wrapping changed arguments: %q", styled)
+		}
 	}
 }

@@ -202,7 +202,7 @@ func readContinuationHeads(old retainedGrant, continued []continuedPR) (map[int6
 
 // Use the already configured Dispatcher App from the retained workspace.
 // The original local-only renewal path does not require network access.
-func continuationAppSession(root string, args []string) error {
+func supervisorAppSession(root, command string, args []string) error {
 	i, _, err := snapshotInventory(root)
 	if err != nil {
 		return err
@@ -218,5 +218,5 @@ func continuationAppSession(root string, args []string) error {
 		return err
 	}
 	wrapper := "/usr/local/bin/agent-github-auth"
-	return syscall.Exec(wrapper, append([]string{wrapper, "dispatcher", "--", executable, "grant-renew"}, args...), os.Environ())
+	return syscall.Exec(wrapper, append([]string{wrapper, "dispatcher", "--", executable, command}, args...), os.Environ())
 }

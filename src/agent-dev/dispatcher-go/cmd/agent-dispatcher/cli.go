@@ -123,7 +123,7 @@ func cli(args []string) error {
 	grant := fs.String("grant", "", "managed grant identity")
 	journalSHA := fs.String("journal-sha256", "", "expected journal digest for owner abandonment")
 	wait := fs.Duration("wait", 0, "bounded queue polling window, max 24h (start or run)")
-	detach := fs.Bool("detach", false, "explicit detached start of bounded worktree session")
+	detach := fs.Bool("detach", false, "detached startup (including after explicit supervisor recovery)")
 	child := fs.Bool("detached-child", false, "internal startup handshake")
 	if err := fs.Parse(args[1:]); err != nil {
 		return err

@@ -119,3 +119,52 @@ func TestProjectImportAndPrivateState(t *testing.T) {
 		t.Fatal("symlink configuration accepted")
 	}
 }
+
+func TestProjectAuthorizationPreflightDoesNotBlockInventory(t *testing.T) {
+	root, p, _, _ := grantFixture(t)
+	if err := os.Chmod(filepath.Dir(root), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Keep the original grant eligible on another route.
+	p.Issue++
+	setup, err := projectSetup(root, p, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := projectSetup(root, p, setup["approval_sha256"].(string)); err != nil {
+		t.Fatal(err)
+	}
+	expiry := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	preflight := func(Policy) (int64, error) {
+		// A Supervisor snapshot must succeed while the remote check runs.
+		_, _, err := snapshotInventory(root)
+		return 500, err
+	}
+	plan, _, err := authorizeProject(root, expiry, 4, "", preflight)
+	if err != nil {
+		t.Fatal("preflight blocked supervisor inventory", err)
+	}
+	approval := plan["approval_sha256"].(string)
+	// Simulate a separate local enrollment during the remote call.
+	other := p
+	other.Issue++
+	changed := func(Policy) (int64, error) {
+		_, err := enrollGrant(root, other)
+		return 500, err
+	}
+	if _, id, err := authorizeProject(root, expiry, 4, approval, changed); err == nil || id != "" {
+		t.Fatal("stale inventory approval accepted")
+	}
+	_, grants, err := snapshotInventory(root)
+	if err != nil || len(grants) != 2 || grants[1].Policy.Issue != other.Issue {
+		t.Fatal("unexpected enrollment after stale approval", err)
+	}
+	plan, _, err = authorizeProject(root, expiry, 4, "", preflight)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, id, err := authorizeProject(root, expiry, 4, plan["approval_sha256"].(string), preflight)
+	if err != nil || id == "" {
+		t.Fatal("fresh approval failed", err)
+	}
+}

@@ -161,6 +161,22 @@ func authorizeProject(root string, expires time.Time, tasks int, approve string,
 	if tasks < 1 || tasks > 32 || !time.Now().Before(expires) {
 		return nil, "", errors.New("explicit future expiry and 1–32 tasks required")
 	}
+	// Remote checks can take seconds or minutes. Do not hold the
+	// supervisor's inventory lock while checking the scanner or GitHub.
+	p := c.policy(expires, tasks, 1)
+	if err := validatePolicy(p, root); err != nil {
+		return nil, "", err
+	}
+	after, err := preflight(p)
+	if err != nil {
+		return nil, "", err
+	}
+	if !time.Now().Before(expires) {
+		return nil, "", errors.New("authorization expired during preflight; preview again")
+	}
+
+	// Read the current inventory after preflight, and retain its lock
+	// only for the local authorization decision and enrollment.
 	var i grantInventory
 	var grants []retainedGrant
 	exists := false
@@ -186,15 +202,7 @@ func authorizeProject(root string, expires time.Time, tasks int, approve string,
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, "", err
 	}
-	p := c.policy(expires, tasks, max(int64(1), renewalWatermark(grants, c.Scope.Issue)))
-	if err := validatePolicy(p, root); err != nil {
-		return nil, "", err
-	}
-	after, err := preflight(p)
-	if err != nil {
-		return nil, "", err
-	}
-	p.After = max(p.After, after)
+	p.After = max(p.After, after, renewalWatermark(grants, c.Scope.Issue))
 	// Bind preview to configuration, finite policy and existing inventory.
 	// A first-grant approval cannot be replayed after enrollment.
 	binding, err := json.Marshal([]any{digest(raw), i, p})

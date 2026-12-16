@@ -26,7 +26,7 @@
 ## Workflow
 
 1. Featureの挙動を変更する場合は`src/agent-dev/`と対応するtestを更新する。
-2. release対象の変更では`src/agent-dev/devcontainer-feature.json`のSemVerを更新する。
+2. `src/agent-dev/devcontainer-feature.json`のSemVerはPRごとではなく、前回公開版から次の統合リリース全体の互換性を評価して更新する。開発中のexact identityはcommit SHAとCI証跡で管理し、公開前に次のversionを確定する。詳細は[Featureのversion/release方針](docs/dev-container-feature.md)に従う。
 3. Claude Code / Codexの既定versionを変える場合はFeature metadataを更新し、実container testで導入結果を確認する。
 4. `make validate`を実行する。
 5. Dockerが利用できる場合は`make test`も実行する。

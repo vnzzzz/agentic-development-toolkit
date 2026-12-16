@@ -36,13 +36,36 @@ func dynamicProfile(p Policy, profile string) bool {
 
 func validateDynamicWorkItems(p Policy) error {
 	q := p.DynamicWorkItems
-	if q == nil || p.PRPublication != nil || p.PRPublications != nil ||
+	if q == nil || p.PRPublication != nil ||
 		p.StateStorage != "persistent" || len(p.ApprovedHeads) != 0 || len(p.ApprovedBranches) < 1 ||
 		len(p.ApprovedBranches) > 31 || !validBranch(q.Base) || strings.HasPrefix(q.Base, "agent/") ||
 		!slices.Contains(p.ApprovedBranches, q.Base) || q.MaxItems < 1 || q.MaxItems > maxPublicationBindings ||
 		q.MaxItems > p.MaxTasks || len(q.Profiles) < 1 || len(q.Profiles)*q.MaxItems > 32 ||
 		(p.GrantID != "" && !grantIDRE.MatchString(p.GrantID)) {
 		return errors.New("invalid dynamic work-item delegation")
+	}
+	// Validate explicit catalog entries independently of the delegated
+	// namespace, then apply the shared item and profile-reference caps.
+	if p.PRPublications != nil {
+		static := p
+		static.DynamicWorkItems = nil
+		if err := validatePublicationCatalog(static); err != nil {
+			return err
+		}
+		if len(p.PRPublications)+q.MaxItems > maxPublicationBindings ||
+			len(p.PRPublications)+q.MaxItems > p.MaxTasks {
+			return errors.New("combined publication item cap exceeded")
+		}
+		profiles := len(q.Profiles) * q.MaxItems
+		for _, binding := range p.PRPublications {
+			profiles += len(binding.Profiles)
+			if namespace := dynamicNamespace(p); namespace != "" && strings.HasPrefix(binding.Branch, namespace) {
+				return errors.New("static publication overlaps delegated namespace")
+			}
+		}
+		if profiles > 32 {
+			return errors.New("combined publication profile cap exceeded")
+		}
 	}
 	seen := map[string]bool{}
 	for _, name := range q.Profiles {
@@ -70,6 +93,7 @@ func dynamicCatalog(p Policy, j *Journal) Policy {
 	q := p.DynamicWorkItems
 	namespace := dynamicNamespace(p)
 	p.DynamicWorkItems = nil
+	p.PRPublications = slices.Clone(p.PRPublications)
 	p.ApprovedBranches = slices.Clone(p.ApprovedBranches)
 	if !slices.Contains(p.ApprovedBranches, namespace) {
 		p.ApprovedBranches = append(p.ApprovedBranches, namespace)
@@ -92,7 +116,7 @@ func validateDynamicJournal(p Policy, j *Journal) error {
 			return errors.New("invalid retained dynamic binding")
 		}
 	}
-	if len(j.DynamicItems) == 0 {
+	if len(j.DynamicItems) == 0 && len(p.PRPublications) == 0 {
 		if len(j.BoundPRs) != 0 {
 			return errors.New("PR bound without dynamic registration")
 		}
@@ -231,13 +255,17 @@ func dynamicPublicationBound(original Policy, j *Journal, selected Policy, advan
 		return false
 	}
 	q := selected.PRPublication
-	if _, ok := j.DynamicItems[q.Branch]; !ok {
-		return false
+	// The combined catalog contains both explicitly authorized static
+	// bindings and durable dynamic registrations. A static existing PR
+	// is immutable policy authority; a bootstrap PR uses its journal binding.
+	expected := j.BoundPRs[q.Branch]
+	if binding := publicationBinding(original, q.Branch); binding != nil && binding.PR > 0 {
+		expected = binding.PR
 	}
 	if advance == nil {
 		return true
 	}
-	if q.PR != j.BoundPRs[q.Branch] || advance.PR != q.PR || advance.Branch != q.Branch {
+	if q.PR != expected || advance.PR != q.PR || advance.Branch != q.Branch {
 		return false
 	}
 	for _, r := range j.Records {

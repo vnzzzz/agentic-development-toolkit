@@ -50,6 +50,11 @@ func validWorkItemsProjection(s statusSnapshot) bool {
 	}
 	last := ""
 	prs := map[int64]bool{}
+	for _, q := range s.Scope.Publications {
+		if q.PR > 0 {
+			prs[q.PR] = true
+		}
+	}
 	for _, q := range items.Items {
 		if !dynamicBranch(p, q.Branch) || q.Branch <= last || !shaRE.MatchString(q.StartSHA) ||
 			q.PR < 0 || (q.PR > 0 && prs[q.PR]) {

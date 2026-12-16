@@ -45,7 +45,7 @@ func (f *dynamicTestRemote) pushAdvance(ctx context.Context, p Policy, a PRAdvan
 	if err != nil || !dynamicPublicationBound(original, j, p, &a) {
 		return errors.New("unbound dynamic push")
 	}
-	if a.PR == 0 {
+	if a.PR == 0 && dynamicBranch(original, a.Branch) {
 		if err := f.proveDynamicStart(ctx, original, a.Branch, a.OldSHA); err != nil {
 			return err
 		}
@@ -335,4 +335,113 @@ func (f *dynamicChangedCommentRemote) fetch(ctx context.Context, id int64) (Comm
 		return f.changed, nil
 	}
 	return f.dynamicTestRemote.fetch(ctx, id)
+}
+
+func TestMixedPublicationInterleavesStaticAndDynamic(t *testing.T) {
+	dir, p, _, head := publicationFixture(t)
+	p.StateStorage, p.ExecutionBudget = "persistent", "grant"
+	p.LiveStatus, p.PublishScope = true, true
+	p.ApprovedBranches = []string{"main", "feat/"}
+	p.PRPublication = nil
+	p.PRPublications = []PRPublication{
+		{PR: 101, Branch: "feat/existing", Base: "main", Profiles: []string{"develop"}},
+		{Branch: "feat/bootstrap", Base: "main", Profiles: []string{"develop"}, BootstrapHead: head},
+	}
+	p.DynamicWorkItems = &DynamicWorkItems{Base: "main", Profiles: []string{"develop"}, MaxItems: 2}
+	p.MaxTasks = 8
+	root := dir + "-mixed"
+	if _, err := initSupervisor(root, p); err != nil {
+		t.Fatal(err)
+	}
+	_, grants, err := snapshotInventory(root)
+	if err != nil || len(grants) != 1 {
+		t.Fatal("mixed policy not retained", err)
+	}
+	g := grants[0]
+	p, j, dir := g.Policy, g.Journal, g.Dir
+	ids := []string{
+		taskID, "6b90c027-ea3c-4b82-96d7-121220260191",
+		"6b90c027-ea3c-4b82-96d7-121220260192", "6b90c027-ea3c-4b82-96d7-121220260193",
+		"6b90c027-ea3c-4b82-96d7-121220260194", "6b90c027-ea3c-4b82-96d7-121220260195",
+		"6b90c027-ea3c-4b82-96d7-121220260196",
+	}
+	a, b := dynamicNamespace(p)+ids[1], dynamicNamespace(p)+ids[3]
+	api := &dynamicTestRemote{
+		bootstrapCatalogRemote: bootstrapCatalogRemote{
+			catalogPRRemote: catalogPRRemote{fakeRemote: fakeRemote{p: p}, heads: map[string]string{"feat/existing": head, "feat/bootstrap": head, a: head, b: head}},
+			prs:             map[string]int64{},
+		},
+		dir:  dir,
+		base: head,
+	}
+	for i, item := range []struct {
+		branch string
+		pr     int64
+	}{
+		{"feat/existing", 101}, {a, 0}, {"feat/bootstrap", 0}, {b, 0},
+		{a, 102}, {"feat/bootstrap", 103}, {b, 104},
+	} {
+		if i >= 4 {
+			api.prs[item.branch] = item.pr
+		}
+		api.postBase = int64(200 + i*200)
+		api.list = append(api.list, catalogPRComment(t, p, item.branch, api.heads[item.branch], ids[i], "develop", int64(101+i*200)))
+		if worked, err := runCycle(context.Background(), dir, p, j, api, execute); err != nil || !worked {
+			t.Fatal("mixed work item failed", i, err)
+		}
+		old := p
+		p, j, err = loadHistory(dir)
+		if err != nil || !reflect.DeepEqual(old, p) {
+			t.Fatal("mixed policy changed", err)
+		}
+		r := j.Records[ids[i]]
+		if r.State != "PUBLISHED" || r.Advance == nil || r.Advance.Branch != item.branch || r.Advance.PR != item.pr {
+			t.Fatal("wrong mixed binding", i, r)
+		}
+	}
+	if len(j.DynamicItems) != 2 || remainingWorkItems(p, j) != 0 ||
+		j.BoundPRs[a] != 102 || j.BoundPRs[b] != 104 || j.BoundPRs["feat/bootstrap"] != 103 ||
+		len(api.pushes) != len(ids) {
+		t.Fatal("mixed catalog identities not durable")
+	}
+	copy := *j
+	copy.BoundPRs = map[string]int64{a: 101, b: 104, "feat/bootstrap": 103}
+	if validateDynamicJournal(p, &copy) == nil {
+		t.Fatal("dynamic binding reused static PR")
+	}
+	third := "6b90c027-ea3c-4b82-96d7-121220260197"
+	if checkDynamicAdmission(p, j, Task{ID: third, Branch: dynamicNamespace(p) + third, Profile: "develop"}) == nil {
+		t.Fatal("dynamic item cap bypassed")
+	}
+	if _, err := parseTask(catalogPRComment(t, p, "feat/unapproved", head, third, "develop", 1801), p, head, time.Now()); err == nil {
+		t.Fatal("read scope authorized unbound publication")
+	}
+	s := initialStatusSnapshot(p, j)
+	s.WorkItems = disclosedWorkItems(p, j)
+	body, err := s.body()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := parseStatus(body)
+	if err != nil || parsed.Scope == nil || len(parsed.Scope.Publications) != 2 || parsed.WorkItems == nil || parsed.WorkItems.Remaining != 0 {
+		t.Fatal("mixed scope not visible", err)
+	}
+	parsed.WorkItems.Items[0].PR = 101
+	if validWorkItemsProjection(parsed) {
+		t.Fatal("duplicate static/dynamic PR projection accepted")
+	}
+	p.DynamicWorkItems.MaxItems = 7
+	if validatePRPublication(p) == nil {
+		t.Fatal("combined item cap bypassed")
+	}
+	p.DynamicWorkItems.MaxItems = 2
+	p.MaxTasks = 3
+	if validatePRPublication(p) == nil {
+		t.Fatal("combined task cap bypassed")
+	}
+	p.MaxTasks = 8
+	p.PRPublications[1].Branch = p.PRPublications[0].Branch
+	if validatePRPublication(p) == nil {
+		t.Fatal("duplicate static branch accepted")
+	}
 }

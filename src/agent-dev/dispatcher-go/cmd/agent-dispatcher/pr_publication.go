@@ -60,8 +60,8 @@ func (q *PRPublication) allowsProfile(name string) bool {
 }
 
 func publicationTask(p Policy, t Task) bool {
-	if p.DynamicWorkItems != nil {
-		return dynamicBranch(p, t.Branch) && dynamicProfile(p, t.Profile)
+	if dynamicBranch(p, t.Branch) {
+		return dynamicProfile(p, t.Profile)
 	}
 	q := publicationBinding(p, t.Branch)
 	return q != nil && q.allowsProfile(t.Profile) && t.Branch == q.Branch
@@ -296,7 +296,7 @@ func (g github) pushAdvance(ctx context.Context, p Policy, a PRAdvance) error {
 		return advanceFailure("PUSH_PREFLIGHT")
 	}
 	if q.PR == 0 {
-		if g.p.DynamicWorkItems != nil {
+		if dynamicBranch(g.p, q.Branch) {
 			if err := g.proveDynamicStart(ctx, g.p, q.Branch, a.OldSHA); err != nil {
 				return advanceFailure("PUSH_PREFLIGHT")
 			}

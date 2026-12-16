@@ -104,8 +104,10 @@ func requireNoBootstrapPR(ctx context.Context, p Policy, expected string, api re
 
 func admitPublication(ctx context.Context, dir string, p Policy, j *Journal, t Task, api remote) (Policy, bool, error) {
 	if p.DynamicWorkItems != nil {
-		if err := registerDynamicWorkItem(ctx, dir, p, j, t, api); err != nil {
-			return p, false, err
+		if dynamicBranch(p, t.Branch) {
+			if err := registerDynamicWorkItem(ctx, dir, p, j, t, api); err != nil {
+				return p, false, err
+			}
 		}
 		return admitPublication(ctx, dir, dynamicCatalog(p, j), j, t, api)
 	}

@@ -53,7 +53,7 @@ agent-dispatcher grant-add --state /absolute/supervisor --policy /private/next-p
 
 ### 再利用可能なproject設定と認可
 
-consumer checkoutで専用state mount（後述）と既存認証ガイドに沿ったDispatcher App/keyを準備する。agent profileを利用する場合のみ専用Claude homeも用意する。CLIは既存App wrapperを自動利用し、mount・owner専用mode・checkout/App identity・scanner・repository実効権限を確認する。credentialのコピーは行わない。
+consumer checkoutで専用state mount（後述）と既存認証ガイドに沿ったDispatcher App/keyを準備する。agent profileを利用する場合のみ専用Claude homeも用意する。CLIは既存App wrapperを自動利用し、credentialのコピーは行わない。`setup`・`authorize` はpreview・承認の各実行で専用mount・owner専用mode（0700）・checkout/App identityを確認する。setupは保存前に提案構成をscannerとAppのrepository実効権限で検査する。authorizeは保存済み構成でscanner・remote GitHub preflightを再実行し、既存の最新commentを下限とする。Supervisorは各grantの有効化時にscanner・App検査を再実行する。
 
 ```sh
 # 初回: coordination Issue、coordinator actor ID、baseを選択。
@@ -84,7 +84,7 @@ Dev Container起動・接続時に既存managed Supervisorを自動起動する�
 }
 ```
 
-本書の専用owner-private state mountと設定済みDispatcher Appを使用する。既定rootは `/var/lib/agentic-dev/dispatcher-state/supervisor`。独自rootではsetup/authorizeと同じ絶対pathを `AGENT_DISPATCHER_STATE_ROOT` に指定する。Featureの `postStartCommand`・`postAttachCommand` は非root remote userとして組み込み `supervisor-autostart` を呼び出し、opt-inなしでは何もしない。consumer側の別起動hookは不要。opt-inでgrantの作成や権限変更は行わない。同じrootでの `authorize --approve` 成功時も起動を要求し、稼働中Supervisorは後続のlocal承認済みgrantを再起動なしに受け付ける。opt-inなしでは `supervisor-start --detach` で明示起動する。
+本書の専用owner-private state mountと設定済みDispatcher Appを使用する。既定rootは `/var/lib/agentic-dev/dispatcher-state/supervisor`。独自rootではsetup/authorizeと同じ絶対pathを `AGENT_DISPATCHER_STATE_ROOT` に指定する。Featureの `postStartCommand`・`postAttachCommand` は非root remote userとして組み込み `supervisor-autostart` を呼び出し、opt-inなしでは何もしない。consumer側の別起動hookは不要。opt-inでgrantの作成や権限変更は行わない。同じrootでの `authorize --approve` 成功時も起動を要求し、稼働中Supervisorは後続のlocal承認済みgrantを再起動なしに受け付ける。opt-inなしでは `agent-dispatcher supervisor-start --state ROOT --detach` で明示起動する。`ROOT` はsetup/authorizeと同じ絶対path（独自設定しない場合は上記既定root）。
 
 hookはmount・checkout・保持stateを確認し、既存の限定detached startup/lock/handshakeを再利用する。root lock保持中の再接続は二重起動しない。clean EXITEDからはgrant再認可なしで再起動可能で、期限切れ・失効grantは退役状態を維持する。mount・credential等の不足は起動診断として表示しIDE接続を妨げない。STOP、古いACTIVE/STARTING/HALTED、不明履歴は自動復旧・reset・再実行しない。必要に応じて `supervisor-status` と後述の明示復旧手順を使う。標準start/attach hookでありshutdown hookやhost daemonではない。Docker stop/rebuildでclean exit記録なしにprocessが終了した場合は復旧が必要な可能性がある。通常再起動の無人化を保証する前に実機でstop/rebuildを検証する。
 

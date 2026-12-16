@@ -53,7 +53,7 @@ agent-dispatcher grant-add --state /absolute/supervisor --policy /private/next-p
 
 ### 再利用可能なproject設定と認可
 
-consumer checkoutで専用state mount（後述）と既存認証ガイドに沿ったDispatcher App/keyを準備する。agent profileを利用する場合のみ専用Claude homeも用意する。新しいsource CLIは既存App wrapperを自動利用し、mount・owner専用mode・checkout/App identity・scanner・repository実効権限を確認する。credentialのコピーは行わない。
+consumer checkoutで専用state mount（後述）と既存認証ガイドに沿ったDispatcher App/keyを準備する。agent profileを利用する場合のみ専用Claude homeも用意する。CLIは既存App wrapperを自動利用し、mount・owner専用mode・checkout/App identity・scanner・repository実効権限を確認する。credentialのコピーは行わない。
 
 ```sh
 # 初回: coordination Issue、coordinator actor ID、baseを選択。
@@ -71,7 +71,7 @@ agent-dispatcher authorize --expires-at RFC3339 --max-tasks 16
 
 既定state rootは `/var/lib/agentic-dev/dispatcher-state/supervisor`。専用mount直下の既存rootには両commandで `--state ROOT` を指定する。既存の放棄されていないgrantは `setup --state ROOT --from-grant ID` でpreview・承認し、profileの再入力を省略できる。静的PR bindingは再利用認可へ取り込まない。高度なprofile設定は既存private policy手順とimportを利用できる。
 
-setupはSupervisor rootの隣にowner専用の再利用設定だけを保存し、grant登録やworker起動は行わない。設定変更時は再度setupし、変更前後の値を確認して承認する。authorizeは新しい有限期限/task上限と最新remote comment下限を使用し、保持journalを維持する。同じrouteに有効grantがある場合は拒否する。両previewの承認は提案値に結び付き、変更時は再承認が必要。設定表示はlocalのみとし、command引数にcredentialを含めない。公開まではsource機能であり、実機setup・rebuild受入は別途必要。
+setupはSupervisor rootの隣にowner専用の再利用設定だけを保存し、grant登録やworker起動は行わない。設定変更時は再度setupし、変更前後の値を確認して承認する。authorizeは新しい有限期限/task上限と最新remote comment下限を使用し、保持journalを維持する。同じrouteに有効grantがある場合は拒否する。両previewの承認は提案値に結び付き、変更時は再承認が必要。設定表示はlocalのみとし、command引数にcredentialを含めない。consumer適用前に実機setup・rebuildを検証する。
 
 ### 起動・再接続の自動化（opt-in）
 
@@ -84,7 +84,7 @@ Dev Container起動・接続時に既存managed Supervisorを自動起動する�
 }
 ```
 
-本書の専用owner-private state mountと設定済みDispatcher Appを使用する。既定rootは `/var/lib/agentic-dev/dispatcher-state/supervisor`。独自rootではsetup/authorizeと同じ絶対pathを `AGENT_DISPATCHER_STATE_ROOT` に指定する。Featureのlifecycle hookは非root remote userとして組み込み `supervisor-autostart` を呼び出す。既定では何もしない。opt-inでgrantの作成や権限変更は行わない。初回 `authorize --approve` 成功後も設定rootの起動を要求し、idle Supervisorは後続のlocal承認済みgrantを受け付ける。
+本書の専用owner-private state mountと設定済みDispatcher Appを使用する。既定rootは `/var/lib/agentic-dev/dispatcher-state/supervisor`。独自rootではsetup/authorizeと同じ絶対pathを `AGENT_DISPATCHER_STATE_ROOT` に指定する。Featureの `postStartCommand`・`postAttachCommand` は非root remote userとして組み込み `supervisor-autostart` を呼び出し、opt-inなしでは何もしない。consumer側の別起動hookは不要。opt-inでgrantの作成や権限変更は行わない。同じrootでの `authorize --approve` 成功時も起動を要求し、稼働中Supervisorは後続のlocal承認済みgrantを再起動なしに受け付ける。opt-inなしでは `supervisor-start --detach` で明示起動する。
 
 hookはmount・checkout・保持stateを確認し、既存の限定detached startup/lock/handshakeを再利用する。root lock保持中の再接続は二重起動しない。clean EXITEDからはgrant再認可なしで再起動可能で、期限切れ・失効grantは退役状態を維持する。mount・credential等の不足は起動診断として表示しIDE接続を妨げない。STOP、古いACTIVE/STARTING/HALTED、不明履歴は自動復旧・reset・再実行しない。必要に応じて `supervisor-status` と後述の明示復旧手順を使う。標準start/attach hookでありshutdown hookやhost daemonではない。Docker stop/rebuildでclean exit記録なしにprocessが終了した場合は復旧が必要な可能性がある。通常再起動の無人化を保証する前に実機でstop/rebuildを検証する。
 
@@ -116,7 +116,7 @@ local復旧では `supervisor-status` が `next_action` に加え `recovery_advi
 
 `publish_scope: true` ではlive statusに直近5件までの受理拒否をcomment ID降順で表示する。認可authorによるroute特定可能かつ永続記録済みの拒否のみを対象とし、comment ID・有効な場合のtask UUID・固定理由codeを含める。新規公開projectionはscanして既存statusを更新し、拒否ごとのcommentは追加しない。拒否指示には予約・launchがない。編集・再利用せず、正常かつ認可範囲内の場合のみ契約を修正して新規UUID/commentを提出する。route不明envelope・別author・整合性衝突は通常の修正可能な拒否と分類しない。旧journalは読取可能だが新規理由code記録・projection公開後にdowngradeしない。
 
-初期化・確認後、consumerの `postStartCommand` に起動commandを明示設定できる。実行lock保持中かつlifecycle snapshotがACTIVEの場合、再起動commandは二重processを起動しない。lock/snapshotはlivenessの証明ではない。Featureの既定hookは追加せず、古いSTARTING/ACTIVEやHALTEDは明示復旧を要求する。grantの期限切れ・失効・予算消化は当該grantの受理を停止するがsupervisor自体は終了しない。有効grantなしではlocal登録確認だけを行う。有限grant数・task上限・期限は認可の上限でありOSのCPU/RSS/disk quotaではない。
+grantの期限切れ・失効・予算消化は当該grantの受理を停止するがsupervisor自体は終了しない。有効grantなしではlocal登録確認だけを行う。有限grant数・task上限・期限は認可の上限でありOSのCPU/RSS/disk quotaではない。
 
 `grant-revoke --state ROOT --grant ID` は当該grantを永久停止し、`supervisor-stop --state ROOT` はsupervisorと全受理を停止する。`supervisor-status` は認可gate・lifecycle・lock・履歴metadataを表示しtask本文は出さない。不明recordはroot全体の新規受理を阻止する。設定workspaceの明示的App認証sessionで `supervisor-reconcile --state ROOT --grant ID` は既存status作成/POST/PR advance intentのreadbackのみを行い（元worker・scanner・agent homeは不要だが、設定workspaceとrepository-scoped App読取権限は必要）、`supervisor-publish` は有効grantの既存READY recordに限定した別の明示操作。worker起動やpush再試行は行わない。readbackで確定できない場合は証跡を維持し、grant失効とOwner review後に `grant-abandon --state ROOT --grant ID --journal-sha256 HASH` で対象journalを不明効果のまま退役させる。task identityは削除しない。`supervisor-recover --state ROOT` は排他lockと未確認の不明recordなしを要求し、旧lifecycleを記録してroot STOPを解除するだけでprocessを起動しない。
 
@@ -142,7 +142,7 @@ detached起動は正のpolling window（最大24h）を必須とし、期限・t
 
 ## Detached起動と排他
 
-この節は従来の限定sessionのdetached起動（`start --detach`）を対象とする。detached起動は独立Linux sessionを用い、排他lock、policy、不明workなし、用途別App認証、任意live statusのpreflightと起動元のack成功後にのみtaskを受理する。失敗・不明な起動はtaskを許可せず、所有subprocessのcleanupを試みるが全子孫終了は保証しない。detachedの限定sessionはpolicy期限・polling window・task上限に制限され、常駐supervisorにはならない。systemd、cron、PID指定cancel、Docker socket、自動restartも追加しない。上記「Managed supervisor（Feature 2.2.0）」節の任意のmanaged supervisorは明示的な初期化・起動を要する別機構であり、同様にFeature既定hookやservice managerを導入しない。孤児processを回収するcontainer initを利用する。
+この節は従来の限定sessionのdetached起動（`start --detach`）を対象とする。detached起動は独立Linux sessionを用い、排他lock、policy、不明workなし、用途別App認証、任意live statusのpreflightと起動元のack成功後にのみtaskを受理する。失敗・不明な起動はtaskを許可せず、所有subprocessのcleanupを試みるが全子孫終了は保証しない。detachedの限定sessionはpolicy期限・polling window・task上限に制限され、常駐supervisorにはならない。systemd、cron、PID指定cancel、Docker socket、自動restartも追加しない。上記「Managed supervisor（Feature 2.2.0）」節の任意のmanaged supervisorは明示的な初期化を要する別機構であり、service managerを導入せず、start/attach hookは前述「起動・再接続の自動化（opt-in）」の明示opt-in後にのみ動作する。孤児processを回収するcontainer initを利用する。
 
 state lockに加え、同一container filesystem・実効UIDの固定private `/tmp/agent-dispatcher-<effective-uid>/lock` を使用し、異なるstate directoryからのDispatcher同時実行も拒否する。実行中にlockを削除しない。異なるUID・別 `/tmp` mountは対象外のため、consumerは単一の非特権dispatcher identityを使用する。
 
@@ -154,16 +154,12 @@ state lockに加え、同一container filesystem・実効UIDの固定private `/t
 
 raw stdout/stderr logは保持せず、detached時のwrapper出力は破棄する。journalは永続実行証跡。preflight失敗時は一般化した起動errorとし、診断はforeground起動を利用する。handshakeはpreflight/ackを確認するもので無期限の稼働保証ではない。不明ackは盲目的再試行せずinspectする。STOPはsessionの永続latchで実行中も検査する。PID指定signal commandは公開しない。
 
-Dev Container lifecycle起動は既定で無効。明示opt-inで前述のstart/attach hookを有効化できる。異常終了・不明な副作用には引き続き明示復旧が必要。worker tree全体のresource実測・remote cancelは未実装。consumer適用前に導入済みFeatureと実state mountを確認する。
-
-### 追加の起動・再開安全条件
-
-[Detached起動と排他](#detached起動と排他)、[再開と照合復旧](#再開と照合復旧)を参照。
+異常終了・不明な副作用には、opt-inのlifecycle起動を使う場合も明示復旧が必要。worker tree全体のresource実測・remote cancelは未実装。consumer適用前に導入済みFeatureと実state mountを確認する。
 
 ## 稼働状態付き限定session
 
-限定worktree sessionでのみ `live_status: true` を設定できる（catalog例では有効）。private journalにrandom session IDと単一のbot作成・更新可能な `agent-dispatch-status/v2` commentを結び付ける。POST前に作成intentを永続化し、応答喪失はGETで照合し再POSTしない。人間可読な見出し・進捗表・次actionとhidden metadataを同じcommentに保持する。immutable task/resultとは別にphase、session/policy identity、heartbeat、最終queue poll成功時刻、その時点の候補数（検証済みqueue件数ではない）、取得可能な実行task/SHA、件数、最終結果comment IDを保持する。prompt・command・report本文は含めない。同じcommentを遷移時と5分間隔（長時間task中も）で更新する。task実行中は最終pollが古くてもよい。heartbeatが10分を超えたらstale/unknownとし、稼働や成功の証明としない。STOP/期限後はmetadataのみの最終状態更新を1回行えるが、新task権限は付与しない。状態更新失敗で新規実行を保留または停止し（managed supervisorの限定的な読取復帰は下記）、reserve済みの不明実行はuncertain、永続化済み結果は既存journal規則で復旧する。crash時はstaleになり得る。更新前にcomment identityを確認し、不一致・欠損・作成不明は再作成せず停止。remote cancel・自動detached起動は未実装（明示 `start --detach` は利用可能）。
+限定worktree sessionでのみ `live_status: true` を設定できる（catalog例では有効）。private journalにrandom session IDと単一のbot作成・更新可能な `agent-dispatch-status/v2` commentを結び付ける。POST前に作成intentを永続化し、応答喪失はGETで照合し再POSTしない。人間可読な見出し・進捗表・次actionとhidden metadataを同じcommentに保持する。immutable task/resultとは別にphase、session/policy identity、heartbeat、最終queue poll成功時刻、その時点の候補数（検証済みqueue件数ではない）、取得可能な実行task/SHA、件数、最終結果comment IDを保持する。prompt・command・report本文は含めない。同じcommentを遷移時と5分間隔（長時間task中も）で更新する。task実行中は最終pollが古くてもよい。heartbeatが10分を超えたらstale/unknownとし、稼働や成功の証明としない。STOP/期限後はmetadataのみの最終状態更新を1回行えるが、新task権限は付与しない。状態更新失敗で新規実行を保留または停止し（managed supervisorの限定的な読取復帰は下記）、reserve済みの不明実行はuncertain、永続化済み結果は既存journal規則で復旧する。crash時はstaleになり得る。更新前にcomment identityを確認し、不一致・欠損・作成不明は再作成せず停止。remote cancelは未実装で、限定sessionを自動起動することはない。
 
-idle pollでもtask/resultのimmutable履歴を照合してから実行を許可する。idle時の負荷を抑えるためbackoffする。managed supervisor（Feature 2.3.1のsource）では、reserve前またはIDLE/公開済みPUBLISHED statusのPATCH前に明示的に分類されたGET deadlineの場合、受理を保留し、同じprocess・lock・grant履歴のまま最大5分の指数backoffで読取を再試行する。待機中はlocalの `supervisor-status` に `lifecycle.read_recovery` を表示し、remote statusはstaleになり得る。新しいqueue snapshot、保持履歴、status identityの照合を通過してから実行を再開する。STOP・期限・失効・local整合性検査を維持する。退役grantの最終statusのGETがPATCH前にtimeoutし、以前の不明status更新がない場合はremote statusをstaleのまま残し、localに最終通知失敗を記録して他grantの認可を維持する。最終writeは再試行しない。他のpoll失敗は制限付き再試行または停止とし、従来sessionの連続3回制限は維持する。不明なmutation/worker効果、不正応答、identity不一致は自動復帰しない。不明実行・result POSTの再試行なし。常駐採用前にconsumerでAPI token発行頻度・idle/active resourceを実測する。ChatGPTのactive turnによる証跡確認と任意通知は受入とは別とする。
+idle pollでもtask/resultのimmutable履歴を照合してから実行を許可する。idle時の負荷を抑えるためbackoffする。managed supervisorでは、reserve前またはIDLE/公開済みPUBLISHED statusのPATCH前に明示的に分類されたGET deadlineの場合、受理を保留し、同じprocess・lock・grant履歴のまま最大5分の指数backoffで読取を再試行する。待機中はlocalの `supervisor-status` に `lifecycle.read_recovery` を表示し、remote statusはstaleになり得る。新しいqueue snapshot、保持履歴、status identityの照合を通過してから実行を再開する。STOP・期限・失効・local整合性検査を維持する。退役grantの最終statusのGETがPATCH前にtimeoutし、以前の不明status更新がない場合はremote statusをstaleのまま残し、localに最終通知失敗を記録して他grantの認可を維持する。最終writeは再試行しない。他のpoll失敗は制限付き再試行または停止とし、従来sessionの連続3回制限は維持する。不明なmutation/worker効果、不正応答、identity不一致は自動復帰しない。不明実行・result POSTの再試行なし。常駐採用前にconsumerでAPI token発行頻度・idle/active resourceを実測する。ChatGPTのactive turnによる証跡確認と任意通知は受入とは別とする。
 
 task期限はstatus更新の実行と待機の双方に適用する。

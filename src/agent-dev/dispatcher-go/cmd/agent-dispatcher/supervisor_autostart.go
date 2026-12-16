@@ -68,10 +68,10 @@ func autostartSupervisor(root string) error {
 	if err != nil {
 		return errors.New("run from the configured development checkout")
 	}
-	return ensureSupervisorState(root, strings.TrimSpace(string(out)), startSupervisor)
+	return ensureSupervisorState(root, strings.TrimSpace(string(out)), startSupervisor, lockDispatcher)
 }
 
-func ensureSupervisorState(root, workspace string, start func(string, bool) error) error {
+func ensureSupervisorState(root, workspace string, start func(string, bool) error, lockContainer func() (*os.File, error)) error {
 	i, grants, err := snapshotInventory(root)
 	if err != nil {
 		return err
@@ -104,7 +104,7 @@ func ensureSupervisorState(root, workspace string, start func(string, bool) erro
 		// Recheck all retained history and the stale ACTIVE phase under both
 		// existing locks. Do not replay work or clear STOP. STARTING and
 		// HALTED still require the explicit owner recovery procedure.
-		if err := recoverSupervisorMode(root, true); err != nil {
+		if err := recoverSupervisorMode(root, true, lockContainer); err != nil {
 			return err
 		}
 		fmt.Println("DISPATCHER_AUTOSTART_RECOVERED; resolved stale ACTIVE")

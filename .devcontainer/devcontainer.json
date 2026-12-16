@@ -35,7 +35,9 @@
     }
   },
   "containerEnv": {
-    "AGENT_GITHUB_APP_STORAGE": "persistent"
+    "AGENT_GITHUB_APP_STORAGE": "persistent",
+    "AGENT_DISPATCHER_AUTOSTART": "1",
+    "AGENT_DISPATCHER_STATE_ROOT": "/var/lib/agentic-dev/dispatcher-state/supervisor-1"
   },
   "remoteEnv": {
     "PATH": "/home/vscode/.local/share/toolkit-go/current/bin:${containerEnv:PATH}",

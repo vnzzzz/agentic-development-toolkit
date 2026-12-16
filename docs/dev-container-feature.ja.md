@@ -17,7 +17,7 @@
 | Claude Code VS Code拡張 | `anthropic.claude-code` | 未固定 | Marketplace版を利用[^5] |
 | ChatGPT VS Code拡張 | `openai.chatgpt` | 未固定 | Marketplace版を利用[^5] |
 | [vnzzzz/agent-skills](https://github.com/vnzzzz/agent-skills) | 既定ブランチ | 未固定 | post-create時点の内容をClaude Code / Codexへ導入 |
-| `agent-dispatcher` | 同梱static Linux amd64/arm64 executable | Feature version | 任意起動のGo Dispatcher。追加runtime・自動起動なし（[試作](dispatcher-pilot.ja.md)） |
+| `agent-dispatcher` | 同梱static Linux amd64/arm64 executable | Feature version | 任意利用のGo Dispatcher。追加runtimeなし、自動起動は既定で無効（[lifecycle](dispatcher-lifecycle.ja.md)） |
 | Gitleaks | 同梱Linux amd64/arm64公式release | Dispatcher scanner version | 公式archiveのSHA-256固定、consumer側download・Go SDK不要 |
 | 基本ツール | OSパッケージリポジトリ | 未固定 | `git`、`curl`、`jq`、`make`、`openssl`、`shellcheck`、`unzip`、`zip`等 |
 

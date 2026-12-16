@@ -17,7 +17,7 @@
 | Claude Code VS Code extension | `anthropic.claude-code` | Unpinned | Uses the Marketplace version[^5] |
 | ChatGPT VS Code extension | `openai.chatgpt` | Unpinned | Uses the Marketplace version[^5] |
 | [vnzzzz/agent-skills](https://github.com/vnzzzz/agent-skills) | Default branch | Unpinned | Installed for Claude Code / Codex at post-create time |
-| `agent-dispatcher` | Bundled static Linux amd64/arm64 executable | Feature version | Opt-in Go Dispatcher; no extra runtime or automatic startup ([pilot](dispatcher-pilot.md)) |
+| `agent-dispatcher` | Bundled static Linux amd64/arm64 executable | Feature version | Opt-in Go Dispatcher; no extra runtime; automatic startup disabled by default ([lifecycle](dispatcher-lifecycle.md)) |
 | Gitleaks | Bundled Linux amd64/arm64 upstream release | Dispatcher scanner version | Fixed upstream archive SHA-256; no consumer download or Go SDK |
 | Base tools | OS package repository | Unpinned | `git`, `curl`, `jq`, `make`, `openssl`, `shellcheck`, `unzip`, `zip`, and others |
 

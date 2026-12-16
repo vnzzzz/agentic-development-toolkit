@@ -1,0 +1,409 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// Configuration is a reusable local template, not a grant. The finite
+// authorization fields are populated only by authorize.
+type projectConfig struct {
+	Version int    `json:"version"`
+	Root    string `json:"state"`
+	Scope   Policy `json:"scope"`
+}
+
+func projectTemplate(root string, p Policy) (projectConfig, error) {
+	p.GrantID, p.After, p.MaxTasks, p.Expires = "", 0, 0, time.Time{}
+	c := projectConfig{Version: 1, Root: root, Scope: p}
+	// Existing PR continuation has a separate explicit authorization
+	// contract. Do not turn an old bootstrap/binding into reusable scope.
+	if p.PRPublication != nil || p.PRPublications != nil {
+		return c, errors.New("existing PR bindings require separate authorization")
+	}
+	if p.StateStorage != "persistent" || !sessionMode(c.policy(time.Now().Add(time.Hour), 32, 1)) {
+		return c, errors.New("bounded persistent project scope required")
+	}
+	return c, validatePolicy(c.policy(time.Now().Add(time.Hour), 32, 1), root)
+}
+
+func (c projectConfig) policy(expires time.Time, tasks int, after int64) Policy {
+	p := c.Scope
+	p.Expires, p.MaxTasks, p.After = expires.UTC(), tasks, after
+	return p
+}
+
+func projectConfigPath(root string) string { return root + ".project.json" }
+
+func readProject(root string) (projectConfig, []byte, error) {
+	var c projectConfig
+	data, err := readPrivate(projectConfigPath(root), 65536)
+	if err != nil {
+		return c, nil, err
+	}
+	if err := decodeStrict(data, &c); err != nil || c.Version != 1 || c.Root != root ||
+		c.Scope.GrantID != "" || c.Scope.After != 0 || c.Scope.MaxTasks != 0 || !c.Scope.Expires.IsZero() {
+		return c, nil, errors.New("invalid reusable project configuration")
+	}
+	if _, err := projectTemplate(root, c.Scope); err != nil {
+		return c, nil, err
+	}
+	return c, data, nil
+}
+
+// Serialize local setup/authorization without creating a second service or
+// lockfile. Legacy grant operations still use inventory.lock.
+func lockProject(root string) (*os.File, error) {
+	parent := filepath.Dir(root)
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root || root == parent {
+		return nil, errors.New("absolute state root required")
+	}
+	if err := canonicalDir(parent); err != nil {
+		return nil, errors.New("state parent must be an owner-private directory (0700)")
+	}
+	f, err := os.Open(parent)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, errors.New("another project setup or authorization is active")
+	}
+	return f, nil
+}
+
+func projectSetup(root string, p Policy, approve string) (map[string]any, error) {
+	lock, err := lockProject(root)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	c, err := projectTemplate(root, p)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := os.Lstat(root); err == nil {
+		i, grants, err := snapshotInventory(root)
+		if err != nil || !i.matches(p) {
+			return nil, errors.New("existing supervisor identity or state mismatch")
+		}
+		if _, err := grantHistory(grants, ""); err != nil {
+			return nil, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var previous *projectConfig
+	var priorSHA string
+	old, raw, err := readProject(root)
+	if err == nil {
+		previous, priorSHA = &old, digest(raw)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	data, err := json.Marshal(c)
+	if err != nil || len(data) > 65536 {
+		return nil, errors.New("invalid project configuration size")
+	}
+	approval := digest(append([]byte("project-setup:"+priorSHA+":"), data...))
+	plan := map[string]any{"previous": previous, "configuration": c, "approval_sha256": approval}
+	if approve == "" {
+		return plan, nil
+	}
+	if approve != approval {
+		return nil, errors.New("setup approval changed; preview again")
+	}
+	path := projectConfigPath(root)
+	if previous == nil {
+		return plan, writeNew(path, data)
+	}
+	f, err := os.CreateTemp(filepath.Dir(root), ".project-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
+		return nil, err
+	}
+	return plan, syncDir(filepath.Dir(root))
+}
+
+func authorizeProject(root string, expires time.Time, tasks int, approve string, preflight func(Policy) (int64, error)) (map[string]any, string, error) {
+	lock, err := lockProject(root)
+	if err != nil {
+		return nil, "", err
+	}
+	defer lock.Close()
+	c, raw, err := readProject(root)
+	if err != nil {
+		return nil, "", err
+	}
+	if tasks < 1 || tasks > 32 || !time.Now().Before(expires) {
+		return nil, "", errors.New("explicit future expiry and 1–32 tasks required")
+	}
+	// Remote checks can take seconds or minutes. Do not hold the
+	// supervisor's inventory lock while checking the scanner or GitHub.
+	p := c.policy(expires, tasks, 1)
+	if err := validatePolicy(p, root); err != nil {
+		return nil, "", err
+	}
+	after, err := preflight(p)
+	if err != nil {
+		return nil, "", err
+	}
+	if !time.Now().Before(expires) {
+		return nil, "", errors.New("authorization expired during preflight; preview again")
+	}
+
+	// Read the current inventory after preflight, and retain its lock
+	// only for the local authorization decision and enrollment.
+	var i grantInventory
+	var grants []retainedGrant
+	exists := false
+	if _, err := os.Lstat(root); err == nil {
+		exists = true
+		il, err := lockNamedState(root, "inventory.lock")
+		if err != nil {
+			return nil, "", err
+		}
+		defer il.Close()
+		i, grants, err = readInventory(root)
+		if err != nil || !i.matches(c.Scope) || supervisorStopped(root) || len(grants) >= maxGrants {
+			return nil, "", errors.New("supervisor identity, STOP or grant capacity prevents authorization")
+		}
+		if _, err := grantHistory(grants, ""); err != nil {
+			return nil, "", err
+		}
+		for _, g := range grants {
+			if g.Policy.Issue == c.Scope.Issue && allowed(g.Dir, g.Policy) && !taskLimitReached(g.Policy, g.Journal) {
+				return nil, "", errors.New("route already has an eligible grant; retire it before authorizing")
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, "", err
+	}
+	p.After = max(p.After, after, renewalWatermark(grants, c.Scope.Issue))
+	// Bind preview to configuration, finite policy and existing inventory.
+	// A first-grant approval cannot be replayed after enrollment.
+	binding, err := json.Marshal([]any{digest(raw), i, p})
+	if err != nil {
+		return nil, "", err
+	}
+	approval := digest(binding)
+	plan := map[string]any{"configuration": c, "expires_at": p.Expires, "max_tasks": tasks,
+		"after_comment_id": p.After, "grant_slots_remaining": maxGrants - len(grants), "approval_sha256": approval}
+	if approve == "" {
+		return plan, "", nil
+	}
+	if approve != approval {
+		return nil, "", errors.New("authorization preview changed; preview again")
+	}
+	var id string
+	if exists {
+		id, err = enrollGrantLocked(root, i, p)
+	} else {
+		id, err = initSupervisor(root, p)
+	}
+	return plan, id, err
+}
+
+func projectPreflight(p Policy) (int64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := scannerPreflight(ctx, p); err != nil {
+		return 0, err
+	}
+	g := github{p: p}
+	if err := g.verify(ctx); err != nil {
+		return 0, err
+	}
+	comments, err := g.comments(ctx)
+	if err != nil {
+		return 0, err
+	}
+	after := int64(1)
+	for _, c := range comments {
+		after = max(after, c.ID)
+	}
+	return after, nil
+}
+
+func projectIdentity() (string, string, int64, error) {
+	repo := os.Getenv("AGENT_GITHUB_REPOSITORY")
+	publisher, err := strconv.ParseInt(os.Getenv("AGENT_GITHUB_BOT_ID"), 10, 64)
+	if err != nil || !repoRE.MatchString(repo) || publisher < 1 ||
+		supervisorIdentity(grantInventory{Repo: repo, Publisher: publisher}) != nil {
+		return "", "", 0, errors.New("dedicated Dispatcher App authentication required")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/usr/local/lib/agent-dev/real-bin/git", "rev-parse", "--show-toplevel").Output()
+	if err != nil {
+		return "", "", 0, errors.New("run from the consumer Git checkout")
+	}
+	return repo, strings.TrimSpace(string(out)), publisher, nil
+}
+
+func projectCLI(command string, args []string) error {
+	fs := flag.NewFlagSet(command, flag.ContinueOnError)
+	root := fs.String("state", "/var/lib/agentic-dev/dispatcher-state/supervisor", "supervisor root directly below dedicated state mount")
+	approve := fs.String("approve", "", "approval_sha256 from local preview")
+	var source, base, home, language, expiry *string
+	var issue, author *int64
+	var maxItems, tasks *int
+	var scope *bool
+	var paths, argv []string
+	if command == "setup" {
+		source = fs.String("from-grant", "", "explicit retained grant to import")
+		base = fs.String("base", "", "approved base branch")
+		home = fs.String("claude-home", "", "dedicated private Claude configuration")
+		language = fs.String("language", "en", "collaboration language (en or ja)")
+		issue = fs.Int64("issue", 0, "coordination Issue number")
+		author = fs.Int64("author", 0, "authorized coordinator actor ID")
+		maxItems = fs.Int("max-items", 0, "dynamic development item cap (1–8)")
+		scope = fs.Bool("publish-scope", false, "explicitly disclose safe coordination scope")
+		fs.Func("write-path", "approved development path; repeat for each", func(v string) error { paths = append(paths, v); return nil })
+		fs.Func("command-arg", "literal fixed validation argv; repeat, executable first", func(v string) error { argv = append(argv, v); return nil })
+	} else {
+		expiry = fs.String("expires-at", "", "explicit RFC3339 expiry")
+		tasks = fs.Int("max-tasks", 0, "explicit task cap (1–32)")
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() != 0 || !filepath.IsAbs(*root) || filepath.Clean(*root) != *root {
+		return errors.New("invalid project arguments")
+	}
+	parent := filepath.Dir(*root)
+	if err := canonicalDir(parent); err != nil {
+		return errors.New("provision the dedicated state mount with owner mode 0700 first")
+	}
+	if err := exec.Command("/usr/bin/findmnt", "--mountpoint", parent, "--noheadings").Run(); err != nil {
+		return errors.New("state parent is not a mount point; configure a dedicated persistent volume")
+	}
+	// Use the existing authenticated wrapper, never a separate credential path.
+	if os.Getenv("AGENT_GITHUB_PROFILE") == "" {
+		executable, err := os.Executable()
+		if err != nil {
+			return err
+		}
+		wrapper := "/usr/local/bin/agent-github-auth"
+		return syscall.Exec(wrapper, append([]string{wrapper, "dispatcher", "--", executable, command}, args...), os.Environ())
+	}
+	repo, workspace, publisher, err := projectIdentity()
+	if err != nil {
+		return err
+	}
+	check := func(p Policy) (int64, error) {
+		if p.Repo != repo || p.Workspace != workspace || p.Publisher != publisher {
+			return 0, errors.New("checkout or App differs from configured project")
+		}
+		return projectPreflight(p)
+	}
+	encoder := json.NewEncoder(os.Stdout)
+	encoder.SetIndent("", "  ")
+	if command == "authorize" {
+		expires, err := time.Parse(time.RFC3339, *expiry)
+		if err != nil {
+			return errors.New("explicit RFC3339 expiry required")
+		}
+		plan, id, err := authorizeProject(*root, expires, *tasks, *approve, check)
+		if err != nil {
+			return err
+		}
+		if id != "" {
+			fmt.Println("GRANT_ID=" + id)
+			return nil
+		}
+		return encoder.Encode(plan)
+	}
+	var p Policy
+	if *source != "" {
+		conflicting := false
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name != "state" && f.Name != "approve" && f.Name != "from-grant" {
+				conflicting = true
+			}
+		})
+		if conflicting {
+			return errors.New("import cannot be combined with new scope options")
+		}
+		_, grants, err := snapshotInventory(*root)
+		if err != nil {
+			return err
+		}
+		for _, g := range grants {
+			if g.Policy.GrantID == *source && !g.Abandoned {
+				p = g.Policy
+				break
+			}
+		}
+		if p.GrantID == "" {
+			return errors.New("select a known, non-abandoned source grant")
+		}
+	} else {
+		p = Policy{Version: 2, Repo: repo, Workspace: workspace, Publisher: publisher,
+			Issue: *issue, Author: *author, ApprovedBranches: []string{*base},
+			StateStorage: "persistent", ExecutionBudget: "grant", CollaborationLanguage: *language,
+			LiveStatus: true, PublishScope: *scope, Profiles: map[string]ExecutionProfile{}}
+		if *home != "" {
+			claude, err := exec.LookPath("claude")
+			if err != nil {
+				return errors.New("Claude executable unavailable")
+			}
+			p.Claude, p.ClaudeConfigDir = claude, *home
+			p.Profiles["inspect"] = ExecutionProfile{Mode: "goal-readonly"}
+		}
+		if len(paths) != 0 {
+			if *home == "" || *maxItems < 1 {
+				return errors.New("development requires a dedicated Claude home and explicit work-item cap")
+			}
+			p.Profiles["develop"] = ExecutionProfile{Mode: "goal-development", WritePaths: paths}
+			p.DynamicWorkItems = &DynamicWorkItems{Base: *base, Profiles: []string{"develop"}, MaxItems: *maxItems}
+		} else if *maxItems != 0 {
+			return errors.New("work-item cap requires explicit write paths")
+		}
+		if len(argv) != 0 {
+			p.Profiles["check"] = ExecutionProfile{Mode: "command", Argv: argv}
+		}
+	}
+	c, err := projectTemplate(*root, p)
+	if err != nil {
+		return err
+	}
+	if _, err := check(c.policy(time.Now().Add(time.Hour), 32, 1)); err != nil {
+		return err
+	}
+	plan, err := projectSetup(*root, p, *approve)
+	if err != nil {
+		return err
+	}
+	if *approve != "" {
+		fmt.Println("PROJECT_CONFIGURED; authorize separately")
+		return nil
+	}
+	return encoder.Encode(plan)
+}

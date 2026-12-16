@@ -93,7 +93,10 @@ func cli(args []string) error {
 		return nil
 	}
 	if len(args) == 0 {
-		return errors.New("usage: agent-dispatcher policy-example PROFILE | grant-renew --help | check-policy|init|start|run|status|inspect|stop|reconcile|supervisor-status --state ABS")
+		return errors.New("usage: agent-dispatcher setup|authorize --help | policy-example PROFILE | grant-renew --help | check-policy|init|start|run|status|inspect|stop|reconcile|supervisor-status --state ABS")
+	}
+	if args[0] == "setup" || args[0] == "authorize" {
+		return projectCLI(args[0], args[1:])
 	}
 	if args[0] == "grant-renew" {
 		return grantRenewCLI(args[1:])

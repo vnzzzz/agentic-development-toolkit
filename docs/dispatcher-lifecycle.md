@@ -51,6 +51,28 @@ agent-dispatcher grant-add --state /absolute/supervisor --policy /private/next-p
 
 For initial managed setup, `policy-example supervisor` prints an intentionally expired catalog template with persistent state, live status and grant-lifetime budget. Replace the placeholders with locally reviewed values before initialization.
 
+### Reusable project setup and authorization
+
+From the consumer checkout, provision the dedicated state mount (see below) and configure the Dispatcher App/key using the existing authentication guide. Provision a dedicated Claude home only if using agent profiles. The new source CLI uses the existing App wrapper automatically. It verifies the mount and owner-private mode, checkout/App identity, scanner and effective repository permissions. No credentials are copied.
+
+```sh
+# First use: choose the coordination Issue, coordinator actor ID and base.
+# Explicit development scope; omit write-path/max-items for read-only.
+agent-dispatcher setup --issue 42 --author 12345 --base main \
+  --claude-home /private/dispatcher-claude --write-path src/ \
+  --max-items 2 --publish-scope
+# Repeat the same command with --approve APPROVAL_SHA from the local preview.
+# Optional fixed validation profile: repeat --command-arg=/usr/bin/make
+# and --command-arg=validate; omit agent options for command-only use.
+
+agent-dispatcher authorize --expires-at RFC3339 --max-tasks 16
+# Repeat with --approve APPROVAL_SHA; then start the Supervisor if needed.
+```
+
+The default state root is `/var/lib/agentic-dev/dispatcher-state/supervisor`; use `--state ROOT` on both commands for an existing root directly beneath its dedicated mount. To reuse an existing non-abandoned grant, use `setup --state ROOT --from-grant ID` and approve its preview instead of entering profiles again. Static PR bindings are not imported into reusable authorization. Advanced profile options remain available through the existing private policy workflow and import.
+
+Setup saves only a reusable owner-private configuration beside the supervisor root. It does not enroll a grant or start a worker. To change configuration, run setup again and review the old/new values before approving. Authorize uses a fresh finite expiry/task cap and a current remote comment lower bound, preserves retained journals, and refuses an already eligible grant on the same route. Both previews bind approval to the proposed values; a changed preview requires fresh approval. The displayed configuration is local only; do not put credentials in command arguments. This is source functionality until released; native setup and rebuild acceptance are still required.
+
 For routine renewal of a resolved, retired grant without existing PR publication bindings (including a grant delegating new dynamic work items), use the local preview-and-approve operation. No policy copy, restart or remote access is required:
 
 ```sh

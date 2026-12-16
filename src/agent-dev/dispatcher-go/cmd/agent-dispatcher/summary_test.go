@@ -38,10 +38,13 @@ func TestSummaryCLIFormatsAndHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	human := out.String()
-	for _, want := range []string{p.Repo, "Start required", second, "revoked: 1", "Start the supervisor", "Local snapshot only", "Next steps", "supervisor-start --state " + summaryCommand([]string{root}) + " --detach"} {
+	for _, want := range []string{p.Repo, "Start required", second, "revoked: 1", "Start the supervisor", "Local snapshot only", "[##]  Tasks left  2/2", "supervisor-start --state " + summaryCommand([]string{root}) + " --detach"} {
 		if !strings.Contains(human, want) {
 			t.Fatalf("missing %q in %s", want, human)
 		}
+	}
+	if strings.Index(human, "supervisor-start") > strings.Index(human, second) {
+		t.Fatal("startup action buried below grant details", human)
 	}
 	if strings.Contains(human, first) || strings.Contains(human, "journal_sha256") || strings.Contains(human, "\x1b") {
 		t.Fatal("retired details or terminal escapes in human summary", human)
@@ -171,5 +174,49 @@ func TestSummaryCommandQuotesStateRoot(t *testing.T) {
 	}
 	if got := summaryCommand([]string{"bad\x1b[0m"}); got != "" {
 		t.Fatal("terminal control character emitted")
+	}
+}
+
+func TestSummaryRemainingBudget(t *testing.T) {
+	for _, tc := range []struct {
+		left, total int
+		want        string
+	}{
+		{0, 8, "[--------]"},
+		{5, 8, "[#####---]"},
+		{8, 8, "[########]"},
+		{1, 1000, "[#---------]"},
+		{999, 1000, "[#########-]"},
+	} {
+		if got := summaryMeter(tc.left, tc.total, false); got != tc.want {
+			t.Errorf("%d/%d remaining: got %q, want %q", tc.left, tc.total, got, tc.want)
+		}
+	}
+
+	// Synthetic local snapshot for an authorized supervisor partway through a grant.
+	root, _, _, _ := grantFixture(t)
+	report, err := supervisorStatusSnapshot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active := &daemonLifecycle{Phase: "ACTIVE"}
+	report["lifecycle"], report["lock"] = active, "locked_or_unavailable"
+	report["next_action"] = supervisorNextAction(active, "locked_or_unavailable", false, false, 1, 1)
+	report["recovery_advice"] = []recoveryAdvice{}
+	g := report["grants"].([]map[string]any)[0]
+	g["max_tasks"], g["remaining_tasks"], g["reserved"] = 8, 5, 3
+	g["profile_names"] = []string{"check", "develop", "inspect"}
+	var out bytes.Buffer
+	if err := writeSupervisorSummary(&out, report, true); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("Synthetic terminal summary\n%s", out.String())
+	for _, want := range []string{"Authorization available", "█████░░░", "5/8", "check, develop, inspect", "Local snapshot only"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	if strings.Contains(out.String(), "supervisor-start") || strings.Contains(out.String(), "Other grants") {
+		t.Error("unexpected command or duplicate grant")
 	}
 }

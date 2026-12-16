@@ -54,21 +54,21 @@ func summaryNextAction(action string) string {
 	case "VERIFY_STOP_COMPLETION":
 		return "Check whether the requested stop has completed."
 	case "CHECK_IN_FLIGHT_OR_UNRESOLVED":
-		return "Check the current task or unresolved history; do not replay it."
+		return "Check the current task and its history. Do not replay it."
 	case "INSPECT_LOCK_AND_LIFECYCLE":
 		return "Inspect the lock and lifecycle before starting or recovering."
 	case "WAIT_FOR_CONNECTIVITY_OR_INSPECT":
 		return "Wait for connectivity to recover, or inspect the read failure."
 	case "CHECK_LIVE_STATUS_OR_SUBMIT_AUTHORIZED_TASK":
-		return "Check GitHub live status, then submit an authorized task."
+		return "Check live status on GitHub before submitting an authorized task."
 	case "REVIEW_UNRESOLVED_HISTORY":
-		return "Review unresolved history before admitting new work."
+		return "Check the previous task before accepting new work."
 	case "REVIEW_AND_RECOVER_SUPERVISOR":
-		return "Review the stopped or stale lifecycle before explicit recovery."
+		return "Review the last supervisor state before recovery."
 	case "START_SUPERVISOR":
-		return "Start the supervisor using the command below."
+		return "Start the supervisor to accept authorized tasks."
 	case "GRANT_CAPACITY_REACHED":
-		return "Review retained grant capacity; do not delete history."
+		return "Review retained grants. Keep the history intact."
 	case "ADD_OR_RENEW_GRANT":
 		return "Authorize or renew a grant only when more work is needed."
 	default:
@@ -78,16 +78,14 @@ func summaryNextAction(action string) string {
 
 func summaryRecoveryReason(reason string) string {
 	switch reason {
-	case "START_SUPERVISOR", "REVIEW_AND_RECOVER_SUPERVISOR":
-		return summaryNextAction(reason)
 	case "READBACK_STATUS_INTENT", "READBACK_PUBLICATION_INTENT":
-		return "Read back the existing remote intent; do not repeat it."
+		return "Check the remote result. Do not repeat the action."
 	case "APPROVE_READY_PUBLICATION":
 		return "Review and explicitly approve the saved result."
 	case "REVIEW_RETIRED_READY_RESULT":
 		return "Review the saved result from the retired grant."
 	case "REVIEW_UNKNOWN_EFFECT":
-		return "Review unknown execution effects; do not retry."
+		return "The outcome is unknown. Check for side effects and do not retry."
 	case "REVIEW_HISTORY_INTEGRITY":
 		return "Review history integrity."
 	default:
@@ -117,7 +115,7 @@ func summaryAccent(styled bool, code, text string) string {
 func summaryHeadline(action string) (string, string) {
 	switch action {
 	case "CHECK_LIVE_STATUS_OR_SUBMIT_AUTHORIZED_TASK":
-		return "Authorization available", "36"
+		return "Authorization available", "32"
 	case "ADD_OR_RENEW_GRANT":
 		return "No active authorization", "36"
 	case "START_SUPERVISOR":
@@ -128,8 +126,14 @@ func summaryHeadline(action string) (string, string) {
 		return "Stop requested", "33"
 	case "CHECK_IN_FLIGHT_OR_UNRESOLVED":
 		return "Work in flight or unresolved", "33"
-	case "REVIEW_UNRESOLVED_HISTORY", "REVIEW_AND_RECOVER_SUPERVISOR", "GRANT_CAPACITY_REACHED", "INSPECT_LOCK_AND_LIFECYCLE":
-		return "Review required", "31"
+	case "REVIEW_UNRESOLVED_HISTORY":
+		return "Unresolved task history", "31"
+	case "REVIEW_AND_RECOVER_SUPERVISOR":
+		return "Recovery needs review", "33"
+	case "GRANT_CAPACITY_REACHED":
+		return "Grant capacity reached", "33"
+	case "INSPECT_LOCK_AND_LIFECYCLE":
+		return "Supervisor state unclear", "33"
 	default:
 		return "Check status", "33"
 	}
@@ -153,6 +157,25 @@ func summaryCommand(argv []string) string {
 	return strings.Join(args, " ")
 }
 
+// A full meter means the entire budget remains. Scale larger budgets to
+// ten cells, keeping a partial budget distinct from both empty and full.
+func summaryMeter(left, total int, styled bool) string {
+	width := min(10, total)
+	if width <= 0 {
+		return ""
+	}
+	filled := 0
+	if left >= total {
+		filled = width
+	} else if left > 0 {
+		filled = min(width-1, max(1, (left*width+total/2)/total))
+	}
+	if styled {
+		return summaryAccent(true, "36", strings.Repeat("█", filled)+strings.Repeat("░", width-filled))
+	}
+	return "[" + strings.Repeat("#", filled) + strings.Repeat("-", width-filled) + "]"
+}
+
 // report is built exclusively by supervisorStatusSnapshot, not decoded from
 // remote or user-supplied JSON. Keep all raw metadata in the existing format.
 func writeSupervisorSummary(out io.Writer, report map[string]any, styled bool) error {
@@ -160,96 +183,84 @@ func writeSupervisorSummary(out io.Writer, report map[string]any, styled bool) e
 	accent := func(code, text string) string { return summaryAccent(styled, code, text) }
 	action := report["next_action"].(string)
 	headline, tone := summaryHeadline(action)
-	phase := "Not recorded"
+	mark, next := "", "Next  "
+	if styled {
+		mark, next = "●  ", accent(tone, "›  ")
+	}
+	fmt.Fprintf(&b, "%s  %s  %s\n\n", accent("1", "Dispatcher"), report["repo"], accent("2", version))
+	fmt.Fprintf(&b, "  %s\n", accent("1;"+tone, mark+headline))
+	fmt.Fprintf(&b, "  %s%s\n", next, summaryNextAction(action))
+
+	phase := "not recorded"
 	lifecycle := report["lifecycle"].(*daemonLifecycle)
 	if lifecycle != nil {
 		phase = lifecycle.Phase
 	}
-	lock := "Idle"
+	lock := "idle"
 	if report["lock"] != "idle" {
-		lock = "Held or unavailable"
+		lock = "held or unavailable"
 	}
-	fmt.Fprintf(&b, "%s  %s\n", accent("1", "Dispatcher"), version)
-	fmt.Fprintf(&b, "%s\n\n", report["repo"])
-	fmt.Fprintf(&b, "  %s\n", accent("1;"+tone, headline))
-	fmt.Fprintf(&b, "  %s\n", summaryNextAction(action))
-	fmt.Fprintf(&b, "  Local state: %s; lock: %s\n", phase, strings.ToLower(lock))
 	if action == "GRANT_CAPACITY_REACHED" {
 		fmt.Fprintf(&b, "  Retained grant capacity: %d/%d remaining\n", report["grant_slots_remaining"], report["grant_capacity"])
 	}
-	if report["stopped"] == true {
-		fmt.Fprintln(&b, accent("33", "  Stop requested: yes"))
+	if report["stopped"] == true && action != "VERIFY_STOP_COMPLETION" {
+		fmt.Fprintln(&b, accent("33", "  Stop requested"))
 	}
 	if report["admission_blocked_by_history"] == true {
-		fmt.Fprintln(&b, accent("31", "  Admission blocked: unresolved history"))
+		fmt.Fprintln(&b, accent("31", "  Admission blocked until the task history is resolved."))
 	}
 	if lifecycle != nil && lifecycle.ReadRecovery != nil {
 		fmt.Fprintf(&b, "  Connectivity retry: %s (%d consecutive timeouts)\n", lifecycle.ReadRecovery.RetryAfter.UTC().Format(time.RFC3339), lifecycle.ReadRecovery.ConsecutiveTimeouts)
 	}
 
-	// Show relevant grants in inventory order; summarize retired history
-	// rather than printing every digest and old task by default.
-	counts := map[string]int{}
-	shown := false
-	for _, g := range report["grants"].([]map[string]any) {
-		state := g["authorization_state"].(string)
-		counts[state]++
-		switch state {
-		case "ELIGIBLE", "IN_FLIGHT_OR_UNRESOLVED", "STOP_STATE_UNAVAILABLE":
-			if !shown {
-				fmt.Fprintf(&b, "\n%s\n", accent("1", "Authorization"))
-				shown = true
-			}
-			fmt.Fprintf(&b, "  %s  (issue #%d)\n", g["grant_id"], g["issue"])
-			fmt.Fprintf(&b, "    %-14s %s\n", "Authorization", strings.ReplaceAll(strings.ToLower(state), "_", " "))
-			reserved, total := g["reserved"].(int), g["max_tasks"].(int)
-			used := 0
-			if total > 0 {
-				used = min(10, max(0, reserved*10/total))
-			}
-			meter := strings.Repeat("#", used) + strings.Repeat("-", 10-used)
-			fmt.Fprintf(&b, "    %-14s %d remaining [%s] (%d/%d reserved)\n", "Task budget", g["remaining_tasks"], meter, reserved, total)
-			fmt.Fprintf(&b, "    %-14s %s\n    %-14s %s\n", "Expires (UTC)", g["expires_at"].(time.Time).UTC().Format(time.RFC3339), "Profiles", strings.Join(g["profile_names"].([]string), ", "))
+	// Keep the selected root and any required decision beside the action,
+	// even with many grants. Never suggest a command absent from the snapshot.
+	for _, advice := range report["recovery_advice"].([]recoveryAdvice) {
+		if advice.OwnerDecision {
+			fmt.Fprintln(&b, accent("1;33", "  Owner decision required"))
 		}
-	}
-	states := make([]string, 0, len(counts))
-	for state := range counts {
-		states = append(states, state)
-	}
-	sort.Strings(states)
-	if len(states) > 0 {
-		history := make([]string, 0, len(states))
-		for _, state := range states {
-			history = append(history, fmt.Sprintf("%s: %d", strings.ReplaceAll(strings.ToLower(state), "_", " "), counts[state]))
-		}
-		fmt.Fprintf(&b, "\n  Grant history: %s\n", strings.Join(history, " | "))
-	}
-	adviceRows := report["recovery_advice"].([]recoveryAdvice)
-	if len(adviceRows) > 0 {
-		fmt.Fprintf(&b, "\n%s\n", accent("1", "Next steps"))
-	}
-	for _, advice := range adviceRows {
 		if advice.GrantID != "" {
-			fmt.Fprintf(&b, "  Grant %s: ", advice.GrantID)
-		} else if advice.Reason != action || advice.OwnerDecision {
-			fmt.Fprint(&b, "  ")
+			fmt.Fprintf(&b, "  Grant %s\n", advice.GrantID)
 		}
-		if advice.GrantID != "" || advice.Reason != action || advice.OwnerDecision {
-			fmt.Fprint(&b, summaryRecoveryReason(advice.Reason))
-			if advice.OwnerDecision {
-				fmt.Fprint(&b, " Owner decision required.")
-			}
-			fmt.Fprintln(&b)
+		if advice.Reason != action {
+			fmt.Fprintf(&b, "  %s\n", summaryRecoveryReason(advice.Reason))
 		}
 		for _, argv := range advice.Commands {
 			if cmd := summaryCommand(argv); cmd != "" {
-				fmt.Fprintf(&b, "    $ %s\n", cmd)
+				fmt.Fprintf(&b, "  %s %s\n", accent("36", "$"), cmd)
 			} else {
-				fmt.Fprintln(&b, "    See --json for the exact command arguments.")
+				fmt.Fprintln(&b, "  See --json for the exact command arguments.")
 			}
 		}
 	}
-	fmt.Fprintln(&b, "\nLocal snapshot only. Full details: summary --json.")
+
+	counts := map[string]int{}
+	for _, g := range report["grants"].([]map[string]any) {
+		state := g["authorization_state"].(string)
+		label := strings.ReplaceAll(strings.ToLower(state), "_", " ")
+		switch state {
+		case "ELIGIBLE", "IN_FLIGHT_OR_UNRESOLVED", "STOP_STATE_UNAVAILABLE":
+			left, total := g["remaining_tasks"].(int), g["max_tasks"].(int)
+			budget := fmt.Sprintf("%d/%d", left, total)
+			fmt.Fprintf(&b, "\n  %s   %s  Tasks left  %s\n", accent("1", fmt.Sprintf("Issue #%d", g["issue"])), summaryMeter(left, total, styled), accent("1", budget))
+			if names := g["profile_names"].([]string); len(names) > 0 {
+				fmt.Fprintf(&b, "    Profiles  %s\n", strings.Join(names, ", "))
+			}
+			fmt.Fprintf(&b, "    Expires   %s\n", g["expires_at"].(time.Time).UTC().Format("2006-01-02 15:04:05 UTC"))
+			fmt.Fprintf(&b, "    Grant     %s  (%s)\n", g["grant_id"], label)
+		default:
+			counts[label]++
+		}
+	}
+	if len(counts) > 0 {
+		var other []string
+		for label, n := range counts {
+			other = append(other, fmt.Sprintf("%s: %d", label, n))
+		}
+		sort.Strings(other)
+		fmt.Fprintf(&b, "\n  Other grants  %s\n", strings.Join(other, "  |  "))
+	}
+	fmt.Fprintf(&b, "\n%s  %s  |  lock %s  |  see --json\n", accent("2", "Local snapshot only"), phase, lock)
 	_, err := io.WriteString(out, b.String())
 	return err
 }

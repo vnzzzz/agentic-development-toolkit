@@ -178,6 +178,24 @@ scanner_version=$("$scanner" version)
     and [.grants[].grant_id] == [$first, $second]
     and all(.grants[]; .authorization_gate_open and .reserved == 0)
   ' >/dev/null
+  # Use the installed CLI on a pseudo-terminal and a pipe with the same
+  # offline fixture. The snapshots must never execute their suggested commands.
+  check_terminal_summary() (
+    export AGENT_DISPATCHER_STATE_ROOT="$root" TERM=xterm-256color
+    unset NO_COLOR
+    styled=$(script -qec 'agent-dispatcher summary' /dev/null </dev/null | tr -d '\r')
+    [[ $styled == *$'\033['* && $styled == *"$1"* ]]
+    printf '%s\n' "$styled"
+    plain=$(agent-dispatcher summary)
+    [[ $plain != *$'\033'* && $plain == *"$1"* ]]
+    [[ $(script -qec 'agent-dispatcher summary --plain' /dev/null </dev/null | tr -d '\r') == "$plain" ]]
+    [[ $(NO_COLOR=1 script -qec 'agent-dispatcher summary' /dev/null </dev/null | tr -d '\r') == "$plain" ]]
+    [[ $(TERM=dumb script -qec 'agent-dispatcher summary' /dev/null </dev/null | tr -d '\r') == "$plain" ]]
+    agent-dispatcher summary --json | jq -S . > "$probe/summary.json"
+    agent-dispatcher supervisor-status --state "$root" | jq -S . > "$probe/status.json"
+    cmp "$probe/summary.json" "$probe/status.json"
+  )
+  check_terminal_summary 'Start required'
   # A managed grant must not run through the old session entrypoint.
   if agent-dispatcher run --state "$root/grant-$first" >/dev/null 2>&1; then
     echo "ERROR: managed grant accepted legacy execution" >&2
@@ -190,6 +208,7 @@ scanner_version=$("$scanner" version)
   grep -Fq 'ambient GitHub credential is set in GH_TOKEN' <<<"$launch_output"
   agent-dispatcher grant-revoke --state "$root" --grant "$first"
   agent-dispatcher grant-revoke --state "$root" --grant "$second"
+  check_terminal_summary 'No active authorization'
   env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN \
     AGENT_GITHUB_PROFILE=dispatcher AGENT_GITHUB_REPOSITORY=example/repo \
     AGENT_GITHUB_BOT_ID=2 'AGENT_GITHUB_BOT_LOGIN=fixture[bot]' \
@@ -227,6 +246,7 @@ scanner_version=$("$scanner" version)
     and .lifecycle.transport.attempts == 0
     and all(.grants[]; .reserved == 0 and (.authorization_gate_open | not))
   ' >/dev/null
+  check_terminal_summary 'Recovery needs review'
   agent-dispatcher supervisor-recover --state "$root"
   agent-dispatcher supervisor-status --state "$root" | jq -e '
     (.stopped | not) and .lock == "idle"

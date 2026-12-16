@@ -11,9 +11,9 @@
       "integrity": "sha256:8c0de46939b61958041700ee89e3493f3b2e4131a06dc46b4d9423427d06e5f6"
     },
     "ghcr.io/vnzzzz/agentic-development-toolkit/agent-dev:2": {
-      "version": "2.11.0",
-      "resolved": "ghcr.io/vnzzzz/agentic-development-toolkit/agent-dev@sha256:40eaa63322d0cf6c1743ba3f6e0c96598ec3a309c0c45536aecb086be493e189",
-      "integrity": "sha256:40eaa63322d0cf6c1743ba3f6e0c96598ec3a309c0c45536aecb086be493e189",
+      "version": "2.11.1",
+      "resolved": "ghcr.io/vnzzzz/agentic-development-toolkit/agent-dev@sha256:8a58f5f11db1bf7b3edd0fc726ba8d6c41790e85bb7c5d75b7b54d6301cd2577",
+      "integrity": "sha256:8a58f5f11db1bf7b3edd0fc726ba8d6c41790e85bb7c5d75b7b54d6301cd2577",
       "dependsOn": [
         "ghcr.io/devcontainers/features/node:1",
         "ghcr.io/devcontainers/features/github-cli:1"

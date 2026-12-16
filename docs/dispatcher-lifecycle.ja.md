@@ -51,6 +51,28 @@ agent-dispatcher grant-add --state /absolute/supervisor --policy /private/next-p
 
 初回のmanaged設定では `policy-example supervisor` でpersistent state・live status・grant lifetime budgetを含む期限切れのcatalogテンプレートを出力できる。初期化前にplaceholderをlocalで確認済みの値へ変更する。
 
+### 再利用可能なproject設定と認可
+
+consumer checkoutで専用state mount（後述）と既存認証ガイドに沿ったDispatcher App/keyを準備する。agent profileを利用する場合のみ専用Claude homeも用意する。新しいsource CLIは既存App wrapperを自動利用し、mount・owner専用mode・checkout/App identity・scanner・repository実効権限を確認する。credentialのコピーは行わない。
+
+```sh
+# 初回: coordination Issue、coordinator actor ID、baseを選択。
+# 開発範囲を明示。read-onlyならwrite-path/max-itemsを省略。
+agent-dispatcher setup --issue 42 --author 12345 --base main \
+  --claude-home /private/dispatcher-claude --write-path src/ \
+  --max-items 2 --publish-scope
+# local previewの --approve APPROVAL_SHA を追加して同じcommandを実行。
+# 固定検証profileは --command-arg=/usr/bin/make と
+# --command-arg=validate を指定。command-onlyならagent設定を省略。
+
+agent-dispatcher authorize --expires-at RFC3339 --max-tasks 16
+# --approve APPROVAL_SHA を追加して実行し、必要ならSupervisorを起動。
+```
+
+既定state rootは `/var/lib/agentic-dev/dispatcher-state/supervisor`。専用mount直下の既存rootには両commandで `--state ROOT` を指定する。既存の放棄されていないgrantは `setup --state ROOT --from-grant ID` でpreview・承認し、profileの再入力を省略できる。静的PR bindingは再利用認可へ取り込まない。高度なprofile設定は既存private policy手順とimportを利用できる。
+
+setupはSupervisor rootの隣にowner専用の再利用設定だけを保存し、grant登録やworker起動は行わない。設定変更時は再度setupし、変更前後の値を確認して承認する。authorizeは新しい有限期限/task上限と最新remote comment下限を使用し、保持journalを維持する。同じrouteに有効grantがある場合は拒否する。両previewの承認は提案値に結び付き、変更時は再承認が必要。設定表示はlocalのみとし、command引数にcredentialを含めない。公開まではsource機能であり、実機setup・rebuild受入は別途必要。
+
 既存PR publication bindingを持たない、解決済みかつ退役済みのgrant（動的な新規work itemの委譲を含む）の通常更新には、local preview・承認操作を利用する。policyのコピーやprocess再起動、remote accessは不要。
 
 ```sh

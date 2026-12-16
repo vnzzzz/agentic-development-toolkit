@@ -73,6 +73,21 @@ agent-dispatcher authorize --expires-at RFC3339 --max-tasks 16
 
 setupはSupervisor rootの隣にowner専用の再利用設定だけを保存し、grant登録やworker起動は行わない。設定変更時は再度setupし、変更前後の値を確認して承認する。authorizeは新しい有限期限/task上限と最新remote comment下限を使用し、保持journalを維持する。同じrouteに有効grantがある場合は拒否する。両previewの承認は提案値に結び付き、変更時は再承認が必要。設定表示はlocalのみとし、command引数にcredentialを含めない。公開まではsource機能であり、実機setup・rebuild受入は別途必要。
 
+### 起動・再接続の自動化（opt-in）
+
+Dev Container起動・接続時に既存managed Supervisorを自動起動するには、consumerの `devcontainer.json` のcontainer環境で一度だけ明示設定する。
+
+```json
+"containerEnv": {
+  "AGENT_DISPATCHER_AUTOSTART": "1",
+  "AGENT_GITHUB_APP_STORAGE": "persistent"
+}
+```
+
+本書の専用owner-private state mountと設定済みDispatcher Appを使用する。既定rootは `/var/lib/agentic-dev/dispatcher-state/supervisor`。独自rootではsetup/authorizeと同じ絶対pathを `AGENT_DISPATCHER_STATE_ROOT` に指定する。Featureのlifecycle hookは非root remote userとして組み込み `supervisor-autostart` を呼び出す。既定では何もしない。opt-inでgrantの作成や権限変更は行わない。初回 `authorize --approve` 成功後も設定rootの起動を要求し、idle Supervisorは後続のlocal承認済みgrantを受け付ける。
+
+hookはmount・checkout・保持stateを確認し、既存の限定detached startup/lock/handshakeを再利用する。root lock保持中の再接続は二重起動しない。clean EXITEDからはgrant再認可なしで再起動可能で、期限切れ・失効grantは退役状態を維持する。mount・credential等の不足は起動診断として表示しIDE接続を妨げない。STOP、古いACTIVE/STARTING/HALTED、不明履歴は自動復旧・reset・再実行しない。必要に応じて `supervisor-status` と後述の明示復旧手順を使う。標準start/attach hookでありshutdown hookやhost daemonではない。Docker stop/rebuildでclean exit記録なしにprocessが終了した場合は復旧が必要な可能性がある。通常再起動の無人化を保証する前に実機でstop/rebuildを検証する。
+
 既存PR publication bindingを持たない、解決済みかつ退役済みのgrant（動的な新規work itemの委譲を含む）の通常更新には、local preview・承認操作を利用する。policyのコピーやprocess再起動、remote accessは不要。
 
 ```sh

@@ -336,6 +336,7 @@ func projectCLI(command string, args []string) error {
 		}
 		if id != "" {
 			fmt.Println("GRANT_ID=" + id)
+			autoStartIfEnabled(*root)
 			return nil
 		}
 		return encoder.Encode(plan)

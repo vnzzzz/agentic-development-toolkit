@@ -95,6 +95,10 @@ func cli(args []string) error {
 	if len(args) == 0 {
 		return errors.New("usage: agent-dispatcher setup|authorize --help | policy-example PROFILE | grant-renew --help | check-policy|init|start|run|status|inspect|stop|reconcile|supervisor-status --state ABS")
 	}
+	if args[0] == "supervisor-autostart" && len(args) == 1 {
+		autoStartIfEnabled("")
+		return nil
+	}
 	if args[0] == "setup" || args[0] == "authorize" {
 		return projectCLI(args[0], args[1:])
 	}

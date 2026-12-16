@@ -79,6 +79,15 @@ func startSupervisor(root string, detach bool) error {
 	}
 	wrapper := "/usr/local/bin/agent-github-auth"
 	args := []string{"dispatcher", "--", executable, "supervisor-run", "--state", root}
+	// authorize already runs within the dedicated App session. Avoid
+	// wrapping it again and accumulating inherited Git configuration.
+	if os.Getenv("AGENT_GITHUB_PROFILE") != "" {
+		if err := supervisorIdentity(i); err != nil {
+			return err
+		}
+		wrapper = executable
+		args = []string{"supervisor-run", "--state", root}
+	}
 	if detach {
 		cmd := exec.Command(wrapper, append(args, "--detached-child")...)
 		cmd.Dir = i.Workspace

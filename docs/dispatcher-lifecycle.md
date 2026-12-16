@@ -73,6 +73,21 @@ The default state root is `/var/lib/agentic-dev/dispatcher-state/supervisor`; us
 
 Setup saves only a reusable owner-private configuration beside the supervisor root. It does not enroll a grant or start a worker. To change configuration, run setup again and review the old/new values before approving. Authorize uses a fresh finite expiry/task cap and a current remote comment lower bound, preserves retained journals, and refuses an already eligible grant on the same route. Both previews bind approval to the proposed values; a changed preview requires fresh approval. The displayed configuration is local only; do not put credentials in command arguments. This is source functionality until released; native setup and rebuild acceptance are still required.
 
+### Optional startup and reattachment
+
+To start the existing managed Supervisor automatically after Dev Container start or attachment, opt in once in the consumer's `devcontainer.json` container environment:
+
+```json
+"containerEnv": {
+  "AGENT_DISPATCHER_AUTOSTART": "1",
+  "AGENT_GITHUB_APP_STORAGE": "persistent"
+}
+```
+
+Use the dedicated owner-private state mount and configured Dispatcher App described in this guide. The default root is `/var/lib/agentic-dev/dispatcher-state/supervisor`; for a custom root set `AGENT_DISPATCHER_STATE_ROOT` to the same absolute path used for setup/authorization. Feature lifecycle hooks call the built-in `supervisor-autostart` as the non-root remote user. By default they do nothing. Opt-in does not create a grant or change its permissions. A successful first `authorize --approve` also requests startup for that configured root; an idle Supervisor can accept subsequent locally approved grants.
+
+The hook checks the mount, checkout and retained state, and uses the existing bounded detached startup/lock/handshake. Reattachment while the root is locked does not launch a second process. Clean EXITED state can restart without a new grant; expired or revoked grants remain retired. Missing mount, credential or other prerequisites are advisory startup diagnostics, not an IDE attachment failure. A retained STOP, stale ACTIVE/STARTING/HALTED or unresolved history never triggers automatic recovery, reset or retry. Use `supervisor-status` to investigate; follow the explicit recovery procedure below when necessary. These are standard start/attach hooks, not a shutdown hook or host daemon. A Docker stop/rebuild that kills the process without a recorded clean exit may still require recovery; native stop/rebuild behavior must be verified before claiming unattended normal restart.
+
 For routine renewal of a resolved, retired grant without existing PR publication bindings (including a grant delegating new dynamic work items), use the local preview-and-approve operation. No policy copy, restart or remote access is required:
 
 ```sh

@@ -88,7 +88,9 @@ After updating, review the `.devcontainer-lock.json` diff and rebuild the Dev Co
 - minor: backward-compatible feature additions
 - major: breaking changes that require consumer changes
 
-Published exact versions are never overwritten.
+Choose the next version for the integrated release relative to the last published Feature, based on the compatibility of all changes since that release, not the number of PRs. Multiple PRs may share the same unpublished candidate; do not bump it for each PR unless the overall compatibility classification changes. Development identity is the exact source commit SHA and its CI evidence, not the metadata version alone. Finalize the next version before dispatching release. A development checkout may retain the last published metadata version until a release candidate is selected; it is not proof that the checkout matches the published artifact.
+
+Published exact versions are never overwritten. Do not publish intermediate versions merely to fill gaps.
 
 <a id="release-workflow"></a>
 
@@ -103,7 +105,7 @@ make test
 
 Feature 2.0.0 introduced the breaking Dispatcher policy contract (dedicated Claude configuration and explicit scanner, scoped auth purposes, no `max_turns`). The 2.1.0 source retains that contract while bundling the scanner and permitting omission of Claude configuration for validated command-only catalogs. See the [policy contract](dispatcher-pilot.md) and check the installed Feature before using 2.1.0 capabilities. Existing `agent-dev:1` references remain on the published 1.x series; adopting 2.x requires an explicit consumer Feature reference change after publication.
 
-For release-bearing changes, update the Feature version and merge only after `feature-ci` and `security` succeed. Publishing is performed by manually running `.github/workflows/release-feature.yml` from `main`.
+For release-bearing changes, merge only after `feature-ci` and `security` succeed. Set the next Feature version using the integrated-release policy above, and verify CI on the exact release source on `main` before manually running `.github/workflows/release-feature.yml`. The existing unpublished-version check must still pass; do not dispatch a source that retains an already published version.
 
 The release workflow uses pinned ORAS 1.3.0 and a successful complete tag listing from the existing GHCR package to establish that the exact version is unpublished. Missing/empty/malformed or failed listings stop release. Publishing uses the workflow-specific `GITHUB_TOKEN`. After publishing, it resolves the exact tag, checks manifest and Feature layer digests, reads back the packaged Feature metadata, the Dispatcher and Gitleaks binaries for both architectures, the scanner license/version and SHA256SUMS, and compares them to the built files. The job summary records the verified source commit, exact Feature version, OCI digests and the bundled file checksums only after all checks pass. Readback failure does not undo publication; investigate the published version and never blindly rerun it. This is release evidence, not a signed attestation.
 

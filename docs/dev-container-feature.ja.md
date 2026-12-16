@@ -88,7 +88,9 @@ devcontainer upgrade
 - minor: 後方互換な機能追加
 - major: 利用側の変更が必要な破壊的変更
 
-公開済みの特定バージョンは上書きしません。
+次のversionはPR数ではなく、前回公開版から統合リリースに含まれる変更全体の互換性で決めます。複数PRで同じ未公開候補を共有でき、互換性区分が変わらなければPRごとのbumpは不要です。開発中の識別はmetadata version単体ではなくexact source commit SHAとCI証跡を使用し、release実行前に次のversionを確定します。候補決定前の開発checkoutは前回公開版のmetadata versionを保持する場合がありますが、公開物と同一であることを意味しません。
+
+公開済みの特定バージョンは上書きしません。欠番を埋める目的だけの中間version公開は行いません。
 
 <a id="release-workflow"></a>
 
@@ -103,7 +105,7 @@ make test
 
 Feature 2.0.0はDispatcher policyの破壊的変更（専用Claude設定・明示scanner、用途別認証、`max_turns`廃止）を導入しました。2.1.0 sourceはそのcontractを維持しながらscannerを同梱し、検証済みcommand-only catalogで専用Claude設定を省略可能にします。[policy仕様](dispatcher-pilot.ja.md)を参照し、2.1.0の機能利用前に導入済みFeatureを確認します。既存の`agent-dev:1`参照は公開済み1.x系を維持し、2.xの採用には公開後にconsumerのFeature参照を明示的に変更します。
 
-リリース対象の変更ではFeatureのバージョンを更新し、`feature-ci`と`security`が成功してからマージします。公開は`main`から`.github/workflows/release-feature.yml`を手動実行します。
+リリース対象の変更は`feature-ci`と`security`が成功してからマージします。上記の統合リリース方針で次のFeature versionを確定し、`main`のexact release sourceのCI成功を確認してから`.github/workflows/release-feature.yml`を手動実行します。既存の未公開version検査は引き続き必須で、公開済みversionを保持したsourceでreleaseを実行しません。
 
 release workflowでは固定版ORAS 1.3.0で既存GHCR packageのtag一覧を完全取得し、exact versionの未公開を確認する。取得不能・空・不正・照会失敗は停止する。公開はworkflow固有の`GITHUB_TOKEN`を使う。公開後はexact tagを解決しmanifest・Feature layer digestを確認し、同梱Feature metadata・両architectureのDispatcher/Gitleaks binary・scanner license/version・SHA256SUMSをreadbackしてbuild済みfileと照合する。すべて一致した場合のみ元commit・exact Feature version・OCI digest・同梱fileのchecksumをjob summaryに記録する。readback失敗は公開を取り消さないため、公開済みversionを調査し無条件に再実行しない。署名付きattestationではなくrelease証跡である。
 

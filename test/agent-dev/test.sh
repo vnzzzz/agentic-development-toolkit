@@ -21,6 +21,38 @@ zip -v >/dev/null
 curl --version >/dev/null
 openssl version >/dev/null
 
+# Check the installed CLI before any App or mount is available.
+for command in setup authorize; do
+  if result=$(agent-dispatcher "$command" --interactive </dev/null 2>&1); then
+    echo "ERROR: redirected interactive approval succeeded" >&2
+    exit 1
+  fi
+  grep -Fq 'requires terminal input and output' <<<"$result"
+done
+if result=$(script -qec 'agent-dispatcher setup --interactive' /dev/null </dev/null); then
+  echo "ERROR: missing setup inputs accepted" >&2
+  exit 1
+fi
+grep -Fq -- '--issue NUMBER --author ACTOR_ID --base BRANCH' <<<"$result"
+if result=$(script -qec 'agent-dispatcher authorize --interactive' /dev/null </dev/null); then
+  echo "ERROR: missing authorization limits accepted" >&2
+  exit 1
+fi
+grep -Fq -- '--expires-at RFC3339' <<<"$result"
+# A relative environment root is invalid. An explicit root takes precedence.
+if result=$(AGENT_DISPATCHER_STATE_ROOT=relative script -qec 'agent-dispatcher setup --interactive --from-grant test' /dev/null </dev/null); then
+  exit 1
+fi
+grep -Fq 'invalid project arguments' <<<"$result"
+if result=$(AGENT_DISPATCHER_STATE_ROOT=relative script -qec 'agent-dispatcher setup --interactive --from-grant test --state /missing-test-mount/supervisor' /dev/null </dev/null); then
+  exit 1
+fi
+grep -Fq 'provision the dedicated state mount' <<<"$result"
+# The CI-built test executable is outside the distributed Feature.
+if [[ -f ./project-review.test ]]; then
+  ./project-review.test -test.v -test.run '^TestInteractiveProjectFirstTask$'
+fi
+
 # A root-only smoke test would miss the npm EACCES regression.
 if [[ $(id -u) -eq 0 ]]; then
   echo "ERROR: Feature integration tests must run as a non-root remote user." >&2

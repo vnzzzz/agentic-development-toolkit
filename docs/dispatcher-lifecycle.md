@@ -55,21 +55,21 @@ For initial managed setup, `policy-example supervisor` prints an intentionally e
 
 From the consumer checkout, provision the dedicated state mount (see below) and configure the Dispatcher App/key using the existing authentication guide. Provision a dedicated Claude home only if using agent profiles. The CLI uses the existing App wrapper automatically and copies no credentials. Every `setup` and `authorize` invocation, preview or approval, checks the dedicated mount, owner-private mode (0700) and checkout/App identity. Setup also checks the proposed configuration against the scanner and the App's effective repository permissions before saving it. Authorize repeats the scanner and remote GitHub preflight for the saved configuration and takes the latest existing comment as the lower bound. The Supervisor repeats scanner and App checks when it activates each grant.
 
-```sh
-# First use: choose the coordination Issue, coordinator actor ID and base.
-# Explicit development scope; omit write-path/max-items for read-only.
-agent-dispatcher setup --issue 42 --author 12345 --base main \
-  --claude-home /private/dispatcher-claude --write-path src/ \
-  --max-items 2 --publish-scope
-# Repeat the same command with --approve APPROVAL_SHA from the local preview.
-# Optional fixed validation profile: repeat --command-arg=/usr/bin/make
-# and --command-arg=validate; omit agent options for command-only use.
+For a first fixed check, replace the Issue number, coordinator’s numeric GitHub ID, branch and validation command. Review the scope and type `save`. Review the separate grant and type `authorize`. This example allows up to four tasks over two hours. Empty input, EOF or any other answer cancels.
 
-agent-dispatcher authorize --expires-at RFC3339 --max-tasks 16
-# Repeat with --approve APPROVAL_SHA; then start the Supervisor if needed.
+```sh
+agent-dispatcher setup --interactive --issue 42 --author 12345 --base main \
+  --command-arg=/usr/bin/make --command-arg=validate
+agent-dispatcher authorize --interactive --max-tasks 4 \
+  --expires-at "$(date -u -d '+2 hours' +%Y-%m-%dT%H:%M:%SZ)"
+agent-dispatcher summary
 ```
 
-The default state root is `/var/lib/agentic-dev/dispatcher-state/supervisor`; use `--state ROOT` on both commands for an existing root directly beneath its dedicated mount. To reuse an existing non-abandoned grant, use `setup --state ROOT --from-grant ID` and approve its preview instead of entering profiles again. Static PR bindings are not imported into reusable authorization. Advanced profile options remain available through the existing private policy workflow and import.
+`--interactive` requires terminal input and output. It selects `--state ROOT`, then `AGENT_DISPATCHER_STATE_ROOT`, then the default root. Confirmation repeats the checks and rejects a changed plan. If `summary` suggests starting the Supervisor, review and run the suggested command. Check live status on GitHub and submit a new [task](dispatcher-pilot.md) on the approved Issue.
+
+For scripts, omit `--interactive` and repeat each preview with the same arguments and `--approve APPROVAL_SHA` as before. Reuse the same absolute expiry. For development, replace the command arguments with `--claude-home /private/dispatcher-claude --write-path src/ --max-items 2 --publish-scope`. Omit write paths and item cap for read-only use.
+
+The default state root is `/var/lib/agentic-dev/dispatcher-state/supervisor`; in non-interactive mode, pass `--state ROOT` to both commands for a custom root directly beneath its dedicated mount. To reuse an existing non-abandoned grant, use `setup --state ROOT --from-grant ID` and approve its preview instead of entering profiles again. Static PR bindings are not imported into reusable authorization. Advanced profile options remain available through the existing private policy workflow and import.
 
 Setup saves only a reusable owner-private configuration beside the supervisor root. It does not enroll a grant or start a worker. To change configuration, run setup again and review the old/new values before approving. Authorize uses a fresh finite expiry/task cap and a current remote comment lower bound, preserves retained journals, and refuses an already eligible grant on the same route. Both previews bind approval to the proposed values; a changed preview requires fresh approval. The displayed configuration is local only; do not put credentials in command arguments. Verify native setup and rebuild in the consumer before adoption.
 
@@ -84,7 +84,7 @@ To start the existing managed Supervisor automatically after Dev Container start
 }
 ```
 
-Use the dedicated owner-private state mount and configured Dispatcher App described in this guide. The default root is `/var/lib/agentic-dev/dispatcher-state/supervisor`; for a custom root set `AGENT_DISPATCHER_STATE_ROOT` to the same absolute path used for setup/authorization. The Feature's `postStartCommand` and `postAttachCommand` call the built-in `supervisor-autostart` as the non-root remote user; without opt-in they do nothing. A separate consumer start hook is unnecessary. Opt-in does not create a grant or change its permissions. A successful `authorize --approve` on the same root also requests startup; a running Supervisor accepts subsequent locally approved grants without restart. Without opt-in, start it explicitly with `agent-dispatcher supervisor-start --state ROOT --detach`, where `ROOT` is the same absolute root used for setup/authorization (the default root above unless customized).
+Use the dedicated owner-private state mount and configured Dispatcher App described in this guide. The default root is `/var/lib/agentic-dev/dispatcher-state/supervisor`; for a custom root set `AGENT_DISPATCHER_STATE_ROOT` to the same absolute path used for setup/authorization. The Feature's `postStartCommand` and `postAttachCommand` call the built-in `supervisor-autostart` as the non-root remote user; without opt-in they do nothing. A separate consumer start hook is unnecessary. Opt-in does not create a grant or change its permissions. A successful `authorize` confirmation (interactive or with `--approve`) on the same root also requests startup; a running Supervisor accepts subsequent locally approved grants without restart. Without opt-in, start it explicitly with `agent-dispatcher supervisor-start --state ROOT --detach`, where `ROOT` is the same absolute root used for setup/authorization (the default root above unless customized).
 
 The hook checks the mount, checkout and retained state, and uses the existing bounded detached startup/lock/handshake. Reattachment while the root is locked does not launch a second process. Clean EXITED state can restart without a new grant; expired or revoked grants remain retired. Missing mount, credential or other prerequisites are advisory startup diagnostics, not an IDE attachment failure. From Feature 2.11.1, an opted-in hook can recover stale ACTIVE after an interrupted container run only when the existing container and root locks are acquired, retained history is resolved and there is no owner STOP. It records the previous lifecycle in the existing recovery audit, then requests ordinary authenticated startup without changing grants or replaying work. STOP, STARTING/HALTED, unresolved history and lock conflicts still require explicit investigation; manual startup is unchanged. These are standard start/attach hooks, not a shutdown hook or host daemon. Native stop/rebuild behavior must be verified before claiming unattended normal restart.
 

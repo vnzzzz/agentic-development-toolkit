@@ -97,9 +97,10 @@ func summaryRecoveryReason(reason string) string {
 // approximation (e.g. /dev/null). No terminal package or external process.
 func summaryTerminal(out io.Writer) bool {
 	f, ok := out.(*os.File)
-	if !ok || os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "" || os.Getenv("TERM") == "dumb" {
-		return false
-	}
+	return ok && os.Getenv("NO_COLOR") == "" && os.Getenv("TERM") != "" && os.Getenv("TERM") != "dumb" && dispatcherTTY(f)
+}
+
+func dispatcherTTY(f *os.File) bool {
 	var term syscall.Termios
 	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, f.Fd(), uintptr(syscall.TCGETS), uintptr(unsafe.Pointer(&term)))
 	return errno == 0

@@ -284,6 +284,13 @@ scanner_version=$("$scanner" version)
     (.stopped | not) and .lock == "idle"
     and all(.grants[]; (.authorization_gate_open | not))
   ' >/dev/null
+  git -C "$probe/work" init -q
+  mkdir "$probe/work/.cache"
+  printf data >"$probe/work/.cache/probe"
+  agent-dispatcher workspace --state "$root" --json | jq -e '
+    .lock == "idle" and any(.assets[]; .kind == "cache" and .bytes == 4)
+    and any(.assets[]; .kind == "worktree" and .usage == "anchor")
+  ' >/dev/null
 )
 
 export AGENT_GITHUB_API_URL=https://example.invalid

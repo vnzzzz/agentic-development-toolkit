@@ -93,7 +93,10 @@ func cli(args []string) error {
 		return nil
 	}
 	if len(args) == 0 {
-		return errors.New("usage: agent-dispatcher summary [--state ABS] [--json] [--plain] | setup|authorize --help | policy-example PROFILE | grant-renew --help | check-policy|init|start|run|status|inspect|stop|reconcile|supervisor-status --state ABS")
+		return errors.New("usage: agent-dispatcher summary|workspace [--state ABS] [--json] [--plain] | setup|authorize --help | policy-example PROFILE | grant-renew --help | check-policy|init|start|run|status|inspect|stop|reconcile|supervisor-status --state ABS")
+	}
+	if args[0] == "workspace" {
+		return workspaceCLI(args[1:], os.Stdout)
 	}
 	if args[0] == "summary" {
 		return summaryCLI(args[1:], os.Stdout)

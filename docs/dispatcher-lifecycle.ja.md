@@ -55,21 +55,21 @@ agent-dispatcher grant-add --state /absolute/supervisor --policy /private/next-p
 
 consumer checkoutで専用state mount（後述）と既存認証ガイドに沿ったDispatcher App/keyを準備する。agent profileを利用する場合のみ専用Claude homeも用意する。CLIは既存App wrapperを自動利用し、credentialのコピーは行わない。`setup`・`authorize` はpreview・承認の各実行で専用mount・owner専用mode（0700）・checkout/App identityを確認する。setupは保存前に提案構成をscannerとAppのrepository実効権限で検査する。authorizeは保存済み構成でscanner・remote GitHub preflightを再実行し、既存の最新commentを下限とする。Supervisorは各grantの有効化時にscanner・App検査を再実行する。
 
-```sh
-# 初回: coordination Issue、coordinator actor ID、baseを選択。
-# 開発範囲を明示。read-onlyならwrite-path/max-itemsを省略。
-agent-dispatcher setup --issue 42 --author 12345 --base main \
-  --claude-home /private/dispatcher-claude --write-path src/ \
-  --max-items 2 --publish-scope
-# local previewの --approve APPROVAL_SHA を追加して同じcommandを実行。
-# 固定検証profileは --command-arg=/usr/bin/make と
-# --command-arg=validate を指定。command-onlyならagent設定を省略。
+最初に固定コマンドで検証する例。Issue番号・指示者のGitHub数値ID・ブランチ・検証コマンドを自分の環境に合わせる。実行範囲を確認して `save` と入力し、次に期限と上限を含む認可内容を確認して `authorize` と入力する。例では2時間・最大4件。空行・入力終了・不一致ならキャンセルする。
 
-agent-dispatcher authorize --expires-at RFC3339 --max-tasks 16
-# --approve APPROVAL_SHA を追加して実行し、必要ならSupervisorを起動。
+```sh
+agent-dispatcher setup --interactive --issue 42 --author 12345 --base main \
+  --command-arg=/usr/bin/make --command-arg=validate
+agent-dispatcher authorize --interactive --max-tasks 4 \
+  --expires-at "$(date -u -d '+2 hours' +%Y-%m-%dT%H:%M:%SZ)"
+agent-dispatcher summary
 ```
 
-既定state rootは `/var/lib/agentic-dev/dispatcher-state/supervisor`。専用mount直下の既存rootには両commandで `--state ROOT` を指定する。既存の放棄されていないgrantは `setup --state ROOT --from-grant ID` でpreview・承認し、profileの再入力を省略できる。静的PR bindingは再利用認可へ取り込まない。高度なprofile設定は既存private policy手順とimportを利用できる。
+`--interactive` は入出力とも端末の場合にだけ使える。保存先は `--state ROOT`、`AGENT_DISPATCHER_STATE_ROOT`、標準rootの順に選ぶ。確認後に再検査し、内容が変われば拒否する。`summary` が起動を案内したら内容を確認して実行する。GitHubで稼働を確認し、認可されたIssueへ新しい[タスク](dispatcher-pilot.ja.md)を投稿する。
+
+スクリプトでは `--interactive` を付けず、従来通り各プレビューと同じ引数に `--approve APPROVAL_SHA` を加えて再実行する。期限は同じ絶対時刻を使う。開発用には固定コマンドの代わりに `--claude-home /private/dispatcher-claude --write-path src/ --max-items 2 --publish-scope` を指定できる。読み取り専用なら書込先と件数の指定を省く。
+
+既定state rootは `/var/lib/agentic-dev/dispatcher-state/supervisor`。非対話時に専用mount直下の独自rootを使う場合は両commandで `--state ROOT` を指定する。既存の放棄されていないgrantは `setup --state ROOT --from-grant ID` でpreview・承認し、profileの再入力を省略できる。静的PR bindingは再利用認可へ取り込まない。高度なprofile設定は既存private policy手順とimportを利用できる。
 
 setupはSupervisor rootの隣にowner専用の再利用設定だけを保存し、grant登録やworker起動は行わない。設定変更時は再度setupし、変更前後の値を確認して承認する。authorizeは新しい有限期限/task上限と最新remote comment下限を使用し、保持journalを維持する。同じrouteに有効grantがある場合は拒否する。両previewの承認は提案値に結び付き、変更時は再承認が必要。設定表示はlocalのみとし、command引数にcredentialを含めない。consumer適用前に実機setup・rebuildを検証する。
 
@@ -84,7 +84,7 @@ Dev Container起動・接続時に既存managed Supervisorを自動起動する�
 }
 ```
 
-本書の専用owner-private state mountと設定済みDispatcher Appを使用する。既定rootは `/var/lib/agentic-dev/dispatcher-state/supervisor`。独自rootではsetup/authorizeと同じ絶対pathを `AGENT_DISPATCHER_STATE_ROOT` に指定する。Featureの `postStartCommand`・`postAttachCommand` は非root remote userとして組み込み `supervisor-autostart` を呼び出し、opt-inなしでは何もしない。consumer側の別起動hookは不要。opt-inでgrantの作成や権限変更は行わない。同じrootでの `authorize --approve` 成功時も起動を要求し、稼働中Supervisorは後続のlocal承認済みgrantを再起動なしに受け付ける。opt-inなしでは `agent-dispatcher supervisor-start --state ROOT --detach` で明示起動する。`ROOT` はsetup/authorizeと同じ絶対path（独自設定しない場合は上記既定root）。
+本書の専用owner-private state mountと設定済みDispatcher Appを使用する。既定rootは `/var/lib/agentic-dev/dispatcher-state/supervisor`。独自rootではsetup/authorizeと同じ絶対pathを `AGENT_DISPATCHER_STATE_ROOT` に指定する。Featureの `postStartCommand`・`postAttachCommand` は非root remote userとして組み込み `supervisor-autostart` を呼び出し、opt-inなしでは何もしない。consumer側の別起動hookは不要。opt-inでgrantの作成や権限変更は行わない。同じrootでの `authorize` の承認成功時（対話式または `--approve`）も起動を要求し、稼働中Supervisorは後続のlocal承認済みgrantを再起動なしに受け付ける。opt-inなしでは `agent-dispatcher supervisor-start --state ROOT --detach` で明示起動する。`ROOT` はsetup/authorizeと同じ絶対path（独自設定しない場合は上記既定root）。
 
 hookはmount・checkout・保持stateを確認し、既存の限定detached startup/lock/handshakeを再利用する。root lock保持中の再接続は二重起動しない。clean EXITEDからはgrant再認可なしで再起動可能で、期限切れ・失効grantは退役状態を維持する。mount・credential等の不足は起動診断として表示しIDE接続を妨げない。Feature 2.11.1以降のopt-in済みhookは中断後の古いACTIVEについて、既存のcontainer/root lockを取得でき、保持履歴が解決済みでowner STOPがない場合に限り復旧できる。従来の復旧監査に以前のlifecycleを保持し、認可変更・タスク再実行なしに通常の認証付き起動を要求する。STOP、STARTING/HALTED、不明履歴、lock競合は引き続き明示確認が必要で、手動起動の動作は変えない。標準start/attach hookでありshutdown hookやhost daemonではない。通常再起動の無人化を保証する前に実機でstop/rebuildを検証する。
 

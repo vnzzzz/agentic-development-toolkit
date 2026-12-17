@@ -265,8 +265,17 @@ func projectIdentity() (string, string, int64, error) {
 }
 
 func projectCLI(command string, args []string) error {
+	return runProjectSteps(command, os.Stdin, os.Stdout, func(approval string) (map[string]any, error) {
+		return projectStep(command, args, approval)
+	})
+}
+
+// Only an interactive preview returns a plan. Re-enter the same checks after
+// the prompt so no lock is held while the owner reviews the proposed scope.
+func projectStep(command string, args []string, confirmation string) (map[string]any, error) {
 	fs := flag.NewFlagSet(command, flag.ContinueOnError)
-	root := fs.String("state", "/var/lib/agentic-dev/dispatcher-state/supervisor", "supervisor root directly below dedicated state mount")
+	interactive := fs.Bool("interactive", false, "review and confirm in a terminal without repeating the command")
+	root := fs.String("state", defaultSupervisorRoot, "supervisor root directly below dedicated state mount")
 	approve := fs.String("approve", "", "approval_sha256 from local preview")
 	var source, base, home, language, expiry *string
 	var issue, author *int64
@@ -290,32 +299,63 @@ func projectCLI(command string, args []string) error {
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return nil
+			return nil, nil
 		}
-		return err
+		return nil, err
 	}
-	if fs.NArg() != 0 || !filepath.IsAbs(*root) || filepath.Clean(*root) != *root {
-		return errors.New("invalid project arguments")
+	if *interactive {
+		explicitState, explicitApproval := false, false
+		fs.Visit(func(f *flag.Flag) {
+			explicitState = explicitState || f.Name == "state"
+			explicitApproval = explicitApproval || f.Name == "approve"
+		})
+		if explicitApproval {
+			return nil, errors.New("choose either --interactive or --approve")
+		}
+		if !dispatcherTTY(os.Stdin) || !dispatcherTTY(os.Stdout) {
+			return nil, errors.New("--interactive requires terminal input and output; omit it for a preview and use --approve separately")
+		}
+		if !explicitState && os.Getenv("AGENT_DISPATCHER_STATE_ROOT") != "" {
+			*root = os.Getenv("AGENT_DISPATCHER_STATE_ROOT")
+		}
+		*approve = confirmation
+		if command == "setup" && *source == "" {
+			if *issue < 1 || *author < 1 || *base == "" {
+				return nil, errors.New("provide --issue NUMBER --author ACTOR_ID --base BRANCH, or import with --from-grant ID")
+			}
+			if *home == "" && len(argv) == 0 {
+				return nil, errors.New("choose --claude-home DIR or provide a fixed check with --command-arg=/absolute/executable and one --command-arg per argument")
+			}
+		}
+		if command == "authorize" {
+			until, err := time.Parse(time.RFC3339, *expiry)
+			if err != nil || !time.Now().Before(until) || *tasks < 1 || *tasks > 32 {
+				return nil, errors.New("provide a future --expires-at RFC3339 and --max-tasks 1–32")
+			}
+		}
+	}
+	if fs.NArg() != 0 || *root == "/" || !filepath.IsAbs(*root) || filepath.Clean(*root) != *root {
+		return nil, errors.New("invalid project arguments")
 	}
 	parent := filepath.Dir(*root)
 	if err := canonicalDir(parent); err != nil {
-		return errors.New("provision the dedicated state mount with owner mode 0700 first")
+		return nil, errors.New("provision the dedicated state mount with owner mode 0700 first")
 	}
 	if err := exec.Command("/usr/bin/findmnt", "--mountpoint", parent, "--noheadings").Run(); err != nil {
-		return errors.New("state parent is not a mount point; configure a dedicated persistent volume")
+		return nil, errors.New("state parent is not a mount point; configure a dedicated persistent volume")
 	}
 	// Use the existing authenticated wrapper, never a separate credential path.
 	if os.Getenv("AGENT_GITHUB_PROFILE") == "" {
 		executable, err := os.Executable()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		wrapper := "/usr/local/bin/agent-github-auth"
-		return syscall.Exec(wrapper, append([]string{wrapper, "dispatcher", "--", executable, command}, args...), os.Environ())
+		return nil, syscall.Exec(wrapper, append([]string{wrapper, "dispatcher", "--", executable, command}, args...), os.Environ())
 	}
 	repo, workspace, publisher, err := projectIdentity()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	check := func(p Policy) (int64, error) {
 		if p.Repo != repo || p.Workspace != workspace || p.Publisher != publisher {
@@ -323,38 +363,47 @@ func projectCLI(command string, args []string) error {
 		}
 		return projectPreflight(p)
 	}
-	encoder := json.NewEncoder(os.Stdout)
-	encoder.SetIndent("", "  ")
+	preview := func(plan map[string]any) (map[string]any, error) {
+		if *interactive {
+			return plan, nil
+		}
+		encoder := json.NewEncoder(os.Stdout)
+		encoder.SetIndent("", "  ")
+		return nil, encoder.Encode(plan)
+	}
 	if command == "authorize" {
 		expires, err := time.Parse(time.RFC3339, *expiry)
 		if err != nil {
-			return errors.New("explicit RFC3339 expiry required")
+			return nil, errors.New("explicit RFC3339 expiry required")
 		}
 		plan, id, err := authorizeProject(*root, expires, *tasks, *approve, check)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if id != "" {
 			fmt.Println("GRANT_ID=" + id)
 			autoStartIfEnabled(*root)
-			return nil
+			if *interactive {
+				projectNext("summary", *root)
+			}
+			return nil, nil
 		}
-		return encoder.Encode(plan)
+		return preview(plan)
 	}
 	var p Policy
 	if *source != "" {
 		conflicting := false
 		fs.Visit(func(f *flag.Flag) {
-			if f.Name != "state" && f.Name != "approve" && f.Name != "from-grant" {
+			if f.Name != "state" && f.Name != "approve" && f.Name != "from-grant" && f.Name != "interactive" {
 				conflicting = true
 			}
 		})
 		if conflicting {
-			return errors.New("import cannot be combined with new scope options")
+			return nil, errors.New("import cannot be combined with new scope options")
 		}
 		_, grants, err := snapshotInventory(*root)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		for _, g := range grants {
 			if g.Policy.GrantID == *source && !g.Abandoned {
@@ -363,7 +412,7 @@ func projectCLI(command string, args []string) error {
 			}
 		}
 		if p.GrantID == "" {
-			return errors.New("select a known, non-abandoned source grant")
+			return nil, errors.New("select a known, non-abandoned source grant")
 		}
 	} else {
 		p = Policy{Version: 2, Repo: repo, Workspace: workspace, Publisher: publisher,
@@ -373,19 +422,19 @@ func projectCLI(command string, args []string) error {
 		if *home != "" {
 			claude, err := exec.LookPath("claude")
 			if err != nil {
-				return errors.New("Claude executable unavailable")
+				return nil, errors.New("Claude executable unavailable")
 			}
 			p.Claude, p.ClaudeConfigDir = claude, *home
 			p.Profiles["inspect"] = ExecutionProfile{Mode: "goal-readonly"}
 		}
 		if len(paths) != 0 {
 			if *home == "" || *maxItems < 1 {
-				return errors.New("development requires a dedicated Claude home and explicit work-item cap")
+				return nil, errors.New("development requires a dedicated Claude home and explicit work-item cap")
 			}
 			p.Profiles["develop"] = ExecutionProfile{Mode: "goal-development", WritePaths: paths}
 			p.DynamicWorkItems = &DynamicWorkItems{Base: *base, Profiles: []string{"develop"}, MaxItems: *maxItems}
 		} else if *maxItems != 0 {
-			return errors.New("work-item cap requires explicit write paths")
+			return nil, errors.New("work-item cap requires explicit write paths")
 		}
 		if len(argv) != 0 {
 			p.Profiles["check"] = ExecutionProfile{Mode: "command", Argv: argv}
@@ -393,18 +442,21 @@ func projectCLI(command string, args []string) error {
 	}
 	c, err := projectTemplate(*root, p)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := check(c.policy(time.Now().Add(time.Hour), 32, 1)); err != nil {
-		return err
+		return nil, err
 	}
 	plan, err := projectSetup(*root, p, *approve)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if *approve != "" {
 		fmt.Println("PROJECT_CONFIGURED; authorize separately")
-		return nil
+		if *interactive {
+			projectNext("authorize", *root)
+		}
+		return nil, nil
 	}
-	return encoder.Encode(plan)
+	return preview(plan)
 }

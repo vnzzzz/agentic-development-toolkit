@@ -86,4 +86,10 @@ jobs:
       - name: Install Dev Container CLI
         run: npm install --global @devcontainers/cli@0.88.0
       - name: Test agent-dev Feature
-        run: devcontainer features test -f agent-dev --remote-user vscode -i mcr.microsoft.com/devcontainers/base:bookworm .
+        run: |
+          set -Eeuo pipefail
+          probe="$GITHUB_WORKSPACE/test/agent-dev/project-review.test"
+          test ! -e "$probe"
+          trap 'rm -f "$probe"' EXIT
+          (cd src/agent-dev/dispatcher-go && CGO_ENABLED=0 GOTOOLCHAIN=local go test -c -o "$probe" ./cmd/agent-dispatcher)
+          devcontainer features test -f agent-dev --remote-user vscode -i mcr.microsoft.com/devcontainers/base:bookworm .

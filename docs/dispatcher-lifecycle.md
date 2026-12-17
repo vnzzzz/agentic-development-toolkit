@@ -140,6 +140,14 @@ For example, a consumer can add the following entry to its existing `mounts` arr
 
 After provisioning the mount, the operator verifies its ownership and mode (`0700`, remote UID), uses a fresh child path for `--state`, and sets `state_storage: "persistent"` in the private policy. The App storage mode is an independent choice. Verify the mount from the host; a path under `/var/lib/agentic-dev` alone is not evidence of persistence. Never mount over existing journals or move them implicitly.
 
+### Inspect project storage
+
+Run `agent-dispatcher workspace` with the same supervisor root as `summary` (optional `--state ROOT`, `--plain` or `--json`). It uses the registered Git anchor and local supervisor history. It never requests cleanup or contacts Docker or GitHub. The execution lock is a momentary observation. Git locks protect registrations. Journal states distinguish retained publications from unresolved or abandoned work. None proves that deletion is safe.
+
+Sizes are exclusive logical bytes per regular file path within the checkout and supervisor directory, excluding Git metadata, symlinks and unrecognized nested mounts. Task worktrees, stdout and file outputs, and top-level `.cache`, `.pytest_cache`, `.ruff_cache` and `.mypy_cache` directories have separate rows. Output presence does not verify a digest. Other Git registrations are listed without scanning (— / null). A concurrent change can invalidate the snapshot. Sibling setup files and host caches are outside these totals.
+
+A persistent declaration is intent. Check each path separately. `verify-remount` means a separate mount must be reused, `volatile` indicates memory storage, `at-risk` indicates the container root filesystem, and `unknown` lacks evidence. Linked checkouts also need the original Git metadata at compatible paths.
+
 ### Restart and reconciliation
 
 Detached start requires a positive polling window (maximum 24h); expiry and task cap still apply. A previously stopped, expired, exhausted or unresolved session cannot be detached-started. Reconciliation of pending/uncertain work remains a foreground Owner-review operation; do not reset journals. A clean idle session may be started again explicitly while the same immutable policy remains valid. A prior STARTING, ACTIVE or HALTED snapshot (including an abrupt container exit with a stale snapshot) is not proof of clean shutdown; detached restart is refused. Inspect and reconcile explicitly in foreground when appropriate, then establish a fresh bounded policy for another detached session. Do not edit or reset retained lifecycle evidence.

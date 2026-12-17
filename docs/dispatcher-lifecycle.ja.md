@@ -140,6 +140,14 @@ stateはworkspace外の信頼済みprivate filesystemに置き、rebuildをま�
 
 mount準備後にoperatorが所有者・mode（remote UID・0700）を確認し、その配下の新規pathを `--state` に、private policyの `state_storage` を `"persistent"` に設定する。App storageとは独立した選択である。hostから実mountを確認すること。`/var/lib/agentic-dev` 配下というだけでは永続性の証拠にならない。既存journalへの上書きmountや暗黙移行は禁止。
 
+### プロジェクトの保存先を確認する
+
+`summary` と同じ supervisor root で `agent-dispatcher workspace` を実行します（`--state ROOT`、`--plain`、`--json` を指定可能）。登録した Git の基点とローカルの supervisor 履歴を参照し、削除や Docker・GitHub への接続は行いません。実行ロックは確認時点の状態です。Git のロックは登録の保護を示します。履歴から公開済みの保持物、未解決、放棄済みを区別します。いずれも削除可否の判定には使えません。
+
+容量はチェックアウトと supervisor ディレクトリ内の通常ファイルの論理バイト数をパス単位で集計します。Git 管理情報、シンボリックリンク、対象外の入れ子マウントは除きます。タスクの worktree、標準出力・ファイル成果物、各 worktree 直下の `.cache`、`.pytest_cache`、`.ruff_cache`、`.mypy_cache` は親と重複しない別行です。成果物の存在だけを確認し、ダイジェストは検証しません。その他の Git 登録先は走査せず容量は — / null です。走査中の変更で結果が変わることがあります。隣接する設定ファイルやホストのキャッシュは集計外です。
+
+永続化の宣言とは別に、保存先ごとに再構築時の条件を確認します。`verify-remount` は同じマウントの再利用が必要、`volatile` はメモリ上、`at-risk` はコンテナのルートファイルシステム上、`unknown` は情報不足です。リンクした worktree の利用には元の Git 管理情報とパスの整合も必要です。
+
 ### 再開と照合復旧
 
 detached起動は正のpolling window（最大24h）を必須とし、期限・task上限も適用する。STOP済み、期限切れ、上限到達、不明workありのsessionはdetached起動不可。保留・不明workの照合はforegroundのOwner確認とし、journalをresetしない。clean idle sessionは固定policyが有効な間のみ明示再起動できる。既存STARTING/ACTIVE/HALTED snapshotはclean shutdownの証明ではなく、detached再開を拒否する。必要に応じforegroundで確認・reconcileし、新たなdetached sessionは新規限定policyで開始する。lifecycle証跡を編集/resetしない。

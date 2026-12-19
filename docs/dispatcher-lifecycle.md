@@ -53,6 +53,8 @@ For initial managed setup, `policy-example supervisor` prints an intentionally e
 
 ### Reusable project setup and authorization
 
+`setup --interactive`, `authorize --interactive`, `summary` and `workspace` require `agent-dev` 2.12.0 or later. Check the installed version with `agent-dispatcher --version` before using these examples.
+
 From the consumer checkout, provision the dedicated state mount (see below) and configure the Dispatcher App/key using the existing authentication guide. Provision a dedicated Claude home only if using agent profiles. The CLI uses the existing App wrapper automatically and copies no credentials. Every `setup` and `authorize` invocation, preview or approval, checks the dedicated mount, owner-private mode (0700) and checkout/App identity. Setup also checks the proposed configuration against the scanner and the App's effective repository permissions before saving it. Authorize repeats the scanner and remote GitHub preflight for the saved configuration and takes the latest existing comment as the lower bound. The Supervisor repeats scanner and App checks when it activates each grant.
 
 For a first fixed check, replace the Issue number, coordinator’s numeric GitHub ID, branch and validation command. Review the scope and type `save`. Review the separate grant and type `authorize`. This example allows up to four tasks over two hours. Empty input, EOF or any other answer cancels.

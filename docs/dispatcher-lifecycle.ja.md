@@ -53,6 +53,8 @@ agent-dispatcher grant-add --state /absolute/supervisor --policy /private/next-p
 
 ### 再利用可能なproject設定と認可
 
+`setup --interactive`、`authorize --interactive`、`summary`、`workspace` には `agent-dev` 2.12.0 以降が必要です。以下の例を使う前に `agent-dispatcher --version` で導入版を確認してください。
+
 consumer checkoutで専用state mount（後述）と既存認証ガイドに沿ったDispatcher App/keyを準備する。agent profileを利用する場合のみ専用Claude homeも用意する。CLIは既存App wrapperを自動利用し、credentialのコピーは行わない。`setup`・`authorize` はpreview・承認の各実行で専用mount・owner専用mode（0700）・checkout/App identityを確認する。setupは保存前に提案構成をscannerとAppのrepository実効権限で検査する。authorizeは保存済み構成でscanner・remote GitHub preflightを再実行し、既存の最新commentを下限とする。Supervisorは各grantの有効化時にscanner・App検査を再実行する。
 
 最初に固定コマンドで検証する例。Issue番号・指示者のGitHub数値ID・ブランチ・検証コマンドを自分の環境に合わせる。実行範囲を確認して `save` と入力し、次に期限と上限を含む認可内容を確認して `authorize` と入力する。例では2時間・最大4件。空行・入力終了・不一致ならキャンセルする。

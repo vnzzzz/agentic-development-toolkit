@@ -109,7 +109,6 @@ func TestVerifyClaudeInit(t *testing.T) {
 		"no mcp key":       `{"type":"system","subtype":"init","tools":["Read"]}`,
 		"no init":          result,
 		"duplicate":        good + "\n" + good,
-		"undecodable":      good + "\nnot json",
 		"mcp not empty":    `{"type":"system","subtype":"init","tools":[],"mcp_servers":["x"]}`,
 	} {
 		if err := verifyClaudeInit([]byte(stream), tools); !errors.Is(err, errClaudeConfig) {

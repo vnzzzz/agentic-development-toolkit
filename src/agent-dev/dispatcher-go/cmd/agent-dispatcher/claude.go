@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 )
 
@@ -16,12 +15,12 @@ func parseTerminal(data []byte) (Terminal, error) {
 	for i, line := range lines {
 		var e Terminal
 		if err := decodeJSON(line, &e); err != nil || e.Type == "" {
-			return terminal, errors.New("invalid event stream")
+			return terminal, claudeEventInvalid
 		}
 		if e.Type == "result" {
 			count++
 			if i != len(lines)-1 {
-				return terminal, errors.New("nonterminal result")
+				return terminal, claudeResultInvalid
 			}
 			terminal = e
 		}
@@ -32,7 +31,7 @@ func parseTerminal(data []byte) (Terminal, error) {
 	if count != 1 || terminal.Subtype != "success" || terminal.Error == nil || *terminal.Error ||
 		terminal.Turns < 1 ||
 		len(terminal.Result) > 16384 || strings.TrimSpace(terminal.Result) == "" {
-		return terminal, fmt.Errorf("invalid CLI result")
+		return terminal, claudeResultInvalid
 	}
 	return terminal, nil
 }
@@ -151,8 +150,10 @@ func verifyClaudeInit(data []byte, tools []string) error {
 				Source string `json:"source"`
 			} `json:"plugins"`
 		}
-		if decodeJSON(line, &e) != nil {
-			return errClaudeConfig
+		if decodeJSON(line, &e) != nil || e.Type == "" {
+			// Malformed events are distinct from a valid stream with missing
+			// or unexpected init evidence. Both block publication.
+			return claudeEventInvalid
 		}
 		if e.Type != "system" || e.Subtype != "init" {
 			continue
@@ -197,15 +198,21 @@ func executeClaude(ctx context.Context, p Policy, t Task, spec ExecutionProfile,
 		t.Prompt = "Local candidate path scope: " + string(scope) + "\n\n" + t.Prompt
 	}
 	args, err := claudeArgs(worker, t)
-	if err == nil {
-		var data []byte
-		data, err = runCommand(ctx, workerTimeout(ctx, p, t), 16<<20, p.Workspace, claudeEnv(env, p.ClaudeConfigDir), nil, p.Claude, args...)
-		if err == nil {
-			err = verifyClaudeInit(data, claudeToolList(args))
-		}
-		if err == nil {
-			result, err = parseTerminal(data)
-		}
+	if err != nil {
+		return result, err
 	}
-	return result, err
+	data, code, err := runCommandExit(ctx, workerTimeout(ctx, p, t), 16<<20, p.Workspace, claudeEnv(env, p.ClaudeConfigDir), nil, p.Claude, args...)
+	if errors.Is(err, errCommandStart) {
+		return result, claudeStartFailed
+	}
+	if err != nil {
+		return result, err
+	}
+	if code != 0 {
+		return result, claudeCLIExit
+	}
+	if err := verifyClaudeInit(data, claudeToolList(args)); err != nil {
+		return result, err
+	}
+	return parseTerminal(data)
 }

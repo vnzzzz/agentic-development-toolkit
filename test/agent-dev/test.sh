@@ -242,6 +242,8 @@ scanner_version=$("$scanner" version)
   agent-dispatcher grant-revoke --state "$root" --grant "$first"
   agent-dispatcher grant-revoke --state "$root" --grant "$second"
   check_terminal_summary 'No active authorization'
+  # Measure the existing fixture only. No extra sleep or timing threshold.
+  supervisor_start_ms=$(date +%s%3N)
   env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN \
     AGENT_GITHUB_PROFILE=dispatcher AGENT_GITHUB_REPOSITORY=example/repo \
     AGENT_GITHUB_BOT_ID=2 'AGENT_GITHUB_BOT_LOGIN=fixture[bot]' \
@@ -252,6 +254,7 @@ scanner_version=$("$scanner" version)
   ready=0
   for _ in $(seq 1 100); do
     if [[ -f "$root/daemon.json" ]] && jq -e '.phase == "ACTIVE"' "$root/daemon.json" >/dev/null; then
+      supervisor_ready_ms=$(date +%s%3N)
       ready=1
       break
     fi
@@ -279,6 +282,11 @@ scanner_version=$("$scanner" version)
     and .lifecycle.transport.attempts == 0
     and all(.grants[]; .reserved == 0 and (.authorization_gate_open | not))
   ' >/dev/null
+  jq -ce --argjson ready_ms "$((supervisor_ready_ms - supervisor_start_ms))" '
+    select(.phase == "EXITED" and .dispatcher_resources != null and .transport.attempts == 0)
+    | {fixture: "revoked-grants", ready_observed_ms: $ready_ms, started_at, ended_at,
+       dispatcher_resources, wrapper_attempts: .transport.attempts}
+  ' "$root/daemon.json"
   check_terminal_summary 'Recovery needs review'
   agent-dispatcher supervisor-recover --state "$root"
   agent-dispatcher supervisor-status --state "$root" | jq -e '

@@ -45,3 +45,9 @@ result完了は後続taskの自動scheduleではない。queue受理は既存の
 Toolkitの提供側は、runtime非依存の結合fixtureと、公開Feature・実認証App伝送を使った代表的な実Dev Container検証により受入を行う。例外系には再現可能な障害注入を用い、利用projectでの実障害を提供側受入の前提にしない。通常のOwner操作数とresource挙動を測定し、wrapper実行回数と内部HTTP request・token操作数を区別する。未検証条件と測定限界は担当Issueに記録する。
 
 利用側はproject固有の設定・profile・data依存の検証を別途行う。十分検証済みの提供側Issueのcloseを特定consumerの導入に依存させない。汎用的な欠陥はprivate projectの証跡を公開せず提供側へ還元する。
+
+### Dispatcher の負荷を測る
+
+- Toolkit の開発環境で `make test` を実行する。`revoked-grants` 行は、失効済み grant 2 件で導入済み Supervisor を測った結果。起動確認時間には起動と検出（100 ms 間隔の確認と処理時間）を含む。CPU とピーク RSS は終了処理を含む短時間の親プロセスだけが対象で、子プロセスは含まない。定常待機時の負荷はこの値から推定しない。
+- 定常待機は有効な grant がない場合と、認可済み 1 件でタスクがない場合を同じ長さで比較する。grant 数、観測時間、アーキテクチャ、版を記録し、前後で同じ Supervisor PID に対して `ps -p PID -o etimes,time,rss` を実行する。CPU 時間は秒単位、RSS は瞬時値。コンテナ統計には無関係の処理も含まれる。通信の累計は独立した検証環境の正常終了後に lifecycle で確認する。単位はラッパーの試行回数で、バイト数や HTTP リクエスト数とは異なる。共有 Supervisor は止めない。
+- 認可済みタスクは ID と入力 SHA で結果を照合する。GitHub の両コメントの作成時刻の差と、ローカル記録の `execution.wall_ms`（作業ツリー確認を含むアダプター実行時間）を比較する。差分にはポーリング待ち・準備・公開が含まれ、単一工程には帰属できない。`workspace --json` の論理容量とディスク使用量、CI の工程時間とローカルの実行時間も区別する。

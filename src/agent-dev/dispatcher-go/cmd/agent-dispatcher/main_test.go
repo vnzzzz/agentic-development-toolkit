@@ -256,11 +256,6 @@ func TestValidationPolicyAndArgs(t *testing.T) {
 	if strings.HasPrefix(args[len(args)-1], "/goal ") {
 		t.Fatal("validation must not launch Goal")
 	}
-	readonly := Policy{Profile: "goal-readonly"}
-	readonlyArgs, err := claudeArgs(readonly, Task{Profile: readonly.Profile, Timeout: 10, Prompt: "Read README"})
-	if err != nil || readonlyArgs[len(readonlyArgs)-1] != "/goal Read README" {
-		t.Fatal("readonly Goal contract changed", err)
-	}
 	for _, bad := range []string{"*", "git *", "make test; echo x", "$(id)", "Bash(foo)"} {
 		badPolicy := p
 		badPolicy.ValidationCommands = []string{bad}

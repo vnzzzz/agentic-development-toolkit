@@ -75,6 +75,8 @@ func (w *revocationNoticeWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+var errCommandStart = errors.New("command start failed")
+
 // A normal nonzero exit is evidence, not an ambiguous timeout or signal.
 func runCommandExit(parent context.Context, timeout time.Duration, limit int, dir string, env []string, input []byte, path string, args ...string) ([]byte, int, error) {
 	return runCommandExitWithNotice(parent, timeout, limit, dir, env, input, path, nil, args...)
@@ -112,7 +114,7 @@ func runCommandExitWithNotice(parent context.Context, timeout time.Duration, lim
 		cmd.Stderr = &revocationNoticeWriter{out: os.Stderr, onNotice: onNotice, tail: "\n"}
 	}
 	if err := cmd.Start(); err != nil {
-		return nil, -1, errors.New("command start failed")
+		return nil, -1, errCommandStart
 	}
 	_ = writer.Close()
 	copied := make(chan error, 1)

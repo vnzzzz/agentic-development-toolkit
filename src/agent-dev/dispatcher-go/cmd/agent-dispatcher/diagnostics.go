@@ -15,6 +15,25 @@ type TaskFailure struct {
 	ElapsedMS int64  `json:"elapsed_ms"`
 }
 
+type claudeFailure string
+
+const (
+	claudeStartFailed   claudeFailure = "CLAUDE_START_FAILED"
+	claudeCLIExit       claudeFailure = "CLAUDE_CLI_EXIT"
+	claudeEventInvalid  claudeFailure = "CLAUDE_EVENT_INVALID"
+	claudeResultInvalid claudeFailure = "CLAUDE_RESULT_INVALID"
+)
+
+func (e claudeFailure) Error() string { return string(e) }
+
+func (e claudeFailure) valid() bool {
+	switch e {
+	case claudeStartFailed, claudeCLIExit, claudeEventInvalid, claudeResultInvalid:
+		return true
+	}
+	return false
+}
+
 type advanceFailure string
 
 func (e advanceFailure) Error() string { return string(e) }
@@ -28,6 +47,7 @@ func classifyTaskFailure(stage string, err, ctxErr error, elapsed time.Duration)
 	if errors.As(err, &step) {
 		stage = string(step)
 	}
+	var claude claudeFailure
 	reason := "FAILED"
 	switch {
 	case errors.Is(ctxErr, context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
@@ -40,6 +60,8 @@ func classifyTaskFailure(stage string, err, ctxErr error, elapsed time.Duration)
 		reason = "CODEX_WORKSPACE_UNVERIFIED"
 	case errors.Is(err, errClaudeConfig):
 		reason = "CLAUDE_CONFIG_UNEXPECTED"
+	case stage == "EXECUTE" && errors.As(err, &claude) && claude.valid():
+		reason = string(claude)
 	case errors.Is(err, errResultConflict):
 		reason = "IDENTITY_CONFLICT"
 	case errors.Is(err, errResultAbsent):
@@ -94,6 +116,9 @@ func validTaskFailure(r Record) bool {
 		}
 	default:
 		return false
+	}
+	if f.Stage == "EXECUTE" && claudeFailure(f.Reason).valid() {
+		return true
 	}
 	if f.Stage == "PR_ADVANCE" && validAdvanceReason(f.Reason) {
 		return true

@@ -109,6 +109,8 @@ live status、heartbeat、pollingと失敗時の扱いは[Dispatcherの起動と
 
 実行後、adapterは要求tool、MCP serverなし、CLIがbuiltinと報告したpluginのみを含むinit eventを1回要求する。欠損・想定外の証跡は `CLAUDE_CONFIG_UNEXPECTED` として公開を停止する。version依存の観測であり、plugin実行防止・由来証明・OS sandboxではない。CLIのplugin優先順位は独立に証明していない。[PR #72の証跡](https://github.com/vnzzzz/agentic-development-toolkit/pull/72) は最終cloud connector flagの実効性を証明せず、独立したraw init/terminal記録もない。関連変更後は全実効設定を実機で再確認する。正確なCLI組立てとplugin判定は[adapter実装](../src/agent-dev/dispatcher-go/cmd/agent-dispatcher)を正本とする。
 
+Claude の実行失敗はローカル journal の理由コード、または live status の `EXECUTE_` に続く同じコードで確認する。`CLAUDE_START_FAILED` は起動失敗、`CLAUDE_CLI_EXIT` は通常終了時の非ゼロ終了コード、`CLAUDE_EVENT_INVALID` はイベント形式不正、`CLAUDE_RESULT_INVALID` は終端結果の欠落・位置不正・内容不正を示す。認証や利用上限が原因かどうかは判定できない。原因不明時は `FAILED` を維持する。実行は引き続き不確定として扱い、復旧には Owner の判断が必要となる。
+
 **送信前secret scan。** 検出はGitleaks内蔵の既定ruleへ委譲し、Dispatcherはsecret検出を実装しない。Feature 2.1.0以降は固定版公式scannerを `/usr/local/lib/agent-dev/gitleaks` に同梱する（[Feature build・release](dev-container-feature.ja.md#release-workflow)参照）。`secret_scanner` 省略時は同梱版を使い、同じversionの信頼済み絶対executableも明示指定できる。fallbackは行わない。scanごとに固定versionと実行時生成の陽性対照を検証する。repository設定、baseline、ignore file、path allowlist、inline allow commentは検出を抑止できない。CLI flag、隔離環境、一時fileの実装は[secretscan.go](../src/agent-dev/dispatcher-go/cmd/agent-dispatcher/secretscan.go)を正本とする。
 
 対応する最初のremote変更の直前に検査する対象: (1) POSTされる結果/comment本文そのもの（POST前に再検査、recoveryを含む）、(2) 同じtaskが候補をpushする場合、そのcommit object、変更path一覧、単一commit差分（`base..candidate`、push対象SHAに束縛）の新規・変更blob全て。pushは結果POSTより前に起きるため、両方をpush前にscanする。対象外: 履歴、削除内容、local DB/CAS/PDF store、credential path、固定語彙のstatus comment、reaction。

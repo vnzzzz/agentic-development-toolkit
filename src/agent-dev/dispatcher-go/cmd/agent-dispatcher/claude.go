@@ -46,7 +46,9 @@ func claudeArgs(p Policy, t Task) ([]string, error) {
 	}
 	tools := "Read"
 	allowed := []string{"Read"}
-	prompt := "/goal " + t.Prompt
+	// Goal loops require hooks, which are disabled for every worker profile.
+	prompt := "Use only Read to inspect files in this workspace. Do not modify files or run commands. " +
+		"Report findings and any blockers, then stop.\n\nTask:\n" + t.Prompt
 	if t.Profile == "goal-validation" || t.Profile == "goal-development" {
 		tools = "Read,Glob,Grep"
 		allowed = append(allowed, "Glob", "Grep")

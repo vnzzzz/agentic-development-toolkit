@@ -50,7 +50,8 @@ fi
 grep -Fq 'provision the dedicated state mount' <<<"$result"
 # The CI-built test executable is outside the distributed Feature.
 if [[ -f ./project-review.test ]]; then
-  ./project-review.test -test.v -test.run '^TestInteractiveProjectFirstTask$'
+  claude --version
+  AGENT_DEV_TEST_CLAUDE=1 ./project-review.test -test.v -test.run '^Test(InteractiveProjectFirstTask|InstalledClaudeReadonly)$'
 fi
 
 # A root-only smoke test would miss the npm EACCES regression.

@@ -53,7 +53,16 @@ agent-dispatcher grant-add --state /absolute/supervisor --policy /private/next-p
 
 ### 再利用可能なproject設定と認可
 
-`setup --interactive`、`authorize --interactive`、`summary`、`workspace` には `agent-dev` 2.12.0 以降が必要です。以下の例を使う前に `agent-dispatcher --version` で導入版を確認してください。
+`setup --interactive`、`authorize --interactive`、`summary`、`workspace` には `agent-dev` 2.12.0 以降が必要です。以下の例を使う前に `agent-dispatcher --version` で導入版を確認してください。各版の機能は、その版が公開され導入された後に利用できます。
+
+| 機能 | 対応版 |
+| --- | --- |
+| `setup --interactive`、`authorize --interactive`、`summary`、全パスを一覧する `workspace`、`--json` の出力 | 2.12.0 |
+| `workspace` の集約した通常表示と、パスごとの一覧を示す `--details`（[プロジェクトの保存先を確認する](#プロジェクトの保存先を確認する)） | 2.13.0 |
+| `supervisor-status`・`summary` の `lifecycle.halt_cause`、`halt_review`、`lifecycle.transport.last_failure_at`（[停止原因](#稼働状態付き限定session)） | 2.13.0 |
+| 対話確認での解決済みargvの表示、`setup`・`authorize` での同じIssueの有効grantの案内 | 2.13.0 |
+
+2.13.0の追加機能は、自動復旧、再試行、認可範囲を変えません。
 
 consumer checkoutで専用state mount（後述）と既存認証ガイドに沿ったDispatcher App/keyを準備する。agent profileを利用する場合のみ専用Claude homeも用意する。CLIは既存App wrapperを自動利用し、credentialのコピーは行わない。`setup`・`authorize` はpreview・承認の各実行で専用mount・owner専用mode（0700）・checkout/App identityを確認する。setupは保存前に提案構成をscannerとAppのrepository実効権限で検査する。authorizeは保存済み構成でscanner・remote GitHub preflightを再実行し、既存の最新commentを下限とする。Supervisorは各grantの有効化時にscanner・App検査を再実行する。
 
@@ -75,7 +84,7 @@ agent-dispatcher summary
 
 setupはSupervisor rootの隣にowner専用の再利用設定だけを保存し、grant登録やworker起動は行わない。設定変更時は再度setupし、変更前後の値を確認して承認する。authorizeは新しい有限期限/task上限と最新remote comment下限を使用し、保持journalを維持する。同じrouteに有効grantがある場合は拒否する。両previewの承認は提案値に結び付き、変更時は再承認が必要。設定表示はlocalのみとし、command引数にcredentialを含めない。consumer適用前に実機setup・rebuildを検証する。
 
-対話確認では、`agent-dev` 2.12.0 はprofile名だけを表示する。argvは出力されたplan JSONで確認する。以下は2.12.0より後の変更で追加した表示で、2.12.0には無い。本書では特定のrelease版に結び付けていないため、利用前に導入版のrelease noteを確認する。確認画面では、workerと同じ解決処理で各実行可能な直接commandを表示する。表示するのは実行ファイル、引数1つを1要素とするJSON配列のargv（shellなし）、およびその選択の結果に記録される `argv_sha256` である（file artifact slotはtaskごとに置換されるため、digestは表示しない）。named variantは各variantの完全なargvを表示する。variant名はsuffixを選ぶだけで、引数としては渡されない。最終行にはIssue statusでの公開範囲を示す。`publish_scope` 有効時はprofile名・mode・上限・variant名を公開し、実行ファイルとargvは公開しない。setupがcommandを拒否した場合は、profile名と直し方を表示する。絶対パスの実行ファイル（例: `command -v make` の出力）を最初の `--command-arg` に、各引数をそれぞれ別の `--command-arg` に指定する。修正後は再度setupする。修正前のpreviewへの承認では保存できない。
+対話確認では、`agent-dev` 2.12.0 はprofile名だけを表示する。argvは出力されたplan JSONで確認する。2.13.0以降の確認画面では、workerと同じ解決処理で各実行可能な直接commandを表示する。表示するのは実行ファイル、引数1つを1要素とするJSON配列のargv（shellなし）、およびその選択の結果に記録される `argv_sha256` である（file artifact slotはtaskごとに置換されるため、digestは表示しない）。named variantは各variantの完全なargvを表示する。variant名はsuffixを選ぶだけで、引数としては渡されない。最終行にはIssue statusでの公開範囲を示す。`publish_scope` 有効時はprofile名・mode・上限・variant名を公開し、実行ファイルとargvは公開しない。setupがcommandを拒否した場合は、profile名と直し方を表示する。絶対パスの実行ファイル（例: `command -v make` の出力）を最初の `--command-arg` に、各引数をそれぞれ別の `--command-arg` に指定する。修正後は再度setupする。修正前のpreviewへの承認では保存できない。
 
 #### 稼働中に別のgrantを追加する
 
@@ -96,7 +105,7 @@ setupはSupervisor rootの隣にowner専用の再利用設定だけを保存し�
 | 通常 | 2（`setup`、`authorize`） | 2（`save`、`authorize`） | 4 |
 | 最初の `setup` が、実行ファイルと引数を1つの `--command-arg` にしたため拒否された場合 | 3（拒否された `setup`、修正後の `setup`、`authorize`） | 2 | 5 |
 
-拒否時は何も保存されず、承認も不要。承認操作はどちらの経路も2回で、2.12.0と同じであり、2.12.0より後に追加したcommand表示によって減ってはいない。`TestProjectSecondGrantWhileFirstActive` は、CLIと同じsetup・authorize・確認の関数を呼んでこの回数を確認する。CLI process、terminal、App wrapper、remote preflightは実行せず、2.12.0も実行していない。2.12.0の回数は、文書化された2段階の確認（`save` の後に `authorize`）からの推定であり、実測ではない。
+拒否時は何も保存されず、承認も不要。承認操作はどちらの経路も2回で、2.12.0と同じであり、2.13.0で追加したcommand表示によって減ってはいない。`TestProjectSecondGrantWhileFirstActive` は、CLIと同じsetup・authorize・確認の関数を呼んでこの回数を確認する。CLI process、terminal、App wrapper、remote preflightは実行せず、2.12.0も実行していない。2.12.0の回数は、文書化された2段階の確認（`save` の後に `authorize`）からの推定であり、実測ではない。
 
 通常経路:
 
@@ -107,7 +116,7 @@ agent-dispatcher authorize --interactive --max-tasks 4 \
   --expires-at "$(date -u -d '+2 hours' +%Y-%m-%dT%H:%M:%SZ)"
 ```
 
-setupが置き換えるのは保存済み設定で、grantではない。後で最初のIssueを再度認可する場合は、そのIssueで再度setupする。Issueに有効grantがある場合は、`save` の前にsetup確認でその旨を表示する。authorizeのerrorは、そのgrant ID、何も変更していないこと、選択肢（期限・task上限を待つ、別Issueでsetupする、Ownerがgrantを終了させると判断した場合に限り手動で取消す）を示す。表示する `grant-revoke` commandでは、state rootを1つのshell引数として引用する。rootに制御文字が含まれる場合はcommandを省き、grant IDと選択肢は残す。Dispatcherがgrantを自動で取消すことはない。この判定は緩めない。
+setupが置き換えるのは保存済み設定で、grantではない。後で最初のIssueを再度認可する場合は、そのIssueで再度setupする。同じIssueの有効grantを `authorize` が拒否するのは2.12.0以降で、以下の案内は2.13.0で追加した。Issueに有効grantがある場合は、`save` の前にsetup確認でその旨を表示する。authorizeのerrorは、そのgrant ID、何も変更していないこと、選択肢（期限・task上限を待つ、別Issueでsetupする、Ownerがgrantを終了させると判断した場合に限り手動で取消す）を示す。表示する `grant-revoke` commandでは、state rootを1つのshell引数として引用する。rootに制御文字が含まれる場合はcommandを省き、grant IDと選択肢は残す。Dispatcherがgrantを自動で取消すことはない。この判定は緩めない。
 
 高度なprivate policyの場合:
 
@@ -193,6 +202,8 @@ mount準備後にoperatorが所有者・mode（remote UID・0700）を確認し�
 
 通常表示は先頭にチェックアウトと state の場所・容量・再構築条件に加え、チェックアウト自身の Git の状態を示し（`locked` / `prunable` も隠れません）、続けて管理下の worktree、成果物、cache、Git 登録のみをまとめます。各まとまりには件数、既知の容量（整数バイトで合算後に KiB、MiB などで表示）、容量不明の件数を示し、既知の `0 B` と不明を混同しません。用途、Git の状態、再構築条件は値ごとに件数を示すため、未解決、放棄済み、Git の `locked` / `prunable`、再構築時の注意は集約後も区別され、行数はパスの件数に比例しません。`--details` は従来どおり各パスの正確なバイト数（未計測は —）と状態を一覧します。両方の表示が `--plain`、`NO_COLOR`、リダイレクトに対応します。`--json` の出力は `--details` の有無で変わらず、装飾や案内文を含みません。
 
+2.12.0 の `workspace` は常に各パスを一覧し、`--details` はありません。集約した通常表示と、その一覧を保つ `--details` は 2.13.0 で追加しました。`--json` の出力はどちらの版でも同じです。
+
 永続化の宣言とは別に、保存先ごとに再構築時の条件を確認します。`verify-remount` は同じマウントの再利用が必要、`volatile` はメモリ上、`at-risk` はコンテナのルートファイルシステム上、`unknown` は情報不足です。リンクした worktree の利用には元の Git 管理情報とパスの整合も必要です。
 
 ### 再開と照合復旧
@@ -223,6 +234,8 @@ idle pollでもtask/resultのimmutable履歴を照合してから実行を許可
 
 GET wrapperの各呼出しは `DEADLINE`・`CLI_EXIT`・`PROCESS_UNCERTAIN` の場合に1秒後1回だけ再試行する。上記の拡張読取復帰の対象は分類済みのGET `DEADLINE` のみ。GET `CLI_EXIT`（exit code 1を含む）はHTTP statusも一時障害も示さない。この1回の再試行後も失敗したqueue pollやtask再取得は既存の連続3回制限（local inventory読取失敗と共通）に数え、IDLE statusの更新前GETの失敗は即座に停止する。
 
-managed supervisorが停止した場合、localの `supervisor-status`（および `summary --json`）は `lifecycle.halt_cause` に固定codeのみを記録する。実行を終了させた段階 `stage`（例: `POLL`、`TASK_FETCH`、status PATCH前の `STATUS_READ`、`STATUS_WRITE`、`STATUS_IDENTITY`、`INVENTORY`、`HISTORY`、`TASK`、`STARTUP`）、理由 `reason`（`CLI_EXIT`・`DEADLINE` などの通信理由、または `FAILED` などの固定code）、判明している場合は `method`・`exit_code`・live statusの `status_phase` を含む。原因は実行を終了させたerrorから取る。再試行で復旧済みの失敗や終了処理中の最終status通知では上書きしない。帰属できないerrorは `UNCLASSIFIED`・`UNKNOWN` と明示し、旧versionのHALTED lifecycleには `halt_cause` がない。直近の通信失敗は別に `lifecycle.transport.last_failure` と `last_failure_at` で保持し、再試行で回復済みの場合もある。`halt_review` は確認事項の固定code（例: `CHECK_GITHUB_READ`、`CHECK_LIVE_STATUS`、`CHECK_LOCAL_STATE`、`CAUSE_NOT_RECORDED`）で、`summary` は既存の次の操作とともに原因・確認事項・直近の通信失敗を表示する。stderr、URL、引数、credential、task本文は記録せず、GitHub commentにも追加しない。正常終了では原因を記録しない。`supervisor-recover` は旧原因をrecovery監査に残し、現在のlifecycleから除く。原因は診断用であり、再試行・認可・STOP・失効・予約・実行・公開・自動復旧の意味は変えない。
+2.13.0以降、managed supervisorが停止した場合、localの `supervisor-status`（および `summary --json`）は `lifecycle.halt_cause` に固定codeのみを記録する。実行を終了させた段階 `stage`（例: `POLL`、`TASK_FETCH`、status PATCH前の `STATUS_READ`、`STATUS_WRITE`、`STATUS_IDENTITY`、`INVENTORY`、`HISTORY`、`TASK`、`STARTUP`）、理由 `reason`（`CLI_EXIT`・`DEADLINE` などの通信理由、または `FAILED` などの固定code）、判明している場合は `method`・`exit_code`・live statusの `status_phase` を含む。原因は実行を終了させたerrorから取る。再試行で復旧済みの失敗や終了処理中の最終status通知では上書きしない。帰属できないerrorは `UNCLASSIFIED`・`UNKNOWN` と明示する。旧versionが記録したHALTED lifecycleには `halt_cause` がなく、旧履歴や `last_failure` から原因を推測しない。直近の通信失敗は別に `lifecycle.transport.last_failure`（2.12.0にもある）と `last_failure_at`（2.13.0で追加）で保持し、再試行で回復済みの場合もある。`halt_review` は確認事項の固定code（例: `CHECK_GITHUB_READ`、`CHECK_LIVE_STATUS`、`CHECK_LOCAL_STATE`、`CAUSE_NOT_RECORDED`）で、`summary` は既存の次の操作とともに原因・確認事項・直近の通信失敗を表示する。stderr、URL、引数、credential、task本文は記録せず、GitHub commentにも追加しない。正常終了では原因を記録しない。`supervisor-recover` は旧原因をrecovery監査に残し、現在のlifecycleから除く。原因は診断用であり、再試行・認可・STOP・失効・予約・実行・公開・自動復旧の意味は変えない。
+
+既存の履歴はそのまま読み込めるため、保持する。2.13.0がこれらの診断情報を記録した後は、旧版の厳格な読込がlifecycleを拒否することがある。回避のために履歴を削除・編集せず、そのrootでは2.13.0以降を使う。
 
 task期限はstatus更新の実行と待機の双方に適用する。

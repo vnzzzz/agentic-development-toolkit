@@ -34,6 +34,9 @@ type workspaceChanges struct {
 	Staged    *int   `json:"staged"`
 	Unstaged  *int   `json:"unstaged"`
 	Untracked *int   `json:"untracked"`
+	// Paths left unmerged by a conflicting merge, cherry-pick or rebase. They
+	// are not also counted as unstaged.
+	Unmerged *int `json:"unmerged"`
 	// Ignored files are neither counted as changes nor preserved.
 	Ignored *int `json:"ignored"`
 
@@ -97,11 +100,11 @@ func inspectTaskWorktree(ctx context.Context, work, base string) workspaceChange
 	if err != nil {
 		return unverifiable
 	}
-	staged, unstaged, untracked, ignored, ok := countPorcelain(status)
+	staged, unstaged, untracked, ignored, unmerged, ok := countPorcelain(status)
 	if !ok {
 		return unverifiable
 	}
-	c := workspaceChanges{Staged: &staged, Unstaged: &unstaged, Untracked: &untracked, Ignored: &ignored}
+	c := workspaceChanges{Staged: &staged, Unstaged: &unstaged, Untracked: &untracked, Ignored: &ignored, Unmerged: &unmerged}
 	// Without a usable start commit the relation is unknown, never zero.
 	if shaRE.MatchString(base) {
 		if out, err := sessionGit(ctx, work, "rev-list", "--left-right", "--count", base+"...HEAD"); err == nil {
@@ -118,7 +121,7 @@ func inspectTaskWorktree(ctx context.Context, work, base string) workspaceChange
 		c.head = strings.TrimSpace(string(head))
 	}
 	switch {
-	case positive(c.Commits) || positive(c.Behind) || staged > 0 || unstaged > 0 || untracked > 0:
+	case positive(c.Commits) || positive(c.Behind) || staged > 0 || unstaged > 0 || untracked > 0 || unmerged > 0:
 		c.State = workspaceChangesRetained
 	case c.Commits != nil && c.Behind != nil:
 		c.State = workspaceNoChanges
@@ -131,9 +134,10 @@ func inspectTaskWorktree(ctx context.Context, work, base string) workspaceChange
 func positive(n *int) bool { return n != nil && *n > 0 }
 
 // Counts files per category from `status --porcelain=v1 -z`: a staged and an
-// unstaged edit of one file count in both; an unmerged path counts as
-// unstaged. A rename or copy record carries its origin as a second field.
-func countPorcelain(data []byte) (staged, unstaged, untracked, ignored int, ok bool) {
+// unstaged edit of one file count in both. An unmerged path (DD, AU, UD, UA,
+// DU, AA, UU) has no single staged or unstaged state and counts only as
+// unmerged. A rename or copy record carries its origin as a second field.
+func countPorcelain(data []byte) (staged, unstaged, untracked, ignored, unmerged int, ok bool) {
 	fields := strings.Split(string(data), "\x00")
 	for i := 0; i < len(fields); i++ {
 		f := fields[i]
@@ -141,7 +145,7 @@ func countPorcelain(data []byte) (staged, unstaged, untracked, ignored int, ok b
 			continue
 		}
 		if len(f) < 4 || f[2] != ' ' {
-			return 0, 0, 0, 0, false
+			return 0, 0, 0, 0, 0, false
 		}
 		x, y := f[0], f[1]
 		switch {
@@ -150,7 +154,7 @@ func countPorcelain(data []byte) (staged, unstaged, untracked, ignored int, ok b
 		case x == '!' && y == '!':
 			ignored++
 		case x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D'):
-			unstaged++
+			unmerged++
 		default:
 			if x != ' ' {
 				staged++
@@ -163,7 +167,7 @@ func countPorcelain(data []byte) (staged, unstaged, untracked, ignored int, ok b
 			}
 		}
 	}
-	return staged, unstaged, untracked, ignored, true
+	return staged, unstaged, untracked, ignored, unmerged, true
 }
 
 // What the Owner runs to keep unverified work, and what it cannot keep.
@@ -176,6 +180,14 @@ type preservationPlan struct {
 	restore []string
 	onto    string
 }
+
+// A patch must not depend on the Owner's Git configuration. Settings such as
+// diff.noprefix, diff.mnemonicPrefix, color.diff=always, diff.renames,
+// diff.external or diff.context=0 would otherwise produce a patch that
+// `git apply` cannot restore: no a/ and b/ prefixes, terminal escapes, copy
+// records, external output or zero-context hunks. Each explicit option
+// overrides its setting.
+const patchOptions = "--binary --no-ext-diff --no-textconv --no-color --no-renames --src-prefix=a/ --dst-prefix=b/ --unified=3"
 
 func count(n *int) int {
 	if n == nil {
@@ -204,7 +216,10 @@ func plural(n int, noun string) string {
 func (d *permissionDiagnosis) preservation() preservationPlan {
 	c := d.Workspace
 	var plan preservationPlan
-	if c.State != workspaceChangesRetained || strings.ContainsFunc(d.worktree, unicode.IsControl) {
+	// An unmerged index has no staged content to diff: `git diff --cached`
+	// reports the paths as unmerged and `git apply --index` could not restore
+	// them. No partial procedure is offered; the Owner inspects it by hand.
+	if c.State != workspaceChangesRetained || positive(c.Unmerged) || strings.ContainsFunc(d.worktree, unicode.IsControl) {
 		return plan
 	}
 	work := shellQuote(d.worktree)
@@ -224,7 +239,7 @@ func (d *permissionDiagnosis) preservation() preservationPlan {
 	ahead, behind := count(c.Commits), count(c.Behind)
 	steps := []string{`D=$(mktemp -d "${TMPDIR:-/tmp}/permission-denied-` + label + `.XXXXXX")`}
 	if positive(c.Staged) || ahead > 0 || behind > 0 {
-		steps = append(steps, git+" diff --cached --binary --no-ext-diff --no-textconv "+against+` > "$D/index.patch"`)
+		steps = append(steps, git+" diff --cached "+patchOptions+" "+against+` > "$D/index.patch"`)
 		what := "staged changes"
 		if related {
 			what = "committed and staged state"
@@ -233,7 +248,7 @@ func (d *permissionDiagnosis) preservation() preservationPlan {
 		plan.restore = append(plan.restore, "git apply --index index.patch")
 	}
 	if positive(c.Unstaged) {
-		steps = append(steps, git+` diff --binary --no-ext-diff --no-textconv > "$D/worktree.patch"`)
+		steps = append(steps, git+" diff "+patchOptions+` > "$D/worktree.patch"`)
 		plan.writes = append(plan.writes, "worktree.patch  index → worktree (unstaged changes)")
 		plan.restore = append(plan.restore, "git apply worktree.patch")
 	}
@@ -301,10 +316,17 @@ func writePermissionDiagnosis(b *strings.Builder, d *permissionDiagnosis, accent
 	if positive(c.Behind) {
 		counts += " · HEAD lacks " + plural(*c.Behind, "start commit")
 	}
+	if positive(c.Unmerged) {
+		counts += " · unmerged " + countText(c.Unmerged)
+	}
 	switch c.State {
 	case workspaceChangesRetained:
 		fmt.Fprintf(b, "  %s unverified changes retained — %s\n", accent("33", "Task worktree:"), counts)
-		if !details {
+		switch {
+		case positive(c.Unmerged):
+			fmt.Fprintln(b, "  The index has unmerged paths (a merge or cherry-pick conflict): manual review required.")
+			fmt.Fprintln(b, "  No preservation steps are offered. Inspect and copy the worktree yourself before any cleanup.")
+		case !details:
 			fmt.Fprintln(b, "  Preserve them before any cleanup: rerun summary with --details for read-only steps.")
 		}
 	case workspaceNoChanges:
@@ -341,7 +363,11 @@ func writePermissionDiagnosis(b *strings.Builder, d *permissionDiagnosis, accent
 	}
 	plan := d.preservation()
 	if len(plan.steps) == 0 {
-		if c.State == workspaceChangesRetained {
+		switch {
+		case positive(c.Unmerged):
+			fmt.Fprintf(b, "    Preserve      not offered: %s. A conflict cannot be restored from a patch.\n", plural(*c.Unmerged, "unmerged path"))
+			fmt.Fprintln(b, "                  Nothing here resolves it; inspect and copy the worktree yourself.")
+		case c.State == workspaceChangesRetained:
 			fmt.Fprintln(b, "    Preserve      steps unavailable; copy the worktree yourself before any cleanup")
 		}
 		return

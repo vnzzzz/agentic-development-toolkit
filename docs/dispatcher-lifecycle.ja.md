@@ -217,8 +217,8 @@ Claude Code CLIの終端eventに拒否されたtool要求が記録されてい�
 
 | 状態 | 意味 |
 | --- | --- |
-| `CHANGES_RETAINED` | HEADに開始commitにないcommitがある（`commits`）、HEADが開始commitのcommitを含まない（`behind`）、またはstaged・unstaged・untrackedのfileがある。indexとworktreeの両方で変更したfileは両方に数える。 |
-| `NO_CHANGES` | `commits`・`behind`・`staged`・`unstaged`・`untracked` がすべて判明し、すべて0。ignored fileは別に数え、変更とは見なさない。 |
+| `CHANGES_RETAINED` | HEADに開始commitにないcommitがある（`commits`）、HEADが開始commitのcommitを含まない（`behind`）、またはstaged・unstaged・untracked・unmerged（`unmerged`。merge、cherry-pick、rebaseの競合）のfileがある。indexとworktreeの両方で変更したfileは両方に数え、unmergedのpathはunmergedとしてだけ数える。 |
+| `NO_CHANGES` | `commits`・`behind`・`staged`・`unstaged`・`untracked`・`unmerged` がすべて判明し、すべて0。ignored fileは別に数え、変更とは見なさない。 |
 | `UNVERIFIABLE` | 実体のcheckoutではない（symlink、空directory、読めないGit metadata、timeout）、または件数が不明で、判明している件数に0でないものがない。不明な件数はJSONでは `null`、表示では `?` とし、`0` にしない。変更なしとは報告しない。 |
 | `WORKSPACE_MISSING` | 期待される場所にworktree directoryが存在しない。 |
 
@@ -231,9 +231,9 @@ Claude Code CLIの終端eventに拒否されたtool要求が記録されてい�
 - `untracked.list`、`untracked.tar`: ignoredでないuntracked file。
 - `commits.bundle`: HEADにあり開始commitにないcommit（`git bundle create START..HEAD`）。
 
-indexとworktreeを別の層にするのは、あるfileをstageした後でworktreeだけを元の内容へ戻した状態（`MM`）では、開始commitに対する1つのdiffが空になり、stageした内容が失われるためである。復元するには、開始commitのclean worktreeで `git apply --index index.patch`、続けて `git apply worktree.patch`（サイズ0のpatchは省く）を実行し、`untracked.tar` を展開する。bundleは `git bundle verify` で検証できる。連結したcommandは `mktemp` を含む最初の失敗で止まり、非0で終了し、すべての手順が成功した後にだけ `preserved in DIR` を表示する。失敗した実行は `TMPDIR` に不完全なdirectoryを残すことがあるため、使わない。containerを再構築する可能性がある場合は、`TMPDIR` ではなく永続的な場所を使う。
+indexとworktreeを別の層にするのは、あるfileをstageした後でworktreeだけを元の内容へ戻した状態（`MM`）では、開始commitに対する1つのdiffが空になり、stageした内容が失われるためである。commandはpatchの形式も固定する（`--no-color`、`a/`・`b/` の接頭辞、`--unified=3`、`--no-renames`、`--no-ext-diff`、`--no-textconv`）ため、`diff.noprefix`、`color.diff=always`、`diff.context=0` などのGit設定は、`git apply` が復元できる内容を変えない。復元するには、開始commitのclean worktreeで `git apply --index index.patch`、続けて `git apply worktree.patch`（サイズ0のpatchは省く）を実行し、`untracked.tar` を展開する。bundleは `git bundle verify` で検証できる。連結したcommandは `mktemp` を含む最初の失敗で止まり、非0で終了し、すべての手順が成功した後にだけ `preserved in DIR` を表示する。失敗した実行は `TMPDIR` に不完全なdirectoryを残すことがあるため、使わない。containerを再構築する可能性がある場合は、`TMPDIR` ではなく永続的な場所を使う。
 
-`commits` はHEADにあり開始commitにないcommitの数で、bundleに含めるのはそれだけである。HEADが開始commitより後ろにある（`behind` が正）場合、表示はHEADがそれらの開始commitを含まないことを示してHEADのidを出す。後ろへ戻っただけのHEADにはbundleする対象がないためbundleを提示せず、履歴が分岐している場合はHEAD自身のcommitだけをbundleする。patchは引き続き、開始commitを基準にしたindexとworktreeの内容を表す。使える開始commitがない場合（旧record、またはこのrepositoryでHEADと関係づけられないcommit）は、commit件数が不明になり、patchは `HEAD` と比較し、taskによるcommitは区別もbundleもできない。ignored file、`.git`、入れ子のrepositoryは保全しない。これらのfileはsecret scanされておらず未検証のため、共有前に確認する。
+`commits` はHEADにあり開始commitにないcommitの数で、bundleに含めるのはそれだけである。HEADが開始commitより後ろにある（`behind` が正）場合、表示はHEADがそれらの開始commitを含まないことを示してHEADのidを出す。後ろへ戻っただけのHEADにはbundleする対象がないためbundleを提示せず、履歴が分岐している場合はHEAD自身のcommitだけをbundleする。patchは引き続き、開始commitを基準にしたindexとworktreeの内容を表す。使える開始commitがない場合（旧record、またはこのrepositoryでHEADと関係づけられないcommit）は、commit件数が不明になり、patchは `HEAD` と比較し、taskによるcommitは区別もbundleもできない。ignored file、`.git`、入れ子のrepositoryは保全しない。indexにunmergedのpathがある場合、`summary` は `unmerged` を表示して手動確認が必要であることを示し、保全commandを表示しない。patchは競合を表現できず、Dispatcherは競合を解決も退避もしない。cleanupの前に、worktreeを自分で確認して複製する。これらのfileはsecret scanされておらず未検証のため、共有前に確認する。
 
 診断は何も解決しない。成功とは扱わず、taskの再実行・再試行、stage・commit・push、権限の拡張、grantの更新、別grantへの引き継ぎを行わない。受付停止は維持され、revoke後の `grant-abandon` を含む既存のOwner判断も変わらない。作業を続けるには、保全した変更を確認し、新しい認可の下で新しいtaskを投稿する。
 

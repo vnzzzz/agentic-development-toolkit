@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -841,7 +842,7 @@ func TestPermissionDenialPreservationWithoutUsableStartCommit(t *testing.T) {
 			}
 			plan := diag.preservation()
 			joined := strings.Join(plan.steps, "\n")
-			if strings.Contains(joined, "bundle create") || !strings.Contains(joined, "--cached --binary --no-ext-diff --no-textconv HEAD") {
+			if strings.Contains(joined, "bundle create") || !strings.Contains(joined, ` HEAD > "$D/index.patch"`) {
 				t.Fatal("procedure assumes a start commit", plan.steps)
 			}
 			text := d.summary(t, "--details")
@@ -860,12 +861,170 @@ func TestPermissionDenialPreservationWithoutUsableStartCommit(t *testing.T) {
 }
 
 func TestPermissionDenialCountsPorcelain(t *testing.T) {
-	data := "M  staged\x00 M unstaged\x00MM both\x00R  new\x00old\x00?? loose\x00?? other\x00!! ignored.log\x00UU conflict\x00A  added\x00"
-	staged, unstaged, untracked, ignored, ok := countPorcelain([]byte(data))
-	if !ok || staged != 4 || unstaged != 3 || untracked != 2 || ignored != 1 {
-		t.Fatal(staged, unstaged, untracked, ignored, ok)
+	data := "M  staged\x00 M unstaged\x00MM both\x00R  new\x00old\x00?? loose\x00?? other\x00!! ignored.log\x00UU conflict\x00DU gone\x00AA both-added\x00A  added\x00"
+	staged, unstaged, untracked, ignored, unmerged, ok := countPorcelain([]byte(data))
+	if !ok || staged != 4 || unstaged != 2 || untracked != 2 || ignored != 1 || unmerged != 3 {
+		t.Fatal(staged, unstaged, untracked, ignored, unmerged, ok)
 	}
-	if _, _, _, _, ok := countPorcelain([]byte("garbage")); ok {
+	if _, _, _, _, _, ok := countPorcelain([]byte("garbage")); ok {
 		t.Fatal("malformed status accepted")
 	}
+}
+
+func gitErr(t *testing.T, dir string, args ...string) error {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=Test", "-c", "user.email=test@example.invalid"}, args...)...)
+	_, err := cmd.CombinedOutput()
+	return err
+}
+
+// Raw bytes: a patch must not be trimmed before it is judged.
+func gitOutput(t *testing.T, dir string, args ...string) []byte {
+	t.Helper()
+	out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// A real conflicting merge or cherry-pick: HEAD gains a commit of its own and
+// the index then holds unmerged entries for README.md.
+func conflictedFixture(t *testing.T, operation string) *deniedTask {
+	t.Helper()
+	d := deniedFixture(t, "printf 'scratch\\n' > scratch.txt", deniedEntry("Bash"))
+	commit := func(content string) {
+		if err := os.WriteFile(filepath.Join(d.work, "README.md"), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, d.work, "add", "README.md")
+		runGit(t, d.work, "commit", "-qm", content)
+	}
+	commit("theirs\n")
+	theirs := runGit(t, d.work, "rev-parse", "HEAD")
+	runGit(t, d.work, "checkout", "-q", "--detach", d.head)
+	commit("ours\n")
+	args := map[string][]string{"cherry-pick": {"cherry-pick", theirs}, "merge": {"merge", "--no-edit", theirs}}[operation]
+	if gitErr(t, d.work, args...) == nil {
+		t.Fatal("fixture did not conflict")
+	}
+	if status := runGit(t, d.work, "status", "--porcelain"); !strings.Contains(status, "UU README.md") {
+		t.Fatal("index is not unmerged", status)
+	}
+	return d
+}
+
+// An unmerged index has no single staged content: a patch cannot represent
+// it and `git apply --index` could not restore it. No partial procedure is
+// offered; the display says that manual review is required and mutates nothing.
+func TestPermissionDenialConflictedWorktreeNeedsManualReview(t *testing.T) {
+	for _, operation := range []string{"cherry-pick", "merge"} {
+		t.Run(operation, func(t *testing.T) {
+			d := conflictedFixture(t, operation)
+			anchor := d.g.Policy.Workspace
+			// Why the guard is needed: Git itself does not put the conflict in a patch.
+			if cached := gitOutput(t, d.work, "--no-optional-locks", "diff", "--cached", "--no-color", d.head); !bytes.Contains(cached, []byte("* Unmerged path README.md")) {
+				t.Fatal("fixture does not show the limit of a patch", string(cached))
+			}
+			before := fileSnapshot(t, anchor, d.work)
+			diag, _ := d.diagnosis(t)
+			c := diag.Workspace
+			if c.State != workspaceChangesRetained || c.Unmerged == nil || *c.Unmerged != 1 || count(c.Unstaged) != 0 || count(c.Commits) != 1 {
+				t.Fatal("conflict not reported as retained and unmerged", c)
+			}
+			if plan := diag.preservation(); len(plan.steps) != 0 || len(plan.writes) != 0 {
+				t.Fatal("a patch procedure was offered for a conflict", plan)
+			}
+			text := d.summary(t)
+			for _, want := range []string{"untracked 1 · unmerged 1", "manual review required", "No preservation steps are offered."} {
+				if !strings.Contains(text, want) {
+					t.Fatalf("missing %q:\n%s", want, text)
+				}
+			}
+			if strings.Contains(text, "rerun summary with --details") {
+				t.Fatal("normal view promises steps that do not exist", text)
+			}
+			details := d.summary(t, "--details")
+			if !strings.Contains(details, "Preserve      not offered: 1 unmerged path.") || !strings.Contains(details, "Nothing here resolves it") {
+				t.Fatal("details do not explain the conflict", details)
+			}
+			for _, forbidden := range []string{"mktemp", "preserved in", "index.patch", "git apply", "bundle create"} {
+				if strings.Contains(details, forbidden) {
+					t.Fatal("details offer", forbidden, details)
+				}
+			}
+			var out bytes.Buffer
+			if err := summaryCLI([]string{"--state", d.root, "--json"}, &out); err != nil || !strings.Contains(out.String(), `"unmerged":1`) {
+				t.Fatal("JSON lost the unmerged count", err)
+			}
+			if after := fileSnapshot(t, anchor, d.work); !equalSnapshots(before, after) {
+				t.Fatal("diagnosing a conflict changed the worktree, index or repository")
+			}
+		})
+	}
+}
+
+// The patches must restore the same state whatever the Owner's Git settings
+// are. With these settings, ordinary `git diff` output carries terminal
+// escapes, has no a/ and b/ prefixes, records a copy or rename, calls an
+// external program and drops all context, and `git apply` cannot read it.
+func TestPermissionDenialPatchesIgnoreGitConfiguration(t *testing.T) {
+	d := layeredFixture(t)
+	anchor := d.g.Policy.Workspace
+	var lines []string
+	for i := 1; i <= 20; i++ {
+		lines = append(lines, fmt.Sprintf("line %d", i))
+	}
+	multi := strings.Join(lines, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(d.work, "multi.txt"), []byte(multi), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, d.work, "add", "multi.txt")
+	// Two distant unstaged hunks, and a staged rename whose content is also edited.
+	edited := strings.Replace(strings.Replace(multi, "line 3\n", "three\n", 1), "line 17\n", "seventeen\n", 1)
+	if err := os.WriteFile(filepath.Join(d.work, "multi.txt"), []byte(edited), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, d.work, "mv", "README.md", "README2.md")
+	for _, kv := range [][2]string{
+		{"diff.noprefix", "true"}, {"diff.mnemonicPrefix", "true"}, {"diff.srcPrefix", "X/"}, {"diff.dstPrefix", "Y/"},
+		{"color.ui", "always"}, {"color.diff", "always"}, {"diff.renames", "copies"}, {"diff.external", "/bin/false"},
+		{"diff.algorithm", "patience"}, {"diff.context", "0"}, {"diff.interHunkContext", "4"},
+	} {
+		runGit(t, anchor, "config", kv[0], kv[1])
+	}
+	if runGit(t, d.work, "config", "diff.noprefix") != "true" {
+		t.Fatal("configuration does not reach the task worktree")
+	}
+	diag, _ := d.diagnosis(t)
+	if counts(diag.Workspace)[1] == 0 || counts(diag.Workspace)[2] == 0 {
+		t.Fatal("both layers must hold changes", diag.Workspace)
+	}
+	// The hostile configuration really breaks a patch made with only the former options.
+	naive := gitOutput(t, d.work, "--no-optional-locks", "diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", d.head)
+	naivePath := filepath.Join(t.TempDir(), "naive.patch")
+	if err := os.WriteFile(naivePath, naive, 0600); err != nil {
+		t.Fatal(err)
+	}
+	probe := filepath.Join(t.TempDir(), "probe")
+	runGit(t, anchor, "worktree", "add", "--detach", probe, d.head)
+	if !bytes.Contains(naive, []byte("\x1b[")) || gitErr(t, probe, "apply", "--index", "--check", naivePath) == nil {
+		t.Fatal("fixture configuration does not break a plain patch", string(naive))
+	}
+	plan := diag.preservation()
+	got := runPreservation(t, plan)
+	if got.code != 0 {
+		t.Fatal("procedure failed", got)
+	}
+	for _, name := range []string{"index.patch", "worktree.patch"} {
+		patch, err := os.ReadFile(filepath.Join(got.dir, name))
+		if err != nil || len(patch) == 0 || bytes.Contains(patch, []byte("\x1b")) || !bytes.Contains(patch, []byte("diff --git a/")) ||
+			!bytes.Contains(patch, []byte("--- a/")) && !bytes.Contains(patch, []byte("--- /dev/null")) || !bytes.Contains(patch, []byte("+++ b/")) {
+			t.Fatal("patch is not in standard form:", name, err, string(patch))
+		}
+	}
+	if worktree, _ := os.ReadFile(filepath.Join(got.dir, "worktree.patch")); strings.Count(string(worktree), "\n@@ ") < 2 {
+		t.Fatal("worktree patch lost its hunks")
+	}
+	requireSameLayers(t, d.work, restorePreserved(t, d, got.dir, d.head))
 }

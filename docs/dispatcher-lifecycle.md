@@ -217,14 +217,23 @@ When the terminal event of the Claude Code CLI lists denied tool requests, the t
 
 | State | Meaning |
 | --- | --- |
-| `CHANGES_RETAINED` | Commits since the start commit, or staged, unstaged or untracked files, are present. A file changed both in the index and in the worktree counts in both. |
-| `NO_CHANGES` | All four counts are known and zero. Ignored files are counted separately and are not changes. |
+| `CHANGES_RETAINED` | HEAD has commits the start commit lacks (`commits`), HEAD lacks commits of the start commit (`behind`), or staged, unstaged or untracked files are present. A file changed both in the index and in the worktree counts in both. |
+| `NO_CHANGES` | `commits`, `behind`, `staged`, `unstaged` and `untracked` are all known and zero. Ignored files are counted separately and are not changes. |
 | `UNVERIFIABLE` | The directory is not a real checkout (a symlink, an empty directory, unreadable Git metadata, a timeout), or a count is unknown and no known count is non-zero. An unknown count is `null` in JSON and `?` in text, never `0`. This is never reported as unchanged. |
 | `WORKSPACE_MISSING` | The expected worktree directory does not exist. |
 
 A journal written before this evidence existed shows the tool classes as not recorded and the commit count as unknown, because the start commit is never inferred. Staged, unstaged and untracked counts are still shown.
 
-**Preserve unverified changes.** When changes are retained, `summary --details` prints existing Git and tar commands for the Owner to run. The Dispatcher never runs them, and they modify neither the worktree, its index nor any ref. They create a private (`0700`) temporary directory containing `tracked.patch` (`git diff --binary` against the start commit: commits and staged and unstaged tracked changes), `untracked.tar` (untracked files that are not ignored) and, when commits exist, `commits.bundle`. Ignored files, `.git` and nested repositories are excluded. The files are not secret-scanned and are unverified, so review them before sharing. Without a recorded start commit the patch compares with `HEAD` and commits cannot be separated. Use a durable location instead of `TMPDIR` if the container may be rebuilt.
+**Preserve unverified changes.** When changes are retained, `summary --details` prints one `&&`-chained shell command made of existing Git and tar commands for the Owner to run. The Dispatcher never runs it, and it modifies neither the worktree, its index nor any ref. It creates a private (`0700`) temporary directory and writes only the artifacts for layers that hold something, and the display lists them:
+
+- `index.patch`: the start commit to the index (`git diff --cached --binary`), so commits of HEAD and staged changes.
+- `worktree.patch`: the index to the worktree (`git diff --binary`), so unstaged changes.
+- `untracked.list` and `untracked.tar`: untracked files that are not ignored.
+- `commits.bundle`: the commits of HEAD that the start commit lacks (`git bundle create START..HEAD`).
+
+The index and the worktree are separate layers because one diff against the start commit loses a file staged with one content and edited back in the worktree (`MM`). To restore, check out the start commit in a clean worktree, run `git apply --index index.patch`, then `git apply worktree.patch` (skip a zero-size patch), and extract `untracked.tar`; `git bundle verify` checks the bundle. The chain stops at the first failure, including `mktemp`, exits nonzero and prints `preserved in DIR` only after every step succeeded. A failed run can leave a partial directory in `TMPDIR`; do not use it. Use a durable location instead of `TMPDIR` if the container may be rebuilt.
+
+`commits` counts the commits of HEAD that the start commit lacks, and only those are bundled. If HEAD sits behind the start commit (`behind` is positive), the display says that HEAD lacks those start commits and prints the HEAD id; a HEAD that only moved back has nothing to bundle, so no bundle is offered, and a diverged history bundles only HEAD's own commits. The patches still describe the index and worktree contents relative to the start commit. Without a usable start commit (an older record, or a commit this repository cannot relate to HEAD) the commit counts are unknown, the patches compare with `HEAD`, and commits made by the task cannot be told apart or bundled. Ignored files, `.git` and nested repositories are never preserved. The files are not secret-scanned and are unverified, so review them before sharing.
 
 The diagnosis resolves nothing. It is not success, and it never reruns or retries the task, stages, commits or pushes, widens permissions, updates a grant or carries anything over to another grant. Admission stays blocked, and the existing Owner decisions, including `grant-abandon` after revocation, apply unchanged. To continue the work, review the preserved changes and submit a new task under a new authorization.
 

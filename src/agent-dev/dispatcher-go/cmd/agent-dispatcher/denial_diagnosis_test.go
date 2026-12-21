@@ -49,12 +49,12 @@ type deniedTask struct {
 func deniedFixture(t *testing.T, actions string, entries ...string) *deniedTask {
 	t.Helper()
 	dir, p, _, _ := fixture(t)
-	for name, content := range map[string]string{"README.md": "old\n", ".gitignore": "*.log\n"} {
+	for name, content := range map[string]string{"README.md": "old\n", ".gitignore": "*.log\n", "keep.txt": "keep\n", "gone.txt": "gone\n"} {
 		if err := os.WriteFile(filepath.Join(p.Workspace, name), []byte(content), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	runGit(t, p.Workspace, "add", "README.md", ".gitignore")
+	runGit(t, p.Workspace, "add", "README.md", ".gitignore", "keep.txt", "gone.txt")
 	runGit(t, p.Workspace, "commit", "-qm", "base")
 	d := &deniedTask{head: runGit(t, p.Workspace, "rev-parse", "HEAD")}
 	p.ApprovedHeads = []string{d.head}
@@ -305,7 +305,7 @@ func TestPermissionDenialWorkspaceMissingAndUnverifiable(t *testing.T) {
 				t.Fatal("missing workspace reported counts", diag.Workspace)
 			}
 			text := d.summary(t, "--details")
-			if !strings.Contains(text, tc.want) || strings.Contains(text, "no changes found") || strings.Contains(text, "tracked.patch") {
+			if !strings.Contains(text, tc.want) || strings.Contains(text, "no changes found") || strings.Contains(text, "preserved in") {
 				t.Fatalf("missing %q:\n%s", tc.want, text)
 			}
 		})
@@ -340,12 +340,10 @@ func TestPermissionDenialLegacyJournal(t *testing.T) {
 			t.Fatalf("missing %q:\n%s", want, text)
 		}
 	}
-	// Without a start commit the only honest comparison is with HEAD.
-	if !strings.Contains(text, "diff --binary --no-ext-diff --no-textconv HEAD") && strings.Contains(text, "tracked.patch") {
-		t.Fatal("legacy procedure compares with an unknown commit", text)
-	}
-	if strings.Contains(text, "bundle create") {
-		t.Fatal("bundle offered without a start commit", text)
+	// Nothing is bundled or compared with an unknown commit.
+	if strings.Contains(text, "bundle create") || strings.Contains(text, "index.patch") || !strings.Contains(text, "untracked.tar") ||
+		!strings.Contains(text, "The start commit is unavailable") {
+		t.Fatal("legacy procedure assumes a start commit", text)
 	}
 }
 
@@ -478,86 +476,386 @@ func equalSnapshots(a, b map[string]string) bool {
 	return true
 }
 
-// The shortest procedure is existing Git and tar commands. Run exactly as
-// printed, they preserve every unverified category and leave the original
-// worktree, its index and all refs untouched.
-func TestPermissionDenialPreservationProcedure(t *testing.T) {
-	d := deniedFixture(t, "printf 'private-diff-content\\n' > README.md\nprintf 'created\\n' > added.txt\nprintf 'x\\n' > debug.log",
-		deniedEntry("Edit"))
+type preserved struct {
+	dir, stdout string
+	code        int
+}
+
+// Runs the script in a plain shell with neither -e nor pipefail, exactly as a
+// pasted sequence would run, so only the chain itself can stop on a failure.
+func runShell(t *testing.T, script string, env ...string) preserved {
+	t.Helper()
+	cmd := exec.Command("sh", "-c", script)
+	cmd.Env = append(os.Environ(), "TMPDIR="+t.TempDir(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+	cmd.Env = append(cmd.Env, env...)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	err := cmd.Run()
+	out := preserved{stdout: stdout.String()}
+	var exit *exec.ExitError
+	switch {
+	case errors.As(err, &exit):
+		out.code = exit.ExitCode()
+	case err != nil:
+		t.Fatal(err)
+	}
+	out.dir = strings.TrimSpace(strings.TrimPrefix(out.stdout, "preserved in "))
+	return out
+}
+
+func runPreservation(t *testing.T, plan preservationPlan, env ...string) preserved {
+	t.Helper()
+	return runShell(t, strings.Join(plan.steps, "\n"), env...)
+}
+
+// Rebuilds the preserved state the way the documentation says: in a clean
+// checkout of the start commit, index layer first, then worktree layer.
+func restorePreserved(t *testing.T, d *deniedTask, dir, onto string) string {
+	t.Helper()
+	rebuilt := filepath.Join(t.TempDir(), "rebuilt")
+	runGit(t, d.g.Policy.Workspace, "worktree", "add", "--detach", rebuilt, onto)
+	for _, layer := range []struct {
+		file string
+		args []string
+	}{{"index.patch", []string{"apply", "--index"}}, {"worktree.patch", []string{"apply"}}} {
+		path := filepath.Join(dir, layer.file)
+		if info, err := os.Stat(path); err == nil && info.Size() > 0 {
+			runGit(t, rebuilt, append(layer.args, path)...)
+		}
+	}
+	if tarball := filepath.Join(dir, "untracked.tar"); fileExists(tarball) {
+		if out, err := exec.Command("tar", "-xf", tarball, "-C", rebuilt).CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+	}
+	return rebuilt
+}
+
+func fileExists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+// The index (mode, blob and path of every entry) and the content of every
+// path outside the ignored set must match, layer by layer.
+func requireSameLayers(t *testing.T, original, rebuilt string) {
+	t.Helper()
+	if a, b := runGit(t, original, "--no-optional-locks", "ls-files", "-s"), runGit(t, rebuilt, "ls-files", "-s"); a != b {
+		t.Fatalf("index layer differs\noriginal:\n%s\nrestored:\n%s", a, b)
+	}
+	names := runGit(t, original, "--no-optional-locks", "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	for _, name := range strings.Split(names, "\x00") {
+		if name == "" || strings.HasSuffix(name, "/") {
+			continue
+		}
+		want, werr := os.ReadFile(filepath.Join(original, name))
+		got, gerr := os.ReadFile(filepath.Join(rebuilt, name))
+		if (werr == nil) != (gerr == nil) || string(want) != string(got) {
+			t.Fatal("worktree layer differs at", name, werr, gerr)
+		}
+	}
+}
+
+// Every layer holds something: a commit of the task's own, a staged new file,
+// a file staged and then edited back in the worktree (MM), an unstaged edit
+// and deletion, untracked files, an ignored file and a nested repository.
+func layeredFixture(t *testing.T) *deniedTask {
+	t.Helper()
+	d := deniedFixture(t, "printf 'private-diff-content\\n' > README.md\nprintf 'created\\n' > added.txt\nprintf 'x\\n' > debug.log", deniedEntry("Edit"))
+	write := func(name, content string) {
+		if err := os.WriteFile(filepath.Join(d.work, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	runGit(t, d.work, "add", "added.txt")
 	runGit(t, d.work, "commit", "-qm", "worker commit")
+	write("staged.txt", "staged\n")
+	write("keep.txt", "changed\n")
+	runGit(t, d.work, "add", "staged.txt", "keep.txt")
+	write("keep.txt", "keep\n")
+	if err := os.Remove(filepath.Join(d.work, "gone.txt")); err != nil {
+		t.Fatal(err)
+	}
+	write("loose.txt", "loose\n")
 	if err := os.Mkdir(filepath.Join(d.work, "nested"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	runGit(t, filepath.Join(d.work, "nested"), "init", "-q")
-	if err := os.WriteFile(filepath.Join(d.work, "nested", "inner.txt"), []byte("inner\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(d.work, "staged.txt"), []byte("staged\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, d.work, "add", "staged.txt")
-	if err := os.WriteFile(filepath.Join(d.work, "loose.txt"), []byte("loose\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	write("nested/inner.txt", "inner\n")
+	return d
+}
+
+// The procedure is existing Git and tar commands. Run exactly as printed, they
+// preserve every unverified layer and leave the original worktree, its index
+// and all refs untouched.
+func TestPermissionDenialPreservationProcedure(t *testing.T) {
+	d := layeredFixture(t)
 	diag, _ := d.diagnosis(t)
-	steps := diag.preservationSteps()
-	if len(steps) != 4 || !strings.HasPrefix(steps[0], "D=$(mktemp -d ") {
-		t.Fatal("unexpected procedure", steps)
+	if counts(diag.Workspace) != [5]int{1, 2, 3, 2, 1} || *diag.Workspace.Behind != 0 {
+		t.Fatal("unexpected layers", counts(diag.Workspace))
 	}
-	text := d.summary(t, "--details")
-	for _, step := range steps {
-		if !strings.Contains(text, "$ "+step) {
-			t.Fatal("printed procedure differs from the tested one", step)
+	plan := diag.preservation()
+	if len(plan.steps) != 7 || !strings.HasPrefix(plan.steps[0], "D=$(mktemp -d ") || plan.steps[6] != `echo "preserved in $D"` {
+		t.Fatal("unexpected procedure", plan.steps)
+	}
+	for i, step := range plan.steps[:len(plan.steps)-1] {
+		if !strings.HasSuffix(step, " &&") {
+			t.Fatal("step", i, "is not chained to the next")
 		}
 	}
-	for _, want := range []string{"Included: commits since the start, staged, unstaged and untracked files.", "Excluded: ignored files, .git and nested repositories.", "Start commit  " + d.head} {
+	text := d.summary(t, "--details")
+	for _, want := range append([]string{"it stops at the first failure", "Not kept      ignored files, .git and nested repositories.", "Start commit  " + d.head}, plan.steps[1:]...) {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q:\n%s", want, text)
 		}
 	}
+	if !strings.Contains(text, "$ "+plan.steps[0]) || strings.Contains(text, "tracked.patch") {
+		t.Fatal("printed procedure differs from the tested one", text)
+	}
 	anchor := d.g.Policy.Workspace
 	before := fileSnapshot(t, anchor, d.work)
-	tmp := t.TempDir()
-	cmd := exec.Command("sh", "-ec", strings.Join(steps, "\n")+"\nprintf '%s' \"$D\" > \"$OUT\"")
-	cmd.Env = append(os.Environ(), "TMPDIR="+tmp, "OUT="+filepath.Join(tmp, "dir"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatal(err, string(out))
+	got := runPreservation(t, plan)
+	if got.code != 0 || got.stdout != "preserved in "+got.dir+"\n" {
+		t.Fatal("procedure failed", got)
 	}
 	if after := fileSnapshot(t, anchor, d.work); !equalSnapshots(before, after) {
 		t.Fatal("preservation changed the original worktree, index or repository")
 	}
-	dest, err := os.ReadFile(filepath.Join(tmp, "dir"))
-	if err != nil {
-		t.Fatal(err)
+	if info, err := os.Stat(got.dir); err != nil || info.Mode().Perm() != 0700 {
+		t.Fatal("preservation directory is not private", err)
 	}
-	// Rebuild the preserved state from the start commit and compare with the
-	// retained worktree: nothing is missing and nothing excluded is present.
-	rebuilt := filepath.Join(tmp, "rebuilt")
-	runGit(t, anchor, "worktree", "add", "--detach", rebuilt, d.head)
-	runGit(t, rebuilt, "apply", filepath.Join(string(dest), "tracked.patch"))
-	if out, err := exec.Command("tar", "-xf", filepath.Join(string(dest), "untracked.tar"), "-C", rebuilt).CombinedOutput(); err != nil {
-		t.Fatal(err, string(out))
-	}
-	for name, want := range map[string]string{"README.md": "private-diff-content\n", "added.txt": "created\n", "staged.txt": "staged\n", "loose.txt": "loose\n"} {
-		if got, err := os.ReadFile(filepath.Join(rebuilt, name)); err != nil || string(got) != want {
-			t.Fatal("preserved state is missing", name, err)
-		}
-	}
+	rebuilt := restorePreserved(t, d, got.dir, d.head)
+	requireSameLayers(t, d.work, rebuilt)
 	for _, name := range []string{"debug.log", "nested/inner.txt", "nested/.git"} {
-		if _, err := os.Lstat(filepath.Join(rebuilt, name)); err == nil {
+		if fileExists(filepath.Join(rebuilt, name)) {
 			t.Fatal("excluded path was preserved", name)
 		}
 	}
-	if out := runGit(t, rebuilt, "bundle", "list-heads", filepath.Join(string(dest), "commits.bundle")); !strings.Contains(out, "HEAD") {
+	bundle := filepath.Join(got.dir, "commits.bundle")
+	if out := runGit(t, rebuilt, "bundle", "list-heads", bundle); !strings.Contains(out, "HEAD") {
 		t.Fatal("commits were not preserved", out)
 	}
-	if out, err := exec.Command("git", "-C", rebuilt, "bundle", "verify", filepath.Join(string(dest), "commits.bundle")).CombinedOutput(); err != nil {
-		t.Fatal(err, string(out))
+	runGit(t, rebuilt, "bundle", "verify", bundle)
+}
+
+// A file staged with one content and edited back in the worktree is MM, yet
+// the start commit and the worktree agree. A single diff against the start
+// commit is empty and loses the staged edit, so the layers are kept apart.
+func TestPermissionDenialPreservesIndexAndWorktreeSeparately(t *testing.T) {
+	d := deniedFixture(t, "printf 'edited\\n' > README.md", deniedEntry("Edit"))
+	runGit(t, d.work, "add", "README.md")
+	if err := os.WriteFile(filepath.Join(d.work, "README.md"), []byte("old\n"), 0600); err != nil {
+		t.Fatal(err)
 	}
-	info, err := os.Stat(string(dest))
-	if err != nil || info.Mode().Perm() != 0700 {
-		t.Fatal("preservation directory is not private", err)
+	if got := runGit(t, d.work, "status", "--porcelain"); got != "MM README.md" {
+		t.Fatal("fixture is not MM", got)
+	}
+	if runGit(t, d.work, "diff", "--binary", d.head) != "" {
+		t.Fatal("fixture does not reproduce the cancelled-out diff")
+	}
+	diag, _ := d.diagnosis(t)
+	plan := diag.preservation()
+	got := runPreservation(t, plan)
+	if got.code != 0 {
+		t.Fatal("procedure failed", got)
+	}
+	for _, name := range []string{"index.patch", "worktree.patch"} {
+		if info, err := os.Stat(filepath.Join(got.dir, name)); err != nil || info.Size() == 0 {
+			t.Fatal("layer not preserved:", name, err)
+		}
+	}
+	if fileExists(filepath.Join(got.dir, "untracked.tar")) || fileExists(filepath.Join(got.dir, "commits.bundle")) {
+		t.Fatal("artifact written for an empty layer")
+	}
+	rebuilt := restorePreserved(t, d, got.dir, d.head)
+	requireSameLayers(t, d.work, rebuilt)
+	if runGit(t, rebuilt, "status", "--porcelain") != "MM README.md" || runGit(t, rebuilt, "show", ":README.md") != "edited" {
+		t.Fatal("restored layers differ from the retained MM state")
+	}
+	if data, err := os.ReadFile(filepath.Join(rebuilt, "README.md")); err != nil || string(data) != "old\n" {
+		t.Fatal("restored worktree layer differs", err)
+	}
+}
+
+// Each command is its own failure point. A failure anywhere stops the chain,
+// exits nonzero, prints no success line and runs nothing after it, whereas a
+// bare `git ls-files | tar` would leave an empty archive and exit 0.
+func TestPermissionDenialPreservationStopsAtFirstFailure(t *testing.T) {
+	d := layeredFixture(t)
+	diag, _ := d.diagnosis(t)
+	plan := diag.preservation()
+	shim := t.TempDir()
+	logPath := filepath.Join(shim, "log")
+	for name, failure := range map[string]string{
+		"git": "if [ -n \"$FAIL_GIT\" ]; then case \" $* \" in $FAIL_GIT) echo injected >&2; exit 3;; esac; fi\n",
+		"tar": "[ -z \"$FAIL_TAR\" ] || { echo injected >&2; exit 2; }\n",
+	} {
+		real, err := exec.LookPath(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := "#!/bin/sh\necho \"" + name + " $*\" >> \"$SHIM_LOG\"\n" + failure + "exec " + real + " \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(shim, name), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	order := []string{" diff --cached ", " diff --binary ", " ls-files ", "tar -cf ", " bundle "}
+	anchor := d.g.Policy.Workspace
+	before := fileSnapshot(t, anchor, d.work)
+	for _, tc := range []struct {
+		name   string
+		env    string
+		failed int // last index into order that may run, -1 when none may
+	}{
+		{"mktemp", "TMPDIR=" + filepath.Join(shim, "missing"), -1},
+		{"index diff", "FAIL_GIT=* diff --cached *", 0},
+		{"worktree diff", "FAIL_GIT=* diff --binary *", 1},
+		{"ls-files", "FAIL_GIT=* ls-files *", 2},
+		{"tar", "FAIL_TAR=1", 3},
+		{"bundle", "FAIL_GIT=* bundle *", 4},
+		{"none", "UNUSED=1", len(order) - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			os.Remove(logPath)
+			got := runPreservation(t, plan, tc.env, "PATH="+shim+":"+os.Getenv("PATH"), "SHIM_LOG="+logPath)
+			log, _ := os.ReadFile(logPath)
+			for i, marker := range order {
+				if ran := strings.Contains(string(log), marker); ran != (i <= tc.failed) {
+					t.Fatalf("%q ran=%v with last allowed step %d\n%s", marker, ran, tc.failed, log)
+				}
+			}
+			if tc.name == "none" {
+				if got.code != 0 || !strings.HasPrefix(got.stdout, "preserved in ") {
+					t.Fatal("control run failed", got)
+				}
+				return
+			}
+			if got.code == 0 || strings.Contains(got.stdout, "preserved in") {
+				t.Fatal("failure reported as success", got)
+			}
+		})
+	}
+	t.Run("a bare pipeline masks the failure", func(t *testing.T) {
+		work := shellQuote(d.work)
+		pipeline := "git --no-optional-locks -C " + work + " ls-files -z --others --exclude-standard | tar -cf \"$TMPDIR/out.tar\" -C " + work + " --null --no-recursion -T -"
+		if got := runShell(t, pipeline, "FAIL_GIT=* ls-files *", "PATH="+shim+":"+os.Getenv("PATH"), "SHIM_LOG="+logPath); got.code != 0 {
+			t.Fatal("control pipeline did not reproduce the masked failure", got)
+		}
+	})
+	if after := fileSnapshot(t, anchor, d.work); !equalSnapshots(before, after) {
+		t.Fatal("a failed run changed the original worktree, index or repository")
+	}
+}
+
+// A bundle holds the commits of HEAD that the start commit lacks. HEAD may
+// descend from the start commit, sit behind it or diverge from it, and the
+// plan, the display and the bundle must agree in each case. No empty bundle is
+// ever offered.
+func TestPermissionDenialHeadRelationToStartCommit(t *testing.T) {
+	commitOwn := func(t *testing.T, d *deniedTask) {
+		if err := os.WriteFile(filepath.Join(d.work, "own.txt"), []byte("own\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, d.work, "add", "own.txt")
+		runGit(t, d.work, "commit", "-qm", "own")
+	}
+	for _, tc := range []struct {
+		name          string
+		setup         func(*testing.T, *deniedTask)
+		ahead, behind int
+		limit         string
+	}{
+		{"descendant", commitOwn, 1, 0, ""},
+		{"behind the start", func(t *testing.T, d *deniedTask) { runGit(t, d.work, "reset", "-q", "--hard", "HEAD~1") }, 0, 1,
+			"HEAD lacks 1 start commit and has no commit of its own: there is nothing to bundle."},
+		{"diverged", func(t *testing.T, d *deniedTask) {
+			runGit(t, d.work, "reset", "-q", "--hard", "HEAD~1")
+			commitOwn(t, d)
+		}, 1, 1, "HEAD lacks 1 start commit: the bundle holds only the 1 commit of HEAD itself."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := deniedFixture(t, "printf 'scratch\\n' > scratch.txt", deniedEntry("Bash"))
+			tc.setup(t, d)
+			diag, _ := d.diagnosis(t)
+			c := diag.Workspace
+			if c.State != workspaceChangesRetained || c.Commits == nil || c.Behind == nil || *c.Commits != tc.ahead || *c.Behind != tc.behind {
+				t.Fatal("wrong relation", c)
+			}
+			plan := diag.preservation()
+			if hasBundle := strings.Contains(strings.Join(plan.steps, "\n"), "bundle create"); hasBundle != (tc.ahead > 0) {
+				t.Fatal("bundle offered or withheld wrongly", plan.steps)
+			}
+			text := d.summary(t, "--details")
+			head := runGit(t, d.work, "rev-parse", "HEAD")
+			for _, want := range []string{"HEAD          " + head, "Restore       in a clean checkout of the start commit"} {
+				if !strings.Contains(text, want) {
+					t.Fatalf("missing %q:\n%s", want, text)
+				}
+			}
+			if tc.behind > 0 && !strings.Contains(text, "HEAD lacks 1 start commit") {
+				t.Fatal("HEAD behind the start commit not shown", text)
+			}
+			if tc.limit != "" && !strings.Contains(text, tc.limit) {
+				t.Fatalf("missing %q:\n%s", tc.limit, text)
+			}
+			got := runPreservation(t, plan)
+			if got.code != 0 {
+				t.Fatal("procedure failed", got)
+			}
+			if bundle := filepath.Join(got.dir, "commits.bundle"); fileExists(bundle) != (tc.ahead > 0) {
+				t.Fatal("bundle presence differs from the plan")
+			} else if tc.ahead > 0 {
+				runGit(t, d.g.Policy.Workspace, "bundle", "verify", bundle)
+			}
+			requireSameLayers(t, d.work, restorePreserved(t, d, got.dir, d.head))
+		})
+	}
+}
+
+// Without a usable start commit only the layers relative to HEAD exist.
+// Commits made by the task cannot be told apart, and that is said, not guessed.
+func TestPermissionDenialPreservationWithoutUsableStartCommit(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		record func(*Record)
+		want   string
+	}{
+		{"not recorded", func(r *Record) { r.PermissionDenial = nil }, "Start commit  not recorded (older record)"},
+		{"unreadable", func(r *Record) { r.PermissionDenial.BaseSHA = strings.Repeat("a", 40) }, "(could not be compared with HEAD)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := deniedFixture(t, "printf 'edited\\n' > README.md\nprintf 'scratch\\n' > scratch.txt", deniedEntry("Edit"))
+			runGit(t, d.work, "add", "README.md")
+			if err := os.WriteFile(filepath.Join(d.work, "README.md"), []byte("old\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			r := d.g.Journal.Records[taskID]
+			tc.record(&r)
+			d.g.Journal.Records[taskID] = r
+			if err := writeJournal(d.g.Dir, d.g.Journal); err != nil {
+				t.Fatal(err)
+			}
+			diag, _ := d.diagnosis(t)
+			if diag.Workspace.Commits != nil || diag.Workspace.Behind != nil || diag.Workspace.State != workspaceChangesRetained {
+				t.Fatal("commit relation invented", diag.Workspace)
+			}
+			plan := diag.preservation()
+			joined := strings.Join(plan.steps, "\n")
+			if strings.Contains(joined, "bundle create") || !strings.Contains(joined, "--cached --binary --no-ext-diff --no-textconv HEAD") {
+				t.Fatal("procedure assumes a start commit", plan.steps)
+			}
+			text := d.summary(t, "--details")
+			for _, want := range []string{tc.want, "The start commit is unavailable: commits made by the task cannot be told apart or bundled.", "in a clean checkout of the HEAD"} {
+				if !strings.Contains(text, want) {
+					t.Fatalf("missing %q:\n%s", want, text)
+				}
+			}
+			got := runPreservation(t, plan)
+			if got.code != 0 {
+				t.Fatal("procedure failed", got)
+			}
+			requireSameLayers(t, d.work, restorePreserved(t, d, got.dir, runGit(t, d.work, "rev-parse", "HEAD")))
+		})
 	}
 }
 

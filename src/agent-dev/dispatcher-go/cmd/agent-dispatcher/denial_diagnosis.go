@@ -24,15 +24,20 @@ const (
 
 const inspectionTimeout = 30 * time.Second
 
-// A nil count is unknown, not zero.
+// A nil count is unknown, not zero. Commits are the commits of HEAD that are
+// not in the start commit; Behind are the start commits HEAD no longer
+// contains. Both are read together, so they are known or unknown together.
 type workspaceChanges struct {
 	State     string `json:"state"`
 	Commits   *int   `json:"commits"`
+	Behind    *int   `json:"behind"`
 	Staged    *int   `json:"staged"`
 	Unstaged  *int   `json:"unstaged"`
 	Untracked *int   `json:"untracked"`
 	// Ignored files are neither counted as changes nor preserved.
 	Ignored *int `json:"ignored"`
+
+	head string // terminal only, like the path and the start commit
 }
 
 type deniedTools struct {
@@ -97,19 +102,25 @@ func inspectTaskWorktree(ctx context.Context, work, base string) workspaceChange
 		return unverifiable
 	}
 	c := workspaceChanges{Staged: &staged, Unstaged: &unstaged, Untracked: &untracked, Ignored: &ignored}
-	// The symmetric difference also counts a HEAD moved away from the start.
-	// Without a recorded start commit the commit difference is unknown.
+	// Without a usable start commit the relation is unknown, never zero.
 	if shaRE.MatchString(base) {
-		if out, err := sessionGit(ctx, work, "rev-list", "--count", base+"...HEAD"); err == nil {
-			if n, err := strconv.Atoi(strings.TrimSpace(string(out))); err == nil && n >= 0 {
-				c.Commits = &n
+		if out, err := sessionGit(ctx, work, "rev-list", "--left-right", "--count", base+"...HEAD"); err == nil {
+			if f := strings.Fields(string(out)); len(f) == 2 {
+				behind, err1 := strconv.Atoi(f[0])
+				ahead, err2 := strconv.Atoi(f[1])
+				if err1 == nil && err2 == nil && behind >= 0 && ahead >= 0 {
+					c.Behind, c.Commits = &behind, &ahead
+				}
 			}
 		}
 	}
+	if head, err := sessionGit(ctx, work, "rev-parse", "HEAD"); err == nil && shaRE.MatchString(strings.TrimSpace(string(head))) {
+		c.head = strings.TrimSpace(string(head))
+	}
 	switch {
-	case positive(c.Commits) || staged > 0 || unstaged > 0 || untracked > 0:
+	case positive(c.Commits) || positive(c.Behind) || staged > 0 || unstaged > 0 || untracked > 0:
 		c.State = workspaceChangesRetained
-	case c.Commits != nil:
+	case c.Commits != nil && c.Behind != nil:
 		c.State = workspaceNoChanges
 	default:
 		c.State = workspaceUnverifiable
@@ -155,14 +166,46 @@ func countPorcelain(data []byte) (staged, unstaged, untracked, ignored int, ok b
 	return staged, unstaged, untracked, ignored, true
 }
 
+// What the Owner runs to keep unverified work, and what it cannot keep.
+type preservationPlan struct {
+	steps  []string // one && chain, one command per line
+	writes []string // artifacts the chain writes
+	limits []string // what the chain cannot preserve for this worktree
+	// restore lists how to rebuild the preserved state in a clean checkout of
+	// the start commit, or of HEAD when no start commit is usable.
+	restore []string
+	onto    string
+}
+
+func count(n *int) int {
+	if n == nil {
+		return 0
+	}
+	return *n
+}
+
+func plural(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
 // Existing read-only Git and tar commands for the Owner to run; the
-// Dispatcher never runs them. Included: commits since the start, staged,
-// unstaged and untracked files. Excluded: ignored files, .git and nested
-// repositories. Nothing here writes to the worktree, its index or any ref.
-func (d *permissionDiagnosis) preservationSteps() []string {
+// Dispatcher never runs them. They keep the index and the worktree as separate
+// layers, so a file staged with one content and edited back in the worktree is
+// not lost, and bundle only commits that HEAD has and the start commit lacks.
+// Nothing here writes to the worktree, its index or any ref.
+//
+// The commands form a single && chain so that a pasted sequence stops at the
+// first failure (including mktemp) and reports success only at the end. A
+// pipeline would report the status of its last command alone, and a failed
+// `git ls-files | tar` would still leave an empty archive and exit 0.
+func (d *permissionDiagnosis) preservation() preservationPlan {
 	c := d.Workspace
+	var plan preservationPlan
 	if c.State != workspaceChangesRetained || strings.ContainsFunc(d.worktree, unicode.IsControl) {
-		return nil
+		return plan
 	}
 	work := shellQuote(d.worktree)
 	git := "git --no-optional-locks -C " + work
@@ -170,22 +213,58 @@ func (d *permissionDiagnosis) preservationSteps() []string {
 	if len(label) > 8 {
 		label = label[:8]
 	}
-	steps := []string{`D=$(mktemp -d "${TMPDIR:-/tmp}/permission-denied-` + label + `.XXXXXX") && echo "$D"`}
-	against := "HEAD"
-	if shaRE.MatchString(d.base) {
-		against = d.base
+	// Compare with the start commit only when this repository could relate it
+	// to HEAD; otherwise the staged layer is relative to HEAD and commits made
+	// by the task cannot be told apart.
+	related := c.Commits != nil && c.Behind != nil
+	against, from := "HEAD", "HEAD"
+	if related {
+		against, from = d.base, "start commit"
 	}
-	// Unknown counts stay in: the shortest safe procedure over-collects.
-	if c.Commits == nil || positive(c.Commits) || positive(c.Staged) || positive(c.Unstaged) {
-		steps = append(steps, git+" diff --binary --no-ext-diff --no-textconv "+against+` > "$D/tracked.patch"`)
+	ahead, behind := count(c.Commits), count(c.Behind)
+	steps := []string{`D=$(mktemp -d "${TMPDIR:-/tmp}/permission-denied-` + label + `.XXXXXX")`}
+	if positive(c.Staged) || ahead > 0 || behind > 0 {
+		steps = append(steps, git+" diff --cached --binary --no-ext-diff --no-textconv "+against+` > "$D/index.patch"`)
+		what := "staged changes"
+		if related {
+			what = "committed and staged state"
+		}
+		plan.writes = append(plan.writes, fmt.Sprintf("index.patch  %s → index (%s)", from, what))
+		plan.restore = append(plan.restore, "git apply --index index.patch")
+	}
+	if positive(c.Unstaged) {
+		steps = append(steps, git+` diff --binary --no-ext-diff --no-textconv > "$D/worktree.patch"`)
+		plan.writes = append(plan.writes, "worktree.patch  index → worktree (unstaged changes)")
+		plan.restore = append(plan.restore, "git apply worktree.patch")
 	}
 	if positive(c.Untracked) {
-		steps = append(steps, git+` ls-files -z --others --exclude-standard | tar -cf "$D/untracked.tar" -C `+work+" --null --no-recursion -T -")
+		steps = append(steps,
+			git+` ls-files -z --others --exclude-standard > "$D/untracked.list"`,
+			`tar -cf "$D/untracked.tar" -C `+work+` --null --no-recursion -T "$D/untracked.list"`)
+		plan.writes = append(plan.writes, "untracked.list, untracked.tar  untracked files that are not ignored")
+		plan.restore = append(plan.restore, "tar -xf untracked.tar")
 	}
-	if positive(c.Commits) && against != "HEAD" {
-		steps = append(steps, git+` bundle create "$D/commits.bundle" `+against+"..HEAD")
+	if ahead > 0 {
+		steps = append(steps, git+` bundle create "$D/commits.bundle" `+d.base+"..HEAD")
+		plan.writes = append(plan.writes, fmt.Sprintf("commits.bundle  %s of HEAD that the start commit lacks", plural(ahead, "commit")))
 	}
-	return steps
+	switch {
+	case !related:
+		plan.limits = append(plan.limits, "The start commit is unavailable: commits made by the task cannot be told apart or bundled.")
+	case ahead == 0 && behind > 0:
+		plan.limits = append(plan.limits, fmt.Sprintf("HEAD lacks %s and has no commit of its own: there is nothing to bundle.", plural(behind, "start commit")))
+	case behind > 0:
+		plan.limits = append(plan.limits, fmt.Sprintf("HEAD lacks %s: the bundle holds only the %s of HEAD itself.", plural(behind, "start commit"), plural(ahead, "commit")))
+	}
+	if len(steps) == 1 {
+		return preservationPlan{}
+	}
+	steps = append(steps, `echo "preserved in $D"`)
+	for i := range steps[:len(steps)-1] {
+		steps[i] += " &&"
+	}
+	plan.steps, plan.onto = steps, from
+	return plan
 }
 
 func countText(n *int) string {
@@ -219,6 +298,9 @@ func writePermissionDiagnosis(b *strings.Builder, d *permissionDiagnosis, accent
 	fmt.Fprintf(b, "  %s %s\n", accent("33", "Denied requests:"), deniedText(d.Denied))
 	counts := fmt.Sprintf("commits %s · staged %s · unstaged %s · untracked %s",
 		countText(c.Commits), countText(c.Staged), countText(c.Unstaged), countText(c.Untracked))
+	if positive(c.Behind) {
+		counts += " · HEAD lacks " + plural(*c.Behind, "start commit")
+	}
 	switch c.State {
 	case workspaceChangesRetained:
 		fmt.Fprintf(b, "  %s unverified changes retained — %s\n", accent("33", "Task worktree:"), counts)
@@ -243,27 +325,54 @@ func writePermissionDiagnosis(b *strings.Builder, d *permissionDiagnosis, accent
 	default:
 		fmt.Fprintf(b, "    Worktree      %s\n", shellQuote(d.worktree))
 	}
-	if shaRE.MatchString(d.base) {
-		fmt.Fprintf(b, "    Start commit  %s\n", d.base)
-	} else {
+	switch {
+	case !shaRE.MatchString(d.base):
 		fmt.Fprintln(b, "    Start commit  not recorded (older record); commits made by the task cannot be told apart")
+	case c.Commits == nil:
+		fmt.Fprintf(b, "    Start commit  %s (could not be compared with HEAD)\n", d.base)
+	default:
+		fmt.Fprintf(b, "    Start commit  %s\n", d.base)
+	}
+	if c.head != "" {
+		fmt.Fprintf(b, "    HEAD          %s\n", c.head)
 	}
 	if c.Ignored != nil {
 		fmt.Fprintf(b, "    Ignored       %d (not counted, not preserved)\n", *c.Ignored)
 	}
-	steps := d.preservationSteps()
-	if len(steps) == 0 {
+	plan := d.preservation()
+	if len(plan.steps) == 0 {
 		if c.State == workspaceChangesRetained {
 			fmt.Fprintln(b, "    Preserve      steps unavailable; copy the worktree yourself before any cleanup")
 		}
 		return
 	}
-	fmt.Fprintln(b, "    Preserve (read-only on the worktree; run these yourself):")
-	for _, step := range steps {
-		fmt.Fprintf(b, "      %s %s\n", accent("36", "$"), step)
+	fmt.Fprintln(b, "    Preserve (read-only on the worktree; run this yourself, it stops at the first failure):")
+	for i, step := range plan.steps {
+		if i == 0 {
+			fmt.Fprintf(b, "      %s %s\n", accent("36", "$"), step)
+		} else {
+			fmt.Fprintf(b, "        %s\n", step)
+		}
 	}
-	b.WriteString("    Included: commits since the start, staged, unstaged and untracked files.\n")
-	b.WriteString("    Excluded: ignored files, .git and nested repositories.\n")
+	writeLabelled(b, "Writes", plan.writes)
+	writeLabelled(b, "Not kept", append([]string{"ignored files, .git and nested repositories."}, plan.limits...))
+	if len(plan.restore) > 0 {
+		skip := ""
+		if strings.HasPrefix(plan.restore[0], "git apply") {
+			skip = " (skip a zero-size patch)"
+		}
+		fmt.Fprintf(b, "    Restore       in a clean checkout of the %s%s: %s\n", plan.onto, skip, strings.Join(plan.restore, "; "))
+	}
 	b.WriteString("    The files are unscanned and unverified. Review them before sharing; nothing is retried,\n")
 	b.WriteString("    committed or pushed for you, and the worktree, its index and every ref stay as they are.\n")
+}
+
+func writeLabelled(b *strings.Builder, label string, lines []string) {
+	for i, line := range lines {
+		if i == 0 {
+			fmt.Fprintf(b, "    %-13s %s\n", label, line)
+		} else {
+			fmt.Fprintf(b, "    %-13s %s\n", "", line)
+		}
+	}
 }

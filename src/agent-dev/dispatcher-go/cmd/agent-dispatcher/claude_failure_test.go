@@ -12,7 +12,8 @@ import (
 func TestClaudeFailureDiagnostics(t *testing.T) {
 	init := claudeInit("Read") + "\n"
 	result := `{"type":"result","subtype":"success","is_error":false,"num_turns":1,"result":"private-output"}`
-	denied := `{"type":"result","permission_denials":[{"tool_name":"Bash"}]}`
+	// The raw tool input is private and must not reach the journal or status.
+	denied := `{"type":"result","permission_denials":[{"tool_name":"Bash","tool_input":{"command":"private-command","file_path":"/private-path"}}]}`
 	for _, tc := range []struct {
 		name, stream, action, reason string
 	}{
@@ -25,6 +26,8 @@ func TestClaudeFailureDiagnostics(t *testing.T) {
 		{"misplaced", init + result + "\n" + result, "exit 0", "CLAUDE_RESULT_INVALID"},
 		{"invalid result", init + `{"type":"result"}`, "exit 0", "CLAUDE_RESULT_INVALID"},
 		{"permission", init + denied, "exit 0", "PERMISSION_DENIED"},
+		// The terminal event is not parsed after a nonzero exit, so no denial evidence exists.
+		{"permission with nonzero exit", init + denied, "exit 3", "CLAUDE_CLI_EXIT"},
 		{"config", claudeInit("Bash") + "\n" + result, "exit 0", "CLAUDE_CONFIG_UNEXPECTED"},
 		{"missing init", result, "exit 0", "CLAUDE_CONFIG_UNEXPECTED"},
 	} {
@@ -65,6 +68,11 @@ func TestClaudeFailureDiagnostics(t *testing.T) {
 			r := j.Records[taskID]
 			if r.State != "UNCERTAIN" || r.Failure == nil || r.Failure.Stage != "EXECUTE" || r.Failure.Reason != tc.reason {
 				t.Fatal("unexpected journal", r.State, r.Failure)
+			}
+			// Only a denial carries fixed evidence; no other failure gains any.
+			if (tc.reason == "PERMISSION_DENIED") != (r.PermissionDenial != nil) ||
+				(r.PermissionDenial != nil && (r.PermissionDenial.Total != 1 || r.PermissionDenial.Tools[denialShell] != 1 || r.PermissionDenial.BaseSHA != head)) {
+				t.Fatal("unexpected denial evidence", r.PermissionDenial)
 			}
 			status := api.list[0].Body
 			if api.posts != 1 || !strings.Contains(status, `"phase":"BLOCKED"`) || !strings.Contains(status, "EXECUTE_"+tc.reason) {

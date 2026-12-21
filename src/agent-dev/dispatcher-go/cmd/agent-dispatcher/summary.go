@@ -25,10 +25,11 @@ func summaryCLI(args []string, out io.Writer) error {
 	state := fs.String("state", root, "absolute supervisor state directory")
 	asJSON := fs.Bool("json", false, "full supervisor status JSON")
 	plain := fs.Bool("plain", false, "disable terminal styling")
+	details := fs.Bool("details", false, "add start commit, ignored count and read-only preservation steps for a permission denial (JSON unchanged)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fs.SetOutput(out)
-			fmt.Fprintln(out, "Usage: agent-dispatcher summary [--state ROOT] [--json] [--plain]")
+			fmt.Fprintln(out, "Usage: agent-dispatcher summary [--state ROOT] [--details] [--json] [--plain]")
 			fs.PrintDefaults()
 			return nil
 		}
@@ -44,7 +45,7 @@ func summaryCLI(args []string, out io.Writer) error {
 	if *asJSON {
 		return json.NewEncoder(out).Encode(report)
 	}
-	return writeSupervisorSummary(out, report, !*plain && summaryTerminal(out))
+	return writeSupervisorSummary(out, report, !*plain && summaryTerminal(out), *details)
 }
 
 // Translate existing advisory actions, rather than inventing readiness or
@@ -86,6 +87,8 @@ func summaryRecoveryReason(reason string) string {
 		return "Review the saved result from the retired grant."
 	case "REVIEW_UNKNOWN_EFFECT":
 		return "The outcome is unknown. Check for side effects and do not retry."
+	case "REVIEW_PERMISSION_DENIAL":
+		return "A tool request was denied. The cause and any earlier effects are unknown. Do not retry."
 	case "REVIEW_HISTORY_INTEGRITY":
 		return "Review history integrity."
 	default:
@@ -195,6 +198,16 @@ func summaryHeadline(action string) (string, string) {
 	}
 }
 
+// Quote one argument for a POSIX shell. Callers reject control characters first.
+func shellQuote(arg string) string {
+	if arg == "" || strings.ContainsFunc(arg, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_./:", r))
+	}) {
+		return "'" + strings.ReplaceAll(arg, "'", "'\"'\"'") + "'"
+	}
+	return arg
+}
+
 // Commands are the existing advisory argv, never evaluated here. Quote
 // unusual paths for a POSIX shell and avoid emitting terminal control bytes.
 func summaryCommand(argv []string, styled bool) string {
@@ -203,12 +216,7 @@ func summaryCommand(argv []string, styled bool) string {
 		if strings.ContainsFunc(arg, unicode.IsControl) {
 			return ""
 		}
-		if arg == "" || strings.ContainsFunc(arg, func(r rune) bool {
-			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_./:", r))
-		}) {
-			arg = "'" + strings.ReplaceAll(arg, "'", "'\"'\"'") + "'"
-		}
-		args = append(args, arg)
+		args = append(args, shellQuote(arg))
 	}
 	line := strings.Join(args, " ")
 	if !styled || len("  $ ")+len(line) <= 80 || len(args) < 4 || args[2] != "--state" {
@@ -246,7 +254,7 @@ func summaryMeter(left, total int, styled bool) string {
 
 // report is built exclusively by supervisorStatusSnapshot, not decoded from
 // remote or user-supplied JSON. Keep all raw metadata in the existing format.
-func writeSupervisorSummary(out io.Writer, report map[string]any, styled bool) error {
+func writeSupervisorSummary(out io.Writer, report map[string]any, styled, details bool) error {
 	var b strings.Builder
 	accent := func(code, text string) string { return summaryAccent(styled, code, text) }
 	action := report["next_action"].(string)
@@ -312,6 +320,9 @@ func writeSupervisorSummary(out io.Writer, report map[string]any, styled bool) e
 		}
 		if advice.Reason != action {
 			fmt.Fprintf(&b, "  %s\n", summaryRecoveryReason(advice.Reason))
+		}
+		if advice.PermissionDenial != nil {
+			writePermissionDiagnosis(&b, advice.PermissionDenial, accent, details)
 		}
 		for _, argv := range advice.Commands {
 			if cmd := summaryCommand(argv, styled); cmd != "" {

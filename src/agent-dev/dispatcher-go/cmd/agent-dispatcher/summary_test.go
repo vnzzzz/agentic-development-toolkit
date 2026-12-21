@@ -250,10 +250,10 @@ func TestSummaryTerminalStyling(t *testing.T) {
 		t.Fatal(err)
 	}
 	var plain, styled bytes.Buffer
-	if err := writeSupervisorSummary(&plain, report, false); err != nil {
+	if err := writeSupervisorSummary(&plain, report, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeSupervisorSummary(&styled, report, true); err != nil {
+	if err := writeSupervisorSummary(&styled, report, true, false); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(plain.String(), "\x1b") || !strings.Contains(styled.String(), "\x1b[1mDispatcher\x1b[0m") {
@@ -317,7 +317,7 @@ func TestSummaryRemainingBudget(t *testing.T) {
 	g["max_tasks"], g["remaining_tasks"], g["reserved"] = 8, 5, 3
 	g["profile_names"] = []string{"check", "develop", "inspect"}
 	var out bytes.Buffer
-	if err := writeSupervisorSummary(&out, report, true); err != nil {
+	if err := writeSupervisorSummary(&out, report, true, false); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("Synthetic terminal summary\n%s", out.String())

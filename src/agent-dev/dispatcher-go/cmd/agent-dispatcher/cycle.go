@@ -350,6 +350,12 @@ func runAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, api 
 		// A denial is useful diagnostic evidence, not proof of no side effects.
 		if errors.Is(err, errPermissionDenied) {
 			r.Outcome = "PERMISSION_DENIED"
+			var denied *permissionDenialError
+			if errors.As(err, &denied) {
+				evidence := denied.evidence
+				evidence.BaseSHA = t.BaseSHA
+				r.PermissionDenial = &evidence
+			}
 		}
 		if e := transition(dir, j, r); e != nil {
 			return false, e

@@ -179,7 +179,9 @@ func parseCodexTerminal(data []byte) (Terminal, error) {
 			} else {
 				if e.Item.Type == "command_execution" {
 					if e.Item.Status == "declined" {
-						return terminal, errPermissionDenied
+						// Parsing stops here, so later denials are not counted.
+						return terminal, &permissionDenialError{PermissionDenial{
+							Total: 1, Tools: map[string]int{denialShell: 1}, Partial: true}}
 					}
 					if _, ok := pending[e.Item.ID]; !ok || e.Item.Exit == nil ||
 						(e.Item.Status != "completed" && e.Item.Status != "failed") {

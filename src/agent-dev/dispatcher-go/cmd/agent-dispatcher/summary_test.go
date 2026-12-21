@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -117,6 +118,115 @@ func TestSummaryCLIBlockedAndConnectivity(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "Start the supervisor") || strings.Contains(out.String(), "Authorize or renew a grant") {
 		t.Fatal("unsafe normal guidance on blocked state", out.String())
+	}
+}
+
+func summaryJSON(t *testing.T, root string) map[string]any {
+	t.Helper()
+	var out bytes.Buffer
+	if err := summaryCLI([]string{"--state", root, "--json"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	var report map[string]any
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	return report
+}
+
+// A halt after a recovered GET failure shows the halt cause and the last
+// remote failure separately; Owner recovery clears only the current cause.
+func TestSummaryHaltCauseAndRecovery(t *testing.T) {
+	root, _, _, _ := grantFixture(t)
+	i, _, err := snapshotInventory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Recovery stamps the current time, so keep the synthetic run in the past.
+	failedAt := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	stamp := failedAt.Format(time.RFC3339)
+	lifecycle := daemonLifecycle{PolicySHA: i.Identity, Phase: "HALTED", StartedAt: failedAt.Add(-time.Hour), EndedAt: failedAt.Add(time.Minute),
+		Transport: &transportSummary{Attempts: 4, Reads: 4, Retries: 1, Failures: 1,
+			LastFailure: &transportFailure{Method: "GET", Reason: "CLI_EXIT", ExitCode: 1}, LastFailureAt: &failedAt},
+		HaltCause: &haltCause{Stage: "INVENTORY", Reason: "FAILED"}}
+	if err := saveLifecycle(root, lifecycle); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := summaryCLI([]string{"--state", root}, &out); err != nil {
+		t.Fatal(err)
+	}
+	human := out.String()
+	t.Logf("Synthetic halted summary\n%s", human)
+	for _, want := range []string{"Recovery needs review", "Halted at: local grant inventory — FAILED",
+		"Check the local state directory", "Last remote failure: GET CLI_EXIT (exit 1) at " + stamp, "supervisor-recover"} {
+		if !strings.Contains(human, want) {
+			t.Fatalf("missing %q in %s", want, human)
+		}
+	}
+	report := summaryJSON(t, root)
+	l := report["lifecycle"].(map[string]any)
+	if report["halt_review"] != "CHECK_LOCAL_STATE" || report["next_action"] != "REVIEW_AND_RECOVER_SUPERVISOR" ||
+		l["halt_cause"].(map[string]any)["stage"] != "INVENTORY" ||
+		l["transport"].(map[string]any)["last_failure_at"] != stamp {
+		t.Fatal("JSON lacks halt cause, failure time or next action", report)
+	}
+
+	// A read failure halt does not claim that a CLI exit was transient.
+	lifecycle.HaltCause = &haltCause{Stage: "STATUS_READ", Reason: "CLI_EXIT", Method: "GET", ExitCode: 1, StatusPhase: "IDLE"}
+	if err := saveLifecycle(root, lifecycle); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := summaryCLI([]string{"--state", root}, &out); err != nil ||
+		!strings.Contains(out.String(), "Halted at: live status read before update (IDLE) — GET CLI_EXIT (exit 1)") ||
+		!strings.Contains(out.String(), "does not prove a temporary outage") {
+		t.Fatal("missing read halt guidance", out.String(), err)
+	}
+	t.Logf("Synthetic read halt summary\n%s", out.String())
+
+	// Older lifecycles say explicitly that no cause was recorded.
+	lifecycle.HaltCause = nil
+	if err := saveLifecycle(root, lifecycle); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := summaryCLI([]string{"--state", root}, &out); err != nil || !strings.Contains(out.String(), "Halted at: not recorded") ||
+		summaryJSON(t, root)["halt_review"] != "CAUSE_NOT_RECORDED" {
+		t.Fatal("missing unrecorded cause", out.String(), err)
+	}
+
+	lifecycle.HaltCause = &haltCause{Stage: "POLL", Reason: "CLI_EXIT", Method: "GET", ExitCode: 1}
+	if err := saveLifecycle(root, lifecycle); err != nil {
+		t.Fatal(err)
+	}
+	lockDir := filepath.Join(t.TempDir(), "container-lock")
+	if err := recoverSupervisorMode(root, false, func() (*os.File, error) { return lockDispatcherAt(lockDir) }); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := readLifecycle(root, i.Identity)
+	if err != nil || recovered.Phase != "EXITED" || recovered.HaltCause != nil {
+		t.Fatal("recovery kept the current halt cause", err)
+	}
+	audits, err := filepath.Glob(filepath.Join(root, "recovery-*.json"))
+	if err != nil || len(audits) != 1 {
+		t.Fatal("missing recovery audit", err)
+	}
+	data, err := os.ReadFile(audits[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var audit struct {
+		Previous daemonLifecycle `json:"previous"`
+	}
+	if err := json.Unmarshal(data, &audit); err != nil || audit.Previous.Phase != "HALTED" || audit.Previous.HaltCause == nil ||
+		*audit.Previous.HaltCause != *lifecycle.HaltCause {
+		t.Fatal("recovery audit lost the halt cause", err)
+	}
+	out.Reset()
+	if err := summaryCLI([]string{"--state", root}, &out); err != nil || strings.Contains(out.String(), "Halted at") ||
+		!strings.Contains(out.String(), "Start required") || summaryJSON(t, root)["halt_review"] != nil {
+		t.Fatal("recovered summary still shows a halt", out.String(), err)
 	}
 }
 

@@ -63,6 +63,41 @@ func supervisorNextAction(lifecycle *daemonLifecycle, lock string, stopped, bloc
 	return "ADD_OR_RENEW_GRANT"
 }
 
+// What to check before recovering a HALTED supervisor. Advisory only: it
+// changes neither next_action nor the authority of recovery commands. A CLI
+// exit on GET is not treated as proof of a transient outage.
+func supervisorHaltReview(lifecycle *daemonLifecycle) any {
+	if lifecycle == nil || lifecycle.Phase != "HALTED" {
+		return nil
+	}
+	c := lifecycle.HaltCause
+	if c == nil {
+		return "CAUSE_NOT_RECORDED"
+	}
+	switch c.Stage {
+	case "POLL", "TASK_FETCH", "STATUS_READ":
+		return "CHECK_GITHUB_READ"
+	case "GRANT_ACTIVATION":
+		if c.Method == "GET" {
+			return "CHECK_GITHUB_READ"
+		}
+		return "CHECK_GRANT_ACTIVATION"
+	case "STATUS_WRITE", "STATUS_IDENTITY":
+		return "CHECK_LIVE_STATUS"
+	case "STATUS_SCAN":
+		return "CHECK_SECRET_SCANNER"
+	case "INVENTORY", "LIFECYCLE_WRITE", "WORKSPACE":
+		return "CHECK_LOCAL_STATE"
+	case "HISTORY", "TASK":
+		return "REVIEW_TASK_HISTORY"
+	case "IDENTITY":
+		return "CHECK_SUPERVISOR_IDENTITY"
+	case "STARTUP":
+		return "CHECK_STARTUP"
+	}
+	return "CAUSE_UNCLASSIFIED"
+}
+
 // Advisory local status, not authority to run an action. Commands are argv
 // arrays, so callers need not parse policy/journal JSON or shell fragments.
 type recoveryAdvice struct {

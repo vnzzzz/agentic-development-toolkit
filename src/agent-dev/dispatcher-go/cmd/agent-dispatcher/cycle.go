@@ -68,10 +68,10 @@ func runCycleWithHistory(ctx context.Context, dir string, p Policy, j *Journal, 
 				return false, admissionReadError(ctx, dir, p, errSupervisorReadUnavailable)
 			}
 			if !readRetryable(err) {
-				return false, admissionReadError(ctx, dir, p, err)
+				return false, admissionReadError(ctx, dir, p, stageFailure("POLL", err, err))
 			}
 		}
-		return false, admissionReadError(ctx, dir, p, errPollUnavailable)
+		return false, admissionReadError(ctx, dir, p, stageFailure("POLL", err, errPollUnavailable))
 	}
 	if err := verifyPublishedHistory(all, j, p); err != nil {
 		return false, err
@@ -90,7 +90,7 @@ func runCycleWithHistory(ctx context.Context, dir string, p Policy, j *Journal, 
 	if pending > 0 {
 		head, _, err = workspaceState(ctx, p)
 		if err != nil {
-			return false, admissionReadError(ctx, dir, p, err)
+			return false, admissionReadError(ctx, dir, p, stageFailure("WORKSPACE", err, err))
 		}
 	}
 	if p.GrantID != "" && (ctx.Err() != nil || !allowed(dir, p)) {
@@ -185,9 +185,9 @@ func prepareAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, 
 			return p, false, admissionReadError(ctx, dir, p, errSupervisorReadUnavailable)
 		}
 		if readRetryable(err) && ctx.Err() == nil {
-			return p, false, admissionReadError(ctx, dir, p, errPollUnavailable)
+			return p, false, admissionReadError(ctx, dir, p, stageFailure("TASK_FETCH", err, errPollUnavailable))
 		}
-		return p, false, admissionReadError(ctx, dir, p, err)
+		return p, false, admissionReadError(ctx, dir, p, stageFailure("TASK_FETCH", err, err))
 	}
 	fresh, err := parseTask(c, p, head, time.Now())
 	if p.GrantID != "" && errors.Is(err, errStopped) {

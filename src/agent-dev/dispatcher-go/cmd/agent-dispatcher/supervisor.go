@@ -147,7 +147,7 @@ type supervisorCycle func(context.Context, retainedGrant, *replayHistory) (bool,
 // per-grant replay cache is authority.
 func supervisorPass(ctx context.Context, grants []retainedGrant, next *int, cycle supervisorCycle) (bool, bool, error) {
 	if _, err := grantHistory(grants, ""); err != nil {
-		return false, false, err
+		return false, false, stageReason("HISTORY", "BLOCKED", err)
 	}
 	active := false
 	for n := 0; n < len(grants); n++ {
@@ -162,7 +162,7 @@ func supervisorPass(ctx context.Context, grants []retainedGrant, next *int, cycl
 		active = true
 		prior, err := grantHistory(grants, g.Policy.GrantID)
 		if err != nil {
-			return false, active, err
+			return false, active, stageReason("HISTORY", "BLOCKED", err)
 		}
 		worked, err := cycle(ctx, g, prior)
 		if err != nil {
@@ -170,7 +170,7 @@ func supervisorPass(ctx context.Context, grants []retainedGrant, next *int, cycl
 				// A pre-reservation expiry/revocation is ordinary retirement.
 				// An uncertain effect or status intent still blocks all routes.
 				if _, historyErr := grantHistory(grants, ""); historyErr != nil {
-					return false, active, historyErr
+					return false, active, stageReason("HISTORY", "BLOCKED", historyErr)
 				}
 				continue
 			}
@@ -220,29 +220,24 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 		handshake.watch(ctx, cancel)
 	}
 	defer func() {
-		lifecycle.Phase = "EXITED"
-		if runErr != nil {
-			lifecycle.Phase = "HALTED"
-		}
-		lifecycle.EndedAt = time.Now().UTC()
-		lifecycle.ReadRecovery = nil
-		lifecycle.Transport = stats.snapshot()
-		lifecycle.DispatcherResources = dispatcherResources()
+		// Runs after grant shutdown: a final status failure becomes the
+		// cause only when the run had not already failed.
+		finishLifecycle(&lifecycle, runErr, stats, time.Now().UTC())
 		if err := saveLifecycle(root, lifecycle); err != nil && runErr == nil {
 			runErr = err
 		}
 	}()
 	if handshake != nil {
 		if err := handshake.confirm(ctx); err != nil {
-			return err
+			return stageFailure("STARTUP", err, err)
 		}
 	}
 	if ctx.Err() != nil || supervisorStopped(root) {
-		return errStopped
+		return stageReason("STARTUP", "STOPPED", errStopped)
 	}
 	lifecycle.Phase = "ACTIVE"
 	if err := saveLifecycle(root, lifecycle); err != nil {
-		return err
+		return stageReason("LIFECYCLE_WRITE", "FAILED", err)
 	}
 
 	running := map[string]*activeGrant{}
@@ -251,21 +246,21 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 			if err := g.close(runErr, taskLimitReached(g.api.p, g.journal)); errors.Is(err, errFinalStatusReadUnavailable) {
 				lifecycle.FinalStatus = "FAILED"
 			} else if err != nil && runErr == nil {
-				runErr = err
+				runErr = stageFailure("STATUS_WRITE", err, err)
 			}
 		}
 	}()
 	cycle := func(_ context.Context, g retainedGrant, prior *replayHistory) (bool, error) {
 		lock, err := lockState(g.Dir)
 		if err != nil {
-			return false, err
+			return false, stageReason("INVENTORY", "FAILED", err)
 		}
 		defer lock.Close()
 		if !allowed(g.Dir, g.Policy) || ctx.Err() != nil {
 			return false, errStopped
 		}
 		if err := validatePolicyEnvironment(g.Policy); err != nil {
-			return false, err
+			return false, stageReason("GRANT_ACTIVATION", "FAILED", err)
 		}
 		r := running[g.Policy.GrantID]
 		if r == nil {
@@ -279,7 +274,7 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 				if !allowed(g.Dir, g.Policy) {
 					return false, errStopped
 				}
-				return false, err
+				return false, stageFailure("GRANT_ACTIVATION", err, err)
 			}
 			if err := scannerPreflight(grantCtx, g.Policy); err != nil {
 				return retire(err)
@@ -309,7 +304,12 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 		if err := r.observer.healthy(); err != nil {
 			return false, err
 		}
-		return runCycleWithHistory(r.ctx, g.Dir, g.Policy, g.Journal, r.api, execute, r.observer, prior)
+		worked, err := runCycleWithHistory(r.ctx, g.Dir, g.Policy, g.Journal, r.api, execute, r.observer, prior)
+		if err != nil && unresolvedGrant(g) {
+			// The durable record holds the task failure stage and reason.
+			err = stageReason("TASK", "UNRESOLVED", err)
+		}
+		return worked, err
 	}
 	next, idle, failures := 0, 0, 0
 	readFailures := 0
@@ -320,7 +320,9 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 			// Do not admit anything from a previous snapshot on failure.
 			failures++
 			if failures >= 3 {
-				return err
+				// The shared counter may include earlier poll failures;
+				// the cause is the local failure that ended the run.
+				return stageReason("INVENTORY", "FAILED", err)
 			}
 			if err := waitForRead(ctx, time.Second); err != nil {
 				break
@@ -329,10 +331,10 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 		}
 		if current.Identity != i.Identity || current.Repo != i.Repo || current.Workspace != i.Workspace ||
 			current.Author != i.Author || current.Publisher != i.Publisher {
-			return errors.New("supervisor identity changed")
+			return stageReason("IDENTITY", "CHANGED", errors.New("supervisor identity changed"))
 		}
 		if _, err := grantHistory(grants, ""); err != nil {
-			return err
+			return stageReason("HISTORY", "BLOCKED", err)
 		}
 		for _, g := range grants {
 			r := running[g.Policy.GrantID]
@@ -342,10 +344,10 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 				if err := r.close(errStopped, taskLimitReached(g.Policy, g.Journal)); errors.Is(err, errFinalStatusReadUnavailable) {
 					lifecycle.FinalStatus = "FAILED"
 					if err := saveLifecycle(root, lifecycle); err != nil {
-						return err
+						return stageReason("LIFECYCLE_WRITE", "FAILED", err)
 					}
 				} else if err != nil {
-					return err
+					return stageFailure("STATUS_WRITE", err, err)
 				}
 			}
 		}
@@ -359,7 +361,7 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 			// history on every attempt, never
 			// retry work or reuse a previous remote queue snapshot.
 			if _, err := grantHistory(grants, ""); err != nil {
-				return err
+				return stageReason("HISTORY", "BLOCKED", err)
 			}
 			readFailures++
 			delay := supervisorReadDelay(readFailures, rand.IntN(6))
@@ -368,7 +370,7 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 				RetryAfter:          time.Now().UTC().Add(delay),
 			}
 			if err := saveLifecycle(root, lifecycle); err != nil {
-				return err
+				return stageReason("LIFECYCLE_WRITE", "FAILED", err)
 			}
 			if err := waitForRead(ctx, delay); err != nil {
 				break
@@ -392,7 +394,7 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 		if lifecycle.ReadRecovery != nil {
 			lifecycle.ReadRecovery = nil
 			if err := saveLifecycle(root, lifecycle); err != nil {
-				return err
+				return stageReason("LIFECYCLE_WRITE", "FAILED", err)
 			}
 		}
 		if worked {
@@ -410,10 +412,10 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 	}
 	_, grants, err = snapshotInventory(root)
 	if err != nil {
-		return err
+		return stageReason("INVENTORY", "FAILED", err)
 	}
 	_, err = grantHistory(grants, "")
-	return err
+	return stageReason("HISTORY", "BLOCKED", err)
 }
 
 func supervisorStatus(root string) error {
@@ -481,7 +483,7 @@ func supervisorStatusSnapshot(root string) (map[string]any, error) {
 		"repo": i.Repo, "identity": i.Identity, "grants": rows, "lifecycle": lifecycle,
 		"grant_capacity": maxGrants, "grant_slots_remaining": maxGrants - len(grants),
 		"lock": lockStatus, "stopped": stopped, "admission_blocked_by_history": blocked != nil,
-		"eligible_grants": eligible, "next_action": action, "recovery_advice": advice,
+		"eligible_grants": eligible, "next_action": action, "recovery_advice": advice, "halt_review": supervisorHaltReview(lifecycle),
 		"state_persistence_verified": false, "remaining_worker_processes": nil,
 	}, nil
 }
@@ -544,8 +546,9 @@ func recoverSupervisorMode(root string, automatic bool, lockContainer func() (*o
 		return err
 	}
 	if old != nil {
+		// The halt cause stays in the recovery audit written above.
 		old.Phase, old.EndedAt = "EXITED", time.Now().UTC()
-		old.ReadRecovery = nil
+		old.ReadRecovery, old.HaltCause = nil, nil
 		if err := saveLifecycle(root, *old); err != nil {
 			return err
 		}

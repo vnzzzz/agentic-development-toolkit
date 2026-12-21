@@ -13,7 +13,7 @@
 ## 判定前の確認
 
 1. 設定済みrepository/Issueからexact task/result commentを再取得。未編集・author/publisher ID・UUID・元comment ID・task body SHA-256・repository/profile・input commit・該当branch・存在するpolicy digestを確認。可視Markdownのexact digest `display_sha256` とimmutable全commentを照合する。`result_sha256` は無害化・省略前のraw local reportのdigestであり可視本文とは別。見えていないraw本文の独立検証を主張しない。
-2. live statusとjournal由来件数を確認し、既知失敗と不明実行を区別。不明reservation/投稿、identity衝突、証跡欠損・編集、結果不明のstale状態はBLOCKEDとし自動差し戻ししない。journal resetや不明副作用の再試行をしない。権限拒否と、残った変更の診断は未検証の作業であり、受入証跡ではない。
+2. live statusとjournal由来件数を確認し、既知失敗と不明実行を区別。不明reservation/投稿、identity衝突、証跡欠損・編集、結果不明のstale状態はBLOCKEDとし自動差し戻ししない。journal resetや不明副作用の再試行をしない。権限拒否、残った変更の診断、`recover` による退役は未検証の作業であり、受入証跡ではない。
 3. actual exit code、exact commit、該当PR diff、実際のCI run/head、必要check、test scope/data coverageを確認。exit 0だけで全受入条件の合格とはしない。開発成果は独立してoutput commitを特定する。`base_sha` は受理した入力のみであり、変動branch名は検証commitの証明ではない。
 4. 同じIssue/PRへ元task・result・独立証跡のlinkと判定、未確認事項、次のactionを記録。merge、本番、保護data、credential/admin、破壊的操作のOwner承認は維持。
 

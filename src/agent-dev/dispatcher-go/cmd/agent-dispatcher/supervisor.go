@@ -520,6 +520,22 @@ func recoverSupervisorMode(root string, automatic bool, lockContainer func() (*o
 		return err
 	}
 	defer lock.Close()
+	if automatic {
+		return recoverSupervisorLocked(root, recoverAutomatic)
+	}
+	return recoverSupervisorLocked(root, recoverExplicit)
+}
+
+type recoveryMode int
+
+const (
+	recoverExplicit  recoveryMode = iota // Owner command; also clears the Owner STOP
+	recoverAutomatic                     // stale ACTIVE only; never clears a STOP
+	recoverGuided                        // reviewed `recover`; refuses under a STOP and never clears one
+)
+
+// The caller holds the container and root locks.
+func recoverSupervisorLocked(root string, mode recoveryMode) error {
 	i, grants, err := snapshotInventory(root)
 	if err != nil {
 		return err
@@ -531,14 +547,21 @@ func recoverSupervisorMode(root string, automatic bool, lockContainer func() (*o
 	if err != nil {
 		return err
 	}
-	if automatic && (len(grants) == 0 || supervisorStopped(root) || old == nil || old.Phase != "ACTIVE") {
+	if mode == recoverAutomatic && (len(grants) == 0 || supervisorStopped(root) || old == nil || old.Phase != "ACTIVE") {
 		return errors.New("automatic recovery requires stale ACTIVE, retained grants and no owner STOP")
+	}
+	if mode == recoverGuided && supervisorStopped(root) {
+		return errors.New("owner STOP is set; guided recovery never clears it")
 	}
 	id, err := randomGrantID()
 	if err != nil {
 		return err
 	}
-	data, err := json.Marshal(map[string]any{"previous": old, "stopped": supervisorStopped(root), "recovered_at": time.Now().UTC(), "automatic": automatic})
+	audit := map[string]any{"previous": old, "stopped": supervisorStopped(root), "recovered_at": time.Now().UTC(), "automatic": mode == recoverAutomatic}
+	if mode == recoverGuided {
+		audit["guided"] = true
+	}
+	data, err := json.Marshal(audit)
 	if err != nil {
 		return err
 	}
@@ -553,7 +576,7 @@ func recoverSupervisorMode(root string, automatic bool, lockContainer func() (*o
 			return err
 		}
 	}
-	if automatic {
+	if mode != recoverExplicit {
 		// Never remove an owner STOP, even if it appeared during recovery.
 		return nil
 	}

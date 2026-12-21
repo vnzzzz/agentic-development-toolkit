@@ -61,7 +61,11 @@ func readGrantAbandonment(g retainedGrant) (bool, error) {
 // Recovery is exclusive with both supervisor and legacy execution. Never
 // use a new grant to bypass an unresolved record or delete its journal.
 func withGrantRecovery(root, id string, fn func(grantInventory, retainedGrant) error) error {
-	containerLock, err := lockDispatcher()
+	return withGrantRecoveryUsing(root, id, lockDispatcher, fn)
+}
+
+func withGrantRecoveryUsing(root, id string, lockContainer func() (*os.File, error), fn func(grantInventory, retainedGrant) error) error {
+	containerLock, err := lockContainer()
 	if err != nil {
 		return err
 	}
@@ -93,20 +97,30 @@ func withGrantRecovery(root, id string, fn func(grantInventory, retainedGrant) e
 }
 
 func abandonGrant(root, id, expected string) error {
-	return withGrantRecovery(root, id, func(_ grantInventory, g retainedGrant) error {
-		sha, err := grantJournalDigest(g)
-		if err != nil || sha != expected || !unresolvedGrant(g) {
-			return errors.New("journal changed or no unresolved evidence")
-		}
-		if err := privateInfo(filepath.Join(g.Dir, "STOP"), 0600, false); err != nil {
-			return errors.New("revoke grant before abandoning unknown work")
-		}
-		data, err := json.Marshal(grantAbandonment{PolicySHA: g.Journal.PolicySHA, JournalSHA: sha, At: time.Now().UTC()})
-		if err != nil {
-			return err
-		}
-		return writeNew(filepath.Join(g.Dir, "abandoned.json"), data)
+	return abandonGrantUsing(root, id, expected, lockDispatcher)
+}
+
+func abandonGrantUsing(root, id, expected string, lockContainer func() (*os.File, error)) error {
+	return withGrantRecoveryUsing(root, id, lockContainer, func(_ grantInventory, g retainedGrant) error {
+		return abandonLocked(g, expected)
 	})
+}
+
+// The caller holds the container, root and grant locks, so the journal read
+// into g cannot change before abandoned.json binds to its digest.
+func abandonLocked(g retainedGrant, expected string) error {
+	sha, err := grantJournalDigest(g)
+	if err != nil || sha != expected || !unresolvedGrant(g) {
+		return errors.New("journal changed or no unresolved evidence")
+	}
+	if err := privateInfo(filepath.Join(g.Dir, "STOP"), 0600, false); err != nil {
+		return errors.New("revoke grant before abandoning unknown work")
+	}
+	data, err := json.Marshal(grantAbandonment{PolicySHA: g.Journal.PolicySHA, JournalSHA: sha, At: time.Now().UTC()})
+	if err != nil {
+		return err
+	}
+	return writeNew(filepath.Join(g.Dir, "abandoned.json"), data)
 }
 
 // Local explicit recovery authorizes bounded readback of an existing intent

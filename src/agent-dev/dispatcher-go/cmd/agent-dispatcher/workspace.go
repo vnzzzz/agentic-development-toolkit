@@ -390,11 +390,16 @@ func writeWorkspace(out io.Writer, report workspaceReport, styled, details bool)
 				if a.Bytes != nil {
 					size = workspaceBytes(*a.Bytes)
 				}
-				extra := ""
+				// These two rows are not aggregated, so the row's own Git
+				// registration (for example locked) must stay visible here.
+				git, extra := "", ""
+				if a.Git != "" {
+					git = "  ·  git " + notice(a.Git)
+				}
 				if name == "State" {
 					extra = "  ·  declared " + report.Storage
 				}
-				fmt.Fprintf(&b, "  %s  %s  ·  rebuild %s%s\n    %q\n", accent("1", fmt.Sprintf("%-8s", name)), size, notice(a.Rebuild), extra, a.Path)
+				fmt.Fprintf(&b, "  %s  %s%s  ·  rebuild %s%s\n    %q\n", accent("1", fmt.Sprintf("%-8s", name)), size, git, notice(a.Rebuild), extra, a.Path)
 			}
 		}
 		first := true

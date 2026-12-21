@@ -108,8 +108,12 @@ func TestWorkspaceInventory(t *testing.T) {
 	if err := workspaceCLI([]string{"--state", root, "--plain"}, &out); err != nil ||
 		!strings.Contains(out.String(), "Registration only  1  ·  size unknown for 1") ||
 		!strings.Contains(out.String(), "    git      locked 1\n") || strings.Contains(out.String(), external) ||
-		!strings.Contains(out.String(), fmt.Sprintf("%-17s  1  ·  3 B\n", "Caches")) ||strings.ContainsAny(out.String(), "\x1b") {
+		!strings.Contains(out.String(), fmt.Sprintf("%-17s  1  ·  3 B\n", "Caches")) || strings.ContainsAny(out.String(), "\x1b") {
 		t.Fatal("unexpected plain output", err, out.String())
+	}
+	// The real checkout's own Git registration is part of the default view.
+	if line := workspaceLine(out.String(), "  Checkout"); !strings.Contains(line, "  ·  git registered  ·  rebuild ") {
+		t.Fatalf("checkout line lost its Git status: %q", line)
 	}
 	out.Reset()
 	if err := workspaceCLI([]string{"--state", root, "--plain", "--details"}, &out); err != nil ||
@@ -173,7 +177,7 @@ func TestWorkspaceCompactView(t *testing.T) {
 			t.Fatalf("line exceeds 80 columns: %q", line)
 		}
 	}
-	if !strings.HasPrefix(manyText, "Workspace  owner/repo\n\n  Checkout  5.0 MiB  ·  rebuild at-risk\n    \"/w/repo\"\n  State     4.0 KiB") ||
+	if !strings.HasPrefix(manyText, "Workspace  owner/repo\n\n  Checkout  5.0 MiB  ·  git registered  ·  rebuild at-risk\n    \"/w/repo\"\n  State     4.0 KiB") ||
 		strings.Contains(manyText, "/x/reg-") || strings.Contains(manyText, "grant-") {
 		t.Fatalf("checkout and state must lead; aggregated paths stay in --details:\n%s", manyText)
 	}
@@ -240,6 +244,47 @@ func TestWorkspaceCompactView(t *testing.T) {
 		styled := render(many, true, d)
 		if !strings.Contains(styled, "\x1b[") || ansi.ReplaceAllString(styled, "") != render(many, false, d) {
 			t.Fatal("styled output differs from plain beyond escapes")
+		}
+	}
+}
+
+func workspaceLine(text, prefix string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			return line
+		}
+	}
+	return ""
+}
+
+// The checkout row is never folded into a group, so its own Git registration
+// (a locked or prunable checkout in particular) must stay visible in the
+// default view regardless of how many other paths exist.
+func TestWorkspaceCheckoutGitStatus(t *testing.T) {
+	for _, status := range []string{"registered", "locked", "prunable"} {
+		for _, n := range []int{3, 19} {
+			r := workspaceSynthetic(n, n)
+			r.Assets[0].Git = status
+			var plain, styled bytes.Buffer
+			if err := writeWorkspace(&plain, r, false, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeWorkspace(&styled, r, true, false); err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf("  Checkout  5.0 MiB  ·  git %s  ·  rebuild at-risk", status)
+			if got := workspaceLine(plain.String(), "  Checkout"); got != want {
+				t.Fatalf("%s/%d: checkout line = %q, want %q", status, n, got, want)
+			}
+			// Only the state row, which has no Git registration, omits it.
+			if line := workspaceLine(plain.String(), "  State"); strings.Contains(line, "git ") {
+				t.Fatalf("state row must not report Git status: %q", line)
+			}
+			// registered is routine; locked and prunable are highlighted like the
+			// aggregated rows.
+			if got, want := strings.Contains(styled.String(), "git \x1b[33m"+status+"\x1b[0m"), status != "registered"; got != want {
+				t.Fatalf("%s/%d: highlighted = %v, want %v:\n%s", status, n, got, want, styled.String())
+			}
 		}
 	}
 }

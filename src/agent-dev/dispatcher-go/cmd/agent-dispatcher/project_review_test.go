@@ -84,7 +84,9 @@ func TestInteractiveProjectFirstTask(t *testing.T) {
 
 // Grant A stays eligible while the Owner prepares, reviews and adds B on
 // another Issue of the same Supervisor. Owner actions are counted as
-// commands plus typed confirmations for the shortest successful path.
+// commands plus typed confirmations, through the same functions the CLI
+// calls (not the CLI process, terminal or App wrapper), for the normal path
+// and for one where the first setup is rejected.
 func TestProjectSecondGrantWhileFirstActive(t *testing.T) {
 	root, a, first, head := grantFixture(t)
 	if err := os.Chmod(filepath.Dir(root), 0700); err != nil {
@@ -121,16 +123,20 @@ func TestProjectSecondGrantWhileFirstActive(t *testing.T) {
 	withArgv := func(argv []string, variants map[string][]string) {
 		b.Profiles = map[string]ExecutionProfile{"check": {Mode: "command", Argv: argv, CommandVariants: variants}}
 	}
-	ops := 0
-	// Misconfiguration: rejected with the fix, nothing saved.
-	ops++
-	withArgv([]string{"printf", "%s"}, variants)
-	if _, err := projectSetup(root, b, ""); err == nil || !strings.Contains(err.Error(), "--command-arg=/usr/bin/make") {
-		t.Fatal("missing executable guidance", err)
-	}
+	// Count the same steps for both paths: commands the Owner runs and words
+	// the Owner types to approve. Only the rejected path adds a command.
+	var commands, approvals, rejected int
+	// Misconfiguration first: executable and argument given as one
+	// --command-arg. Rejected with the fix, nothing saved, no approval.
+	rejected++
 	withArgv([]string{"/usr/bin/printf %s", "x"}, variants)
 	if _, err := projectSetup(root, b, ""); err == nil || !strings.Contains(err.Error(), "not parsed by a shell") {
 		t.Fatal("missing argv boundary guidance", err)
+	}
+	// Not counted: a relative executable gets the same kind of guidance.
+	withArgv([]string{"printf", "%s"}, variants)
+	if _, err := projectSetup(root, b, ""); err == nil || !strings.Contains(err.Error(), "--command-arg=/usr/bin/make") {
+		t.Fatal("missing executable guidance", err)
 	}
 	if _, err := os.Stat(projectConfigPath(root)); !os.IsNotExist(err) {
 		t.Fatal("rejected setup saved configuration")
@@ -148,7 +154,7 @@ func TestProjectSecondGrantWhileFirstActive(t *testing.T) {
 
 	// Fixed setup: the confirmation shows the resolved argv, not a shell string.
 	out.Reset()
-	ops += 2
+	commands, approvals = commands+1, approvals+1
 	setup := func(approval string) (map[string]any, error) { return projectSetup(root, b, approval) }
 	if err := runProjectSteps("setup", strings.NewReader("save\n"), &out, setup); err != nil {
 		t.Fatal(err)
@@ -185,7 +191,7 @@ func TestProjectSecondGrantWhileFirstActive(t *testing.T) {
 		t.Fatal("authorization without confirmation")
 	}
 	out.Reset()
-	ops += 2
+	commands, approvals = commands+1, approvals+1
 	if err := runProjectSteps("authorize", strings.NewReader("authorize\n"), &out, authorize); err != nil || second == "" {
 		t.Fatal("second grant", err)
 	}
@@ -197,7 +203,7 @@ func TestProjectSecondGrantWhileFirstActive(t *testing.T) {
 		t.Fatal("old authorization approval replayed")
 	}
 	if _, _, err := authorizeProject(root, expiry, 4, "", preflight); err == nil ||
-		!strings.Contains(err.Error(), second) || !strings.Contains(err.Error(), "grant-revoke") {
+		!strings.HasSuffix(err.Error(), summaryCommand([]string{"agent-dispatcher", "grant-revoke", "--state", root, "--grant", second}, false)) {
 		t.Fatal("same-Issue authorization not refused with guidance", err)
 	}
 	if frozen() != before {
@@ -277,7 +283,13 @@ func TestProjectSecondGrantWhileFirstActive(t *testing.T) {
 			t.Fatal("reviewed argv differs from executed argv", c.Variant)
 		}
 	}
-	t.Logf("Owner actions for grant B: %d (setup + save, authorize + authorize, plus one rejected setup)", ops)
+	// The rejection adds one command and no approval; it saves nothing.
+	if commands != 2 || approvals != 2 || rejected != 1 {
+		t.Fatal("unexpected Owner action count", commands, approvals, rejected)
+	}
+	t.Logf("Owner actions for grant B: normal %d (%d commands + %d typed approvals); "+
+		"after one rejected setup %d (one more command, same %d approvals)",
+		commands+approvals, commands, approvals, commands+approvals+rejected, approvals)
 }
 
 func TestProjectReviewInput(t *testing.T) {

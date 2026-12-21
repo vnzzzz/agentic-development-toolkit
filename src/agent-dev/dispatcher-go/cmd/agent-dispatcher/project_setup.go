@@ -204,9 +204,7 @@ func authorizeProject(root string, expires time.Time, tasks int, approve string,
 			return nil, "", err
 		}
 		if id := eligibleIssueGrant(grants, c.Scope.Issue); id != "" {
-			return nil, "", fmt.Errorf("route already has an eligible grant: Issue #%d has %s; wait for its expiry or task cap, "+
-				"or revoke it with agent-dispatcher grant-revoke --state %s --grant %s, then preview again; "+
-				"for another Issue, run setup with that --issue first", c.Scope.Issue, id, root, id)
+			return nil, "", issueGrantRefusal(c.Scope.Issue, id, root)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, "", err
@@ -245,6 +243,21 @@ func eligibleIssueGrant(grants []retainedGrant, issue int64) string {
 		}
 	}
 	return ""
+}
+
+// Explain the refusal only; the eligibility check above decides it. Revoking
+// is one manual option for the Owner, never an action taken here. The state
+// root is quoted as a shell argument; a root that cannot be shown safely is
+// omitted, keeping the Issue, grant ID and options needed to decide.
+func issueGrantRefusal(issue int64, id, root string) error {
+	revoke := "revoke it manually with agent-dispatcher grant-revoke --grant " + id +
+		" and this state root (command not shown: the state root contains control characters), then preview again"
+	if cmd := summaryCommand([]string{"agent-dispatcher", "grant-revoke", "--state", root, "--grant", id}, false); cmd != "" {
+		revoke = "revoke it manually, then preview again: " + cmd
+	}
+	return fmt.Errorf("route already has an eligible grant: Issue #%d has %s; nothing was changed. "+
+		"Options: wait for its expiry or task cap; for another Issue, run setup with that --issue first; "+
+		"or, if you choose to end this grant, %s", issue, id, revoke)
 }
 
 func projectPreflight(p Policy) (int64, error) {

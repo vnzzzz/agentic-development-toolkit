@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -106,6 +107,8 @@ type recoveryAdvice struct {
 	JournalSHA    string     `json:"journal_sha256,omitempty"`
 	Commands      [][]string `json:"commands,omitempty"`
 	OwnerDecision bool       `json:"owner_decision_required"`
+	// Local diagnosis of a denied task. It adds no command and no authority.
+	PermissionDenial *permissionDiagnosis `json:"permission_denial,omitempty"`
 }
 
 func supervisorRecoveryAdvice(root string, grants []retainedGrant, action, lockStatus string) ([]recoveryAdvice, error) {
@@ -141,6 +144,12 @@ func supervisorRecoveryAdvice(root string, grants []retainedGrant, action, lockS
 				a.Reason = "REVIEW_UNKNOWN_EFFECT"
 				for _, r := range g.Journal.Records {
 					switch r.State {
+					case "UNCERTAIN":
+						// Diagnosis only: no mutation command, and the task stays unresolved.
+						if r.Outcome == "PERMISSION_DENIED" {
+							a.Reason = "REVIEW_PERMISSION_DENIAL"
+							a.PermissionDenial = diagnosePermissionDenial(context.Background(), g, r)
+						}
 					case "ADVANCING", "PUBLISHING":
 						a.Reason = "READBACK_PUBLICATION_INTENT"
 						a.Commands = [][]string{command("supervisor-reconcile", args...)}

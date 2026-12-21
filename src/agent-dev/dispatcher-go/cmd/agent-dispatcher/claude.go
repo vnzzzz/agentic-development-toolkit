@@ -26,7 +26,7 @@ func parseTerminal(data []byte) (Terminal, error) {
 		}
 	}
 	if count == 1 && len(terminal.Denied) > 0 {
-		return terminal, errPermissionDenied
+		return terminal, claudeDenial(terminal.Denied)
 	}
 	if count != 1 || terminal.Subtype != "success" || terminal.Error == nil || *terminal.Error ||
 		terminal.Turns < 1 ||

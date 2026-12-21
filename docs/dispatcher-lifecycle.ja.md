@@ -61,6 +61,7 @@ agent-dispatcher grant-add --state /absolute/supervisor --policy /private/next-p
 | `workspace` の集約した通常表示と、パスごとの一覧を示す `--details`（[プロジェクトの保存先を確認する](#プロジェクトの保存先を確認する)） | 2.13.0 |
 | `supervisor-status`・`summary` の `lifecycle.halt_cause`、`halt_review`、`lifecycle.transport.last_failure_at`（[停止原因](#稼働状態付き限定session)） | 2.13.0 |
 | 対話確認での解決済みargvの表示、`setup`・`authorize` での同じIssueの有効grantの案内 | 2.13.0 |
+| `summary`・`supervisor-status` の権限拒否の診断と `summary --details`（[権限拒否を診断する](#権限拒否を診断する)） | 2.13.0の後（未公開） |
 
 2.13.0の追加機能は、自動復旧、再試行、認可範囲を変えません。
 
@@ -166,11 +167,11 @@ agent-dispatcher grant-renew --state ROOT --grant OLD_ID --expires-at RFC3339 --
 
 日常の確認には `agent-dispatcher summary` を使う。次の操作に続き、対象のgrantごとに残りタスク数・profile・期限を表示する。メーターの塗りつぶしは**残りタスク数**を表す。上限が大きいときは10目盛りに縮め、併記する「残り／上限」には正確な数を示す。ほかのgrantは状態ごとに集計する。復旧コマンドには選択したrootを含め、実行は利用者に委ねる。ローカルの状態を示すもので、GitHubへの問い合わせや稼働確認は行わない。
 
-rootは `--state ROOT`、`AGENT_DISPATCHER_STATE_ROOT`、標準rootの順に選ぶ。`--plain` または `NO_COLOR=1` で装飾を無効にできる。パイプや `TERM=dumb` でも装飾しない。`summary --json` は `supervisor-status --state ROOT` と同じ完全なJSONを返す。既存コマンドの出力は変わらない。
+rootは `--state ROOT`、`AGENT_DISPATCHER_STATE_ROOT`、標準rootの順に選ぶ。`--plain` または `NO_COLOR=1` で装飾を無効にできる。パイプや `TERM=dumb` でも装飾しない。`--details` は権限拒否の後に、開始commitと保全手順を追加する。`summary --json` は `supervisor-status --state ROOT` と同じ完全なJSONを返す。既存コマンドの出力は変わらない。
 
 localの `supervisor-status` はgrantごとの `authorization_state`・`remaining_tasks`、rootの `eligible_grants`・`next_action` も表示する。policy本文を調べず期限切れ・失効・上限到達・実行中/不明履歴・STOP・通信待ちを区別できる。lock保持/取得不可やACTIVE snapshotはlivenessの証明ではない。次actionは案内であり承認ではない。不明履歴を確認してから復旧し、再実行/resetしない。
 
-local復旧では `supervisor-status` が `next_action` に加え `recovery_advice` を表示する。対象grant・exact journal digest・該当command引数を示し、task/result本文は出力しない。lock保持中または取得不可なら復旧commandを提示しない。履歴解決済みのidle rootではstatusを確認後、明示的に `agent-dispatcher supervisor-recover --state ROOT --detach` を実行すれば復旧と通常起動を1回で要求できる。従来の `supervisor-recover` と同じSTOP復旧権限を要求し、起動失敗は別途報告して復旧済み状態を巻き戻さない。不明POST/push/status intentは既存 `supervisor-reconcile` が設定済みApp経由でreadbackし、既知READY resultはgrant有効時に別途明示 `supervisor-publish` が必要。不明実行を自動放棄・再実行しない。必要時に既存revoke/abandon判断へ使うjournal digestを表示する。案内はsnapshotであり稼働証明・認可ではなく、各commandが従来の検査を再実行する。
+local復旧では `supervisor-status` が `next_action` に加え `recovery_advice` を表示する。対象grant・exact journal digest・該当command引数を示し、task/result本文は出力しない。lock保持中または取得不可なら復旧commandを提示しない。履歴解決済みのidle rootではstatusを確認後、明示的に `agent-dispatcher supervisor-recover --state ROOT --detach` を実行すれば復旧と通常起動を1回で要求できる。従来の `supervisor-recover` と同じSTOP復旧権限を要求し、起動失敗は別途報告して復旧済み状態を巻き戻さない。不明POST/push/status intentは既存 `supervisor-reconcile` が設定済みApp経由でreadbackし、既知READY resultはgrant有効時に別途明示 `supervisor-publish` が必要。不明実行を自動放棄・再実行しない。権限拒否で停止したtaskの理由は `REVIEW_PERMISSION_DENIAL` でcommandは表示しない（[診断](#権限拒否を診断する)）。必要時に既存revoke/abandon判断へ使うjournal digestを表示する。案内はsnapshotであり稼働証明・認可ではなく、各commandが従来の検査を再実行する。
 
 `publish_scope: true` ではlive statusに直近5件までの受理拒否をcomment ID降順で表示する。認可authorによるroute特定可能かつ永続記録済みの拒否のみを対象とし、comment ID・有効な場合のtask UUID・固定理由codeを含める。新規公開projectionはscanして既存statusを更新し、拒否ごとのcommentは追加しない。拒否指示には予約・launchがない。編集・再利用せず、正常かつ認可範囲内の場合のみ契約を修正して新規UUID/commentを提出する。route不明envelope・別author・整合性衝突は通常の修正可能な拒否と分類しない。旧journalは読取可能だが新規理由code記録・projection公開後にdowngradeしない。
 
@@ -205,6 +206,29 @@ mount準備後にoperatorが所有者・mode（remote UID・0700）を確認し�
 2.12.0 の `workspace` は常に各パスを一覧し、`--details` はありません。集約した通常表示と、その一覧を保つ `--details` は 2.13.0 で追加しました。`--json` の出力はどちらの版でも同じです。
 
 永続化の宣言とは別に、保存先ごとに再構築時の条件を確認します。`verify-remount` は同じマウントの再利用が必要、`volatile` はメモリ上、`at-risk` はコンテナのルートファイルシステム上、`unknown` は情報不足です。リンクした worktree の利用には元の Git 管理情報とパスの整合も必要です。
+
+### 権限拒否を診断する
+
+Claude Code CLIの終端eventに拒否されたtool要求が記録されていると、CLIの終了codeが0でも、そのtaskは `UNCERTAIN` / `PERMISSION_DENIED` として記録される。終了codeが0以外の場合は従来どおり `CLAUDE_CLI_EXIT` に分類され、拒否の証跡は残らない。拒否は検証結果ではなく、拒否より前に何も実行されなかった証明でもない。他の未解決recordと同様に、Ownerが履歴を解決するまで受付は停止したままになる。idleなrootで `agent-dispatcher summary` を実行すると、既存のOwner判断の横に診断が表示され、`--details` を付けると保全手順が加わる。`summary --json` と `supervisor-status` は同じ固定項目を、理由 `REVIEW_PERMISSION_DENIAL` の `recovery_advice[].permission_denial` として返す。`--details` はJSONを変えない。
+
+**拒否されたrequest。** journalには合計と固定分類ごとの件数を記録する。分類は `READ`（Read・Glob・Grep）、`EDIT`（Edit・Writeなど）、`SHELL`（Bash）、`WEB`、`MCP`、`UNKNOWN`。分類はtool名の完全一致で行い、該当しないものは入力から推測せず `UNKNOWN` とする。拒否の理由は記録も推測もしない。Codexの拒否されたcommandは最初の拒否でstream解析を止めるため、下限値（`partial`）として記録する。task worktreeの作成元になった開始commitも保持する。tool名・tool入力・command・path・diff・file名・credentialは保存も表示もせず、GitHubのstatusやresultにも追加しない。
+
+**task worktree。** snapshotを取るたびに読み取り専用で調べ、lock保持中は調べない。Gitは任意lockなしで実行し、作成・更新・削除をしない。表示するのは件数のみで、file名や内容は表示しない。
+
+| 状態 | 意味 |
+| --- | --- |
+| `CHANGES_RETAINED` | 開始commit以降のcommit、またはstaged・unstaged・untrackedのfileがある。indexとworktreeの両方で変更したfileは両方に数える。 |
+| `NO_CHANGES` | 4つの件数がすべて判明し、すべて0。ignored fileは別に数え、変更とは見なさない。 |
+| `UNVERIFIABLE` | 実体のcheckoutではない（symlink、空directory、読めないGit metadata、timeout）、または件数が不明で、判明している件数に0でないものがない。不明な件数はJSONでは `null`、表示では `?` とし、`0` にしない。変更なしとは報告しない。 |
+| `WORKSPACE_MISSING` | 期待される場所にworktree directoryが存在しない。 |
+
+この証跡の導入前に書かれたjournalでは、toolの分類を「未記録」、commit件数を「不明」と表示する。開始commitは推測しないためである。staged・unstaged・untrackedの件数は引き続き表示する。
+
+**未検証の変更を保全する。** 変更が残っている場合、`summary --details` はOwnerが実行する既存のGitとtarのcommandを表示する。Dispatcherは実行せず、worktree・そのindex・refのいずれも変更しない。private（`0700`）な一時directoryを作り、`tracked.patch`（開始commitに対する `git diff --binary`。commit、staged・unstagedの追跡対象の変更を含む）、`untracked.tar`（ignoredでないuntracked file）、commitがある場合は `commits.bundle` を書き出す。ignored file、`.git`、入れ子のrepositoryは除外する。これらのfileはsecret scanされておらず未検証のため、共有前に確認する。開始commitが記録されていない場合、patchは `HEAD` と比較し、commitは分離できない。containerを再構築する可能性がある場合は、`TMPDIR` ではなく永続的な場所を使う。
+
+診断は何も解決しない。成功とは扱わず、taskの再実行・再試行、stage・commit・push、権限の拡張、grantの更新、別grantへの引き継ぎを行わない。受付停止は維持され、revoke後の `grant-abandon` を含む既存のOwner判断も変わらない。作業を続けるには、保全した変更を確認し、新しい認可の下で新しいtaskを投稿する。
+
+この診断は公開済みの2.13.0には含まれない。旧versionが書いたjournalは読み込める。旧実行ファイルの厳格な読込は、新しい `permission_denial` recordを含むjournalを拒否することがある。回避のために履歴を削除・編集せず、そのrootでは新しいversionを使う。
 
 ### 再開と照合復旧
 

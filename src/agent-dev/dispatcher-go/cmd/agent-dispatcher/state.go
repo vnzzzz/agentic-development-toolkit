@@ -34,6 +34,8 @@ type Record struct {
 	Failure   *TaskFailure `json:"failure,omitempty"`
 
 	Execution *ExecutionEvidence `json:"execution,omitempty"`
+	// Absent in journals written before denial evidence existed.
+	PermissionDenial *PermissionDenial `json:"permission_denial,omitempty"`
 }
 
 // Rejected comments never reached reservation. Store only identity and a fixed reason.
@@ -256,7 +258,7 @@ func loadHistory(dir string) (Policy, *Journal, error) {
 			return p, nil, errors.New("invalid journal record")
 		}
 		seen[r.CommentID] = true
-		if !validTaskFailure(r) || !validExecutionEvidence(r) {
+		if !validTaskFailure(r) || !validExecutionEvidence(r) || !validPermissionDenial(r) {
 			return p, nil, errors.New("invalid task failure metadata")
 		}
 		if err := validateAdvanceRecord(publicationForRecord(p, &j, r), r); err != nil {

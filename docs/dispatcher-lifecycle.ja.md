@@ -75,6 +75,49 @@ agent-dispatcher summary
 
 setupはSupervisor rootの隣にowner専用の再利用設定だけを保存し、grant登録やworker起動は行わない。設定変更時は再度setupし、変更前後の値を確認して承認する。authorizeは新しい有限期限/task上限と最新remote comment下限を使用し、保持journalを維持する。同じrouteに有効grantがある場合は拒否する。両previewの承認は提案値に結び付き、変更時は再承認が必要。設定表示はlocalのみとし、command引数にcredentialを含めない。consumer適用前に実機setup・rebuildを検証する。
 
+対話確認では、`agent-dev` 2.12.0 はprofile名だけを表示する。argvは出力されたplan JSONで確認する。以下は2.12.0より後の変更で追加した表示で、2.12.0には無い。本書では特定のrelease版に結び付けていないため、利用前に導入版のrelease noteを確認する。確認画面では、workerと同じ解決処理で各実行可能な直接commandを表示する。表示するのは実行ファイル、引数1つを1要素とするJSON配列のargv（shellなし）、およびその選択の結果に記録される `argv_sha256` である（file artifact slotはtaskごとに置換されるため、digestは表示しない）。named variantは各variantの完全なargvを表示する。variant名はsuffixを選ぶだけで、引数としては渡されない。最終行にはIssue statusでの公開範囲を示す。`publish_scope` 有効時はprofile名・mode・上限・variant名を公開し、実行ファイルとargvは公開しない。setupがcommandを拒否した場合は、profile名と直し方を表示する。絶対パスの実行ファイル（例: `command -v make` の出力）を最初の `--command-arg` に、各引数をそれぞれ別の `--command-arg` に指定する。修正後は再度setupする。修正前のpreviewへの承認では保存できない。
+
+#### 稼働中に別のgrantを追加する
+
+稼働中のSupervisorは各task前にinventoryを読み直すため、新しく登録したgrantは再起動なしで使われる。登録時に書き込むのは新grantとinventoryだけで、既存grantのpolicy・journal・live statusは変わらない。新grantのIssueとprofileで選ぶ。
+
+| 状況 | 操作 | 対応版 |
+| --- | --- | --- |
+| 別Issueで、`setup` optionで表せる範囲 | そのIssueで `setup --interactive` → `authorize --interactive` | 2.12.0以降 |
+| 有効grantと同じIssue | `authorize` は拒否する。期限・task上限を待つか、終了させると判断した場合に限り `grant-revoke` で手動取消してから認可する。退役済みgrantは `grant-renew` で更新する | 2.12.0以降 |
+| named variant・artifactなど高度なprofile、または2.12.0未満 | private policyを書き `grant-add`（直接登録）を使う | `grant-add`: 2.2.0以降。named variant・artifact: 下記参照 |
+
+`grant-add` は2.2.0で導入されたが、policyで使えるprofile機能は版によって異なる。named command variant（`command_variants`）とfile artifactは2.4.0には無く、2.5.0時点のsourceには両方ある。2.2.0〜2.12.0のそれ以外の版は本書では確認しておらず、動作を保証しない。そのようなpolicyを書く前に `agent-dispatcher --version` とその版の文書を確認する。
+
+別IssueでのOwner操作は、どの経路も同じ数え方（実行するcommand数＋承認のために入力する確認語数）で比べる。
+
+| 経路 | command | 承認の確認語 | 合計 |
+| --- | --- | --- | --- |
+| 通常 | 2（`setup`、`authorize`） | 2（`save`、`authorize`） | 4 |
+| 最初の `setup` が、実行ファイルと引数を1つの `--command-arg` にしたため拒否された場合 | 3（拒否された `setup`、修正後の `setup`、`authorize`） | 2 | 5 |
+
+拒否時は何も保存されず、承認も不要。承認操作はどちらの経路も2回で、2.12.0と同じであり、2.12.0より後に追加したcommand表示によって減ってはいない。`TestProjectSecondGrantWhileFirstActive` は、CLIと同じsetup・authorize・確認の関数を呼んでこの回数を確認する。CLI process、terminal、App wrapper、remote preflightは実行せず、2.12.0も実行していない。2.12.0の回数は、文書化された2段階の確認（`save` の後に `authorize`）からの推定であり、実測ではない。
+
+通常経路:
+
+```sh
+agent-dispatcher setup --interactive --issue 43 --author 12345 --base main \
+  --command-arg=/usr/bin/make --command-arg=validate
+agent-dispatcher authorize --interactive --max-tasks 4 \
+  --expires-at "$(date -u -d '+2 hours' +%Y-%m-%dT%H:%M:%SZ)"
+```
+
+setupが置き換えるのは保存済み設定で、grantではない。後で最初のIssueを再度認可する場合は、そのIssueで再度setupする。Issueに有効grantがある場合は、`save` の前にsetup確認でその旨を表示する。authorizeのerrorは、そのgrant ID、何も変更していないこと、選択肢（期限・task上限を待つ、別Issueでsetupする、Ownerがgrantを終了させると判断した場合に限り手動で取消す）を示す。表示する `grant-revoke` commandでは、state rootを1つのshell引数として引用する。rootに制御文字が含まれる場合はcommandを省き、grant IDと選択肢は残す。Dispatcherがgrantを自動で取消すことはない。この判定は緩めない。
+
+高度なprivate policyの場合:
+
+```sh
+agent-dispatcher grant-add --state ROOT --policy /private/next-policy.json
+agent-dispatcher supervisor-status --state ROOT
+```
+
+`grant-add` にはpreviewも承認digestもなく、実行そのものが承認になる。実行前に、workspace外のowner専用policy fileを自分で確認する。確認項目は、Supervisorと同じ `repo`・`workspace`・`author_id`・`publisher_id`、`issue`、未来の `expires_at`、`max_tasks`、そのIssueの最新commentを下回らない `after_comment_id`、`publish_scope`、各profileの `argv` と `command_variants`。identity不一致、root満杯（32 grant）、STOPは拒否し、新しい `GRANT_ID` を割り当てる。同じIssueの有効grantは拒否しない。2つのgrantが同じIssueを共有する場合、指示者は各taskに対象の `grant_id` を入れる必要がある。各grantは自分のIDを指定したtaskだけを受け付け、他は無視する。task UUIDとcomment identityはroot内の全保持grantで重複排除されるため、再利用したUUIDは二重実行されず拒否される。Supervisorは全grantを通して一度に1 taskだけ実行し、どれかのgrantに未解決recordがあれば全grantの受付を止める。意図的な重複でなければ、1 Issueにつき有効grantは1つにする。
+
 ### 起動・再接続の自動化（opt-in）
 
 Dev Container起動・接続時に既存managed Supervisorを自動起動するには、consumerの `devcontainer.json` のcontainer環境で一度だけ明示設定する。

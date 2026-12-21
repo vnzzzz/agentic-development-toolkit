@@ -75,6 +75,49 @@ The default state root is `/var/lib/agentic-dev/dispatcher-state/supervisor`; in
 
 Setup saves only a reusable owner-private configuration beside the supervisor root. It does not enroll a grant or start a worker. To change configuration, run setup again and review the old/new values before approving. Authorize uses a fresh finite expiry/task cap and a current remote comment lower bound, preserves retained journals, and refuses an already eligible grant on the same route. Both previews bind approval to the proposed values; a changed preview requires fresh approval. The displayed configuration is local only; do not put credentials in command arguments. Verify native setup and rebuild in the consumer before adoption.
 
+In the interactive confirmation, `agent-dev` 2.12.0 shows only profile names; review the argv in the printed plan JSON. The following is added by a change after 2.12.0 and is not in 2.12.0; it is not tied to a released version here, so check the release notes of your installed version before relying on it. The confirmation also lists each runnable direct command as resolved by the worker: the executable, the argv as a JSON array with one element per argument (no shell), and its `argv_sha256`, which a result for that selection reports (file-artifact slots are replaced per task, so no digest is shown for them). With named variants, each variant is listed with its full argv; the variant name only selects its suffix and is never an argument. A final line states what the Issue status publishes: with `publish_scope`, profile names, modes, limits and variant names; executables and argv are never published. If setup rejects a command, it names the profile and the fix: pass the absolute executable (for example from `command -v make`) as the first `--command-arg`, then each argument as its own `--command-arg`. Run setup again; an approval of the previous preview cannot save the corrected command.
+
+#### Add a grant while another is active
+
+A running Supervisor reloads its inventory before each task, so a newly enrolled grant is used without restart. Enrollment writes only the new grant and the inventory; existing grants keep their policy, journal and live status. Choose by the new grant's Issue and profiles:
+
+| Situation | Operation | Version |
+| --- | --- | --- |
+| Another Issue, scope expressible with `setup` options | `setup --interactive` for that Issue, then `authorize --interactive` | 2.12.0 or later |
+| Same Issue as an eligible grant | `authorize` refuses. Wait for expiry or task cap, or, if you choose to end it, revoke it manually with `grant-revoke`, then authorize; renew a retired grant with `grant-renew` | 2.12.0 or later |
+| Named variants, artifacts, other advanced profiles, or before 2.12.0 | Write a private policy and use `grant-add` (direct enrollment) | `grant-add`: 2.2.0 or later. Named variants and artifacts: see below |
+
+`grant-add` was introduced in 2.2.0, but the profile features a policy can use depend on the version. Named command variants (`command_variants`) and file artifacts are not in 2.4.0; the 2.5.0 source has both. Other versions between 2.2.0 and 2.12.0 have not been checked for this page, and no behavior is promised for them; check `agent-dispatcher --version` and that version's documentation before writing such a policy.
+
+For another Issue, Owner actions are counted the same way for every path: commands run plus words typed to approve.
+
+| Path | Commands | Typed approvals | Total |
+| --- | --- | --- | --- |
+| Normal | 2 (`setup`, `authorize`) | 2 (`save`, `authorize`) | 4 |
+| First `setup` rejected because the executable and an argument were one `--command-arg` | 3 (rejected `setup`, corrected `setup`, `authorize`) | 2 | 5 |
+
+The rejection saves nothing and needs no approval. The number of approvals is two on both paths, the same as in 2.12.0; the command review added after 2.12.0 does not reduce it. `TestProjectSecondGrantWhileFirstActive` checks these counts by calling the same setup, authorize and confirmation functions the CLI uses. It does not run the CLI process, a terminal, the App wrapper or remote preflight, and does not run 2.12.0. The 2.12.0 count is an inference from its documented two-step confirmation (`save`, then `authorize`), not a measurement.
+
+Normal path:
+
+```sh
+agent-dispatcher setup --interactive --issue 43 --author 12345 --base main \
+  --command-arg=/usr/bin/make --command-arg=validate
+agent-dispatcher authorize --interactive --max-tasks 4 \
+  --expires-at "$(date -u -d '+2 hours' +%Y-%m-%dT%H:%M:%SZ)"
+```
+
+Setup replaces the saved configuration, not the grants; to authorize the first Issue again later, run setup for it again. If the Issue already has an eligible grant, the setup confirmation says so before `save`. The authorize error names that grant, states that nothing was changed, and lists the options: wait for expiry or the task cap, set up another Issue, or, only if the Owner chooses to end the grant, revoke it manually. The `grant-revoke` command it shows quotes the state root as one shell argument; if the root contains control characters, the command is omitted and the grant ID and options remain. The Dispatcher never revokes a grant for you. This check is not relaxed.
+
+With an advanced private policy:
+
+```sh
+agent-dispatcher grant-add --state ROOT --policy /private/next-policy.json
+agent-dispatcher supervisor-status --state ROOT
+```
+
+`grant-add` has no preview or approval digest; running it is the approval. Before running it, review the owner-private policy file outside the workspace yourself: the same `repo`, `workspace`, `author_id` and `publisher_id` as the Supervisor, `issue`, a future `expires_at`, `max_tasks`, `after_comment_id` at least the latest existing comment on that Issue, `publish_scope`, and each profile's `argv` and `command_variants`. It refuses a different identity, a full root (32 grants) or STOP, and allocates a new `GRANT_ID`. It does not refuse an eligible grant on the same Issue. When two grants share one Issue, the coordinator must put the intended `grant_id` in each task: a grant admits only tasks naming its own ID and ignores the others. Task UUIDs and comment identities are deduplicated across all retained grants on the root, so a reused UUID is rejected rather than run twice. The Supervisor executes one task at a time across all grants, and an unresolved record in any grant blocks admission for all of them. Prefer one eligible grant per Issue unless the overlap is intentional.
+
 ### Optional startup and reattachment
 
 To start the existing managed Supervisor automatically after Dev Container start or attachment, opt in once in the consumer's `devcontainer.json` container environment:

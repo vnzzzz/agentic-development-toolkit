@@ -34,6 +34,9 @@ func projectTemplate(root string, p Policy) (projectConfig, error) {
 	if p.StateStorage != "persistent" || !sessionMode(c.policy(time.Now().Add(time.Hour), 32, 1)) {
 		return c, errors.New("bounded persistent project scope required")
 	}
+	if err := commandArgvGuidance(p); err != nil {
+		return c, err
+	}
 	return c, validatePolicy(c.policy(time.Now().Add(time.Hour), 32, 1), root)
 }
 
@@ -92,6 +95,8 @@ func projectSetup(root string, p Policy, approve string) (map[string]any, error)
 	if err != nil {
 		return nil, err
 	}
+	// Advisory only: authorize repeats the same check under the inventory lock.
+	var issueGrant string
 	if _, err := os.Lstat(root); err == nil {
 		i, grants, err := snapshotInventory(root)
 		if err != nil || !i.matches(p) {
@@ -100,6 +105,7 @@ func projectSetup(root string, p Policy, approve string) (map[string]any, error)
 		if _, err := grantHistory(grants, ""); err != nil {
 			return nil, err
 		}
+		issueGrant = eligibleIssueGrant(grants, p.Issue)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
@@ -117,6 +123,9 @@ func projectSetup(root string, p Policy, approve string) (map[string]any, error)
 	}
 	approval := digest(append([]byte("project-setup:"+priorSHA+":"), data...))
 	plan := map[string]any{"previous": previous, "configuration": c, "approval_sha256": approval}
+	if issueGrant != "" {
+		plan["issue_grant"] = issueGrant
+	}
 	if approve == "" {
 		return plan, nil
 	}
@@ -194,10 +203,8 @@ func authorizeProject(root string, expires time.Time, tasks int, approve string,
 		if _, err := grantHistory(grants, ""); err != nil {
 			return nil, "", err
 		}
-		for _, g := range grants {
-			if g.Policy.Issue == c.Scope.Issue && allowed(g.Dir, g.Policy) && !taskLimitReached(g.Policy, g.Journal) {
-				return nil, "", errors.New("route already has an eligible grant; retire it before authorizing")
-			}
+		if id := eligibleIssueGrant(grants, c.Scope.Issue); id != "" {
+			return nil, "", issueGrantRefusal(c.Scope.Issue, id, root)
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, "", err
@@ -225,6 +232,32 @@ func authorizeProject(root string, expires time.Time, tasks int, approve string,
 		id, err = initSupervisor(root, p)
 	}
 	return plan, id, err
+}
+
+// One eligible grant per coordination Issue through project authorization.
+// Retired history on the Issue only raises the comment lower bound.
+func eligibleIssueGrant(grants []retainedGrant, issue int64) string {
+	for _, g := range grants {
+		if g.Policy.Issue == issue && allowed(g.Dir, g.Policy) && !taskLimitReached(g.Policy, g.Journal) {
+			return g.Policy.GrantID
+		}
+	}
+	return ""
+}
+
+// Explain the refusal only; the eligibility check above decides it. Revoking
+// is one manual option for the Owner, never an action taken here. The state
+// root is quoted as a shell argument; a root that cannot be shown safely is
+// omitted, keeping the Issue, grant ID and options needed to decide.
+func issueGrantRefusal(issue int64, id, root string) error {
+	revoke := "revoke it manually with agent-dispatcher grant-revoke --grant " + id +
+		" and this state root (command not shown: the state root contains control characters), then preview again"
+	if cmd := summaryCommand([]string{"agent-dispatcher", "grant-revoke", "--state", root, "--grant", id}, false); cmd != "" {
+		revoke = "revoke it manually, then preview again: " + cmd
+	}
+	return fmt.Errorf("route already has an eligible grant: Issue #%d has %s; nothing was changed. "+
+		"Options: wait for its expiry or task cap; for another Issue, run setup with that --issue first; "+
+		"or, if you choose to end this grant, %s", issue, id, revoke)
 }
 
 func projectPreflight(p Policy) (int64, error) {

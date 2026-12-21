@@ -3,9 +3,46 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
+
+// The same-Issue refusal quotes the state root as one shell argument and
+// omits a command it cannot show safely, keeping what the Owner needs.
+func TestIssueGrantRefusalQuotesStateRoot(t *testing.T) {
+	const id = "0123456789abcdef0123456789abcdef"
+	common := []string{"Issue #43 has " + id, "nothing was changed", "wait for its expiry or task cap",
+		"run setup with that --issue", "if you choose to end this grant", "revoke it manually", "preview again"}
+	for _, c := range []struct{ root, cmd string }{
+		{"/state/supervisor", "agent-dispatcher grant-revoke --state /state/supervisor --grant " + id},
+		{"/state/my supervisor", "agent-dispatcher grant-revoke --state '/state/my supervisor' --grant " + id},
+		{`/state/it's "x"`, `agent-dispatcher grant-revoke --state '/state/it'"'"'s "x"' --grant ` + id},
+		{"/state/a;rm -rf $HOME", "agent-dispatcher grant-revoke --state '/state/a;rm -rf $HOME' --grant " + id},
+	} {
+		msg := issueGrantRefusal(43, id, c.root).Error()
+		if !strings.HasSuffix(msg, ": "+c.cmd) {
+			t.Fatalf("root %q: command not quoted as one trailing argument:\n%s", c.root, msg)
+		}
+		for _, want := range common {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("root %q: refusal lacks %q:\n%s", c.root, want, msg)
+			}
+		}
+	}
+	for _, root := range []string{"/state/a\nb", "/state/a\rb", "/state/a\x1b[2Jb", "/state/a\tb"} {
+		msg := issueGrantRefusal(43, id, root).Error()
+		if strings.ContainsFunc(msg, func(r rune) bool { return r < 0x20 || r == 0x7f }) ||
+			strings.Contains(msg, "--state") || strings.Contains(msg, root) {
+			t.Fatalf("root %q: control characters or unsafe command shown:\n%q", root, msg)
+		}
+		for _, want := range append(common, "grant-revoke --grant "+id, "command not shown") {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("root %q: refusal lacks %q:\n%s", root, want, msg)
+			}
+		}
+	}
+}
 
 func TestProjectSetupAndAuthorization(t *testing.T) {
 	oldRoot, p, _, _ := grantFixture(t)

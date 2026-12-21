@@ -115,6 +115,39 @@ func TestCommandVariantLocalShape(t *testing.T) {
 	}
 }
 
+func TestCommandReviewBoundaries(t *testing.T) {
+	p := Policy{Issue: 7, Profiles: map[string]ExecutionProfile{
+		"fixed":  {Mode: "command", Argv: []string{"/usr/bin/printf", "a b", "line\nnext; rm -rf x"}},
+		"choice": {Mode: "command", Argv: []string{"/usr/bin/printf"}, CommandVariants: map[string][]string{"fast": {}}},
+		"file":   {Mode: "command", Argv: []string{"/usr/bin/cp", artifactInputArg, artifactOutputArg}, FileArtifactMaxBytes: 1024, FileFromProfiles: []string{"fixed"}},
+		"read":   {Mode: "goal-readonly"},
+	}}
+	review, err := commandReview(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv, _ := json.Marshal([]string{"/usr/bin/printf", "a b", "line\nnext; rm -rf x"})
+	for _, want := range []string{
+		`"fixed"` + "\n", `argv ["/usr/bin/printf","a b","line\nnext; rm -rf x"]`, "argv_sha256 " + digest(argv),
+		`"choice" variant "fast"` + "\n", `argv ["/usr/bin/printf"]`,
+		"artifact slots are replaced", "no scope summary is published",
+	} {
+		if !strings.Contains(review, want) {
+			t.Fatalf("review lacks %q:\n%s", want, review)
+		}
+	}
+	if strings.Contains(review, "line\nnext") || strings.Contains(review, `"read"`) {
+		t.Fatal("raw control character or agent profile in command review")
+	}
+	p.LiveStatus, p.PublishScope = true, true
+	if review, _ = commandReview(p); !strings.Contains(review, "Issue #7 status lists profile names") {
+		t.Fatal("public scope not described")
+	}
+	if review, err = commandReview(Policy{Profile: "goal-readonly"}); err != nil || review != "" {
+		t.Fatal("legacy profile review", err)
+	}
+}
+
 func TestManagedVariantScopeAndSwitch(t *testing.T) {
 	root, p, _, head := grantFixture(t)
 	p.Issue++

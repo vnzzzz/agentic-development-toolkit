@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -27,18 +29,29 @@ func runProjectSteps(command string, in io.Reader, out io.Writer, step func(stri
 		return err
 	}
 	c := plan["configuration"].(projectConfig)
+	commands, err := commandReview(c.Scope)
+	if err != nil {
+		return err
+	}
 	var prompt strings.Builder
 	fmt.Fprintf(&prompt, "\n%s  Issue #%d  |  coordinator %d\n", c.Scope.Repo, c.Scope.Issue, c.Scope.Author)
 	fmt.Fprintf(&prompt, "State     %q\nProfiles  %s\n", c.Root, strings.Join(profileNames(c.Scope), ", "))
+	prompt.WriteString(commands)
 	word := "save"
 	if command == "authorize" {
 		word = "authorize"
 		fmt.Fprintf(&prompt, "Limit     %d tasks until %s\n", plan["max_tasks"], plan["expires_at"].(time.Time).UTC().Format(time.RFC3339))
 		fmt.Fprintf(&prompt, "Only comments after #%d are in scope.\n", plan["after_comment_id"])
-	} else if plan["previous"].(*projectConfig) != nil {
-		fmt.Fprintln(&prompt, "Replace the saved configuration. Existing grants stay unchanged.")
+		fmt.Fprintln(&prompt, "Adds a separate grant. Existing grants keep their policy and journal.")
 	} else {
-		fmt.Fprintln(&prompt, "Save the configuration only. No tasks will be authorized.")
+		if plan["previous"].(*projectConfig) != nil {
+			fmt.Fprintln(&prompt, "Replace the saved configuration. Existing grants stay unchanged.")
+		} else {
+			fmt.Fprintln(&prompt, "Save the configuration only. No tasks will be authorized.")
+		}
+		if id, _ := plan["issue_grant"].(string); id != "" {
+			fmt.Fprintf(&prompt, "Issue #%d already has eligible grant %s; authorize refuses until it expires, reaches its cap or is revoked.\n", c.Scope.Issue, id)
+		}
 	}
 	fmt.Fprintf(&prompt, "Review the full plan above. Type %q to confirm, or Enter to cancel: ", word)
 	if _, err := io.WriteString(out, prompt.String()); err != nil {
@@ -50,6 +63,96 @@ func runProjectSteps(command string, in io.Reader, out io.Writer, step func(stri
 	}
 	_, err = step(approval)
 	return err
+}
+
+type reviewedCommand struct {
+	Profile, Variant string
+	Argv             []string
+	Slots            bool
+}
+
+// Resolve every runnable selection with the worker's own resolver. With named
+// variants the base argv alone is not runnable, so it is not listed.
+func reviewedCommands(p Policy) ([]reviewedCommand, error) {
+	var out []reviewedCommand
+	for _, name := range profileNames(p) {
+		s, ok := p.Profiles[name]
+		if !ok || s.Mode != "command" {
+			continue
+		}
+		variants := commandVariantNames(s)
+		if len(variants) == 0 {
+			variants = []string{""}
+		}
+		for _, v := range variants {
+			argv, err := selectedCommandArgv(s, v)
+			if err != nil {
+				return nil, fmt.Errorf("profile %q: %w", name, err)
+			}
+			out = append(out, reviewedCommand{Profile: name, Variant: v, Argv: argv, Slots: usesFileArtifact(s)})
+		}
+	}
+	return out, nil
+}
+
+// Show argv as a JSON array: one element per argument, never a shell string.
+// The digest is the same argv_sha256 a result reports for that selection.
+func commandReview(p Policy) (string, error) {
+	commands, err := reviewedCommands(p)
+	if err != nil || len(commands) == 0 {
+		return "", err
+	}
+	var b strings.Builder
+	b.WriteString("Commands  run directly, no shell; each JSON element is one argument.\n")
+	b.WriteString("          A variant name only selects its argv; the name itself is not passed.\n")
+	for _, c := range commands {
+		data, err := json.Marshal(c.Argv)
+		if err != nil {
+			return "", err
+		}
+		label := fmt.Sprintf("%q", c.Profile)
+		if c.Variant != "" {
+			label += fmt.Sprintf(" variant %q", c.Variant)
+		}
+		fmt.Fprintf(&b, "  %s\n    exec %q\n    argv %s\n", label, c.Argv[0], data)
+		if c.Slots {
+			b.WriteString("    artifact slots are replaced by per-task paths before execution\n")
+		} else {
+			fmt.Fprintf(&b, "    argv_sha256 %s\n", digest(data))
+		}
+	}
+	if p.LiveStatus && p.PublishScope {
+		fmt.Fprintf(&b, "Public    Issue #%d status lists profile names, modes, limits and variant names.\n", p.Issue)
+	} else {
+		b.WriteString("Public    no scope summary is published.\n")
+	}
+	b.WriteString("          Executables and argv stay local; results show only argv_sha256.\n")
+	return b.String(), nil
+}
+
+// Explain common direct-command mistakes before the generic policy error.
+// These are the same conditions validateCatalog enforces; nothing new is
+// accepted.
+func commandArgvGuidance(p Policy) error {
+	for _, name := range profileNames(p) {
+		s, ok := p.Profiles[name]
+		if !ok || s.Mode != "command" || len(s.Argv) == 0 {
+			continue
+		}
+		exe := s.Argv[0]
+		fix := "pass the absolute executable as the first --command-arg and each argument as its own --command-arg, for example --command-arg=/usr/bin/make --command-arg=validate"
+		if !filepath.IsAbs(exe) || filepath.Clean(exe) != exe {
+			return fmt.Errorf("profile %q: executable %q must be an absolute clean path: %s", name, exe, fix)
+		}
+		info, err := os.Stat(exe)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+			if strings.ContainsAny(exe, " \t\n") {
+				return fmt.Errorf("profile %q: executable %q is not a file; argv is not parsed by a shell: %s", name, exe, fix)
+			}
+			return fmt.Errorf("profile %q: %q is not an executable file here; use the absolute path printed by `command -v NAME`", name, exe)
+		}
+	}
+	return nil
 }
 
 func projectNext(command, root string) {

@@ -36,6 +36,10 @@ type transportSummary struct {
 	ElapsedMS         int64             `json:"elapsed_ms"`
 	RevokeUnconfirmed int64             `json:"revoke_unconfirmed,omitempty"`
 	LastFailure       *transportFailure `json:"last_failure,omitempty"`
+
+	// When LastFailure was observed. It may have been recovered by a retry
+	// and is not, by itself, the reason a supervisor halted.
+	LastFailureAt *time.Time `json:"last_failure_at,omitempty"`
 }
 
 type transportStats struct {
@@ -109,7 +113,8 @@ func (s *transportStats) record(method string, retry bool, elapsed time.Duration
 		var f *transportFailure
 		if errors.As(err, &f) {
 			copy := *f
-			s.s.LastFailure = &copy
+			at := time.Now().UTC()
+			s.s.LastFailure, s.s.LastFailureAt = &copy, &at
 		}
 	}
 }
@@ -185,6 +190,9 @@ func validTransportSummary(s *transportSummary) bool {
 		return false
 	}
 	f := s.LastFailure
+	if s.LastFailureAt != nil && (f == nil || s.LastFailureAt.IsZero()) {
+		return false
+	}
 	if f == nil {
 		return true
 	}

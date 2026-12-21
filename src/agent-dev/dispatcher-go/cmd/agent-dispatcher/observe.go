@@ -138,6 +138,17 @@ type liveObserver struct {
 	failed          bool
 	identityFailed  bool
 	idleReadBlocked bool
+
+	// The first status failure; later and terminal failures never replace it.
+	failure error
+}
+
+// Caller holds o.mu.
+func (o *liveObserver) failureLocked() error {
+	if o.failure != nil {
+		return o.failure
+	}
+	return errStatusUnavailable
 }
 
 func nowStamp() string { return time.Now().UTC().Format(time.RFC3339Nano) }
@@ -170,7 +181,7 @@ func openLiveObserver(ctx context.Context, dir string, p Policy, j *Journal, api
 		if p.GrantID != "" && isGETDeadline(err) {
 			return nil, errSupervisorReadUnavailable
 		}
-		return nil, errStatusUnavailable
+		return nil, stageFailure("GRANT_ACTIVATION", err, errStatusUnavailable)
 	}
 	id, err := findStatus(all, p, b, s)
 	if err != nil {
@@ -198,7 +209,7 @@ func openLiveObserver(ctx context.Context, dir string, p Policy, j *Journal, api
 		}
 		all, err = api.comments(ctx)
 		if err != nil {
-			return nil, errStatusUnavailable
+			return nil, stageFailure("GRANT_ACTIVATION", err, errStatusUnavailable)
 		}
 		id, err = findStatus(all, p, b, s)
 		if err != nil {
@@ -231,7 +242,7 @@ func (o *liveObserver) healthy() error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.failed {
-		return errStatusUnavailable
+		return o.failureLocked()
 	}
 	if o.idleReadBlocked {
 		return errSupervisorReadUnavailable
@@ -253,9 +264,10 @@ func (o *liveObserver) recoverIdleRead(ctx context.Context) error {
 	defer o.release()
 	o.mu.Lock()
 	blocked, failed, snapshot := o.idleReadBlocked, o.failed, o.snapshot
+	failure := o.failureLocked()
 	o.mu.Unlock()
 	if failed {
-		return errStatusUnavailable
+		return failure
 	}
 	if !blocked {
 		return nil
@@ -268,10 +280,10 @@ func (o *liveObserver) recoverIdleRead(ctx context.Context) error {
 		if isGETDeadline(err) {
 			return errSupervisorReadUnavailable
 		}
-		return o.fail(false)
+		return o.fail("STATUS_READ", snapshot.Phase, err, false)
 	}
 	if c.ID != o.id || !statusIdentity(c, o.p, snapshot) {
-		return o.fail(true)
+		return o.fail("STATUS_IDENTITY", snapshot.Phase, errStatusIdentity, true)
 	}
 	o.mu.Lock()
 	o.idleReadBlocked = false
@@ -306,20 +318,34 @@ func (o *liveObserver) acquire(ctx context.Context) error {
 
 func (o *liveObserver) release() { <-o.gate }
 
-func (o *liveObserver) fail(identity bool) error {
+// Fixed observations for status failures that carry no transport code.
+var errStatusIdentity = errors.New("IDENTITY_MISMATCH")
+var errStatusUnconfirmed = errors.New("UNCONFIRMED")
+
+// Record the stage and status phase of the first failure only. observed
+// contributes fixed codes; its text is never retained.
+func (o *liveObserver) fail(stage, phase string, observed error, identity bool) error {
 	o.mu.Lock()
+	defer o.mu.Unlock()
 	o.failed = true
 	o.identityFailed = o.identityFailed || identity
-	o.mu.Unlock()
-	return errStatusUnavailable
+	if o.failure == nil {
+		c := newHaltCause(stage, phase, observed)
+		switch observed {
+		case errStatusIdentity, errStatusUnconfirmed:
+			c.Reason = observed.Error()
+		}
+		o.failure = &haltError{cause: c, err: errStatusUnavailable}
+	}
+	return o.failure
 }
 
 // Caller owns the gate. Copy metadata under a short lock before doing I/O.
 func (o *liveObserver) sendLocked(ctx context.Context, terminal bool) error {
 	o.mu.Lock()
 	if o.identityFailed || (o.failed && !terminal) {
-		o.mu.Unlock()
-		return errStatusUnavailable
+		defer o.mu.Unlock()
+		return o.failureLocked()
 	}
 	if o.idleReadBlocked && !terminal {
 		o.mu.Unlock()
@@ -332,9 +358,10 @@ func (o *liveObserver) sendLocked(ctx context.Context, terminal bool) error {
 	o.snapshot.HeartbeatAt = nowStamp()
 	snapshot, failed := o.snapshot, o.failed
 	o.mu.Unlock()
+	phase := snapshot.Phase
 	body, err := snapshot.body()
 	if err != nil {
-		return o.fail(true)
+		return o.fail("STATUS_WRITE", phase, err, true)
 	}
 	// Recheck the exact bot-owned target before editing.
 	previous, err := o.api.fetch(ctx, o.id)
@@ -355,34 +382,39 @@ func (o *liveObserver) sendLocked(ctx context.Context, terminal bool) error {
 			o.mu.Unlock()
 			return errSupervisorReadUnavailable
 		}
-		return o.fail(false)
+		// Pre-update GET: no PATCH was attempted in this call.
+		return o.fail("STATUS_READ", phase, err, false)
 	}
 	if previous.ID != o.id || !statusIdentity(previous, o.p, snapshot) {
-		return o.fail(true)
+		return o.fail("STATUS_IDENTITY", phase, errStatusIdentity, true)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	c, err := o.api.patchStatus(ctx, o.id, body)
-	if err != nil {
+	c, patchErr := o.api.patchStatus(ctx, o.id, body)
+	if patchErr != nil {
+		observed := patchErr
+		if transportReason(patchErr) == "" && ctx.Err() != nil {
+			observed = ctx.Err()
+		}
 		if ctx.Err() != nil {
-			return o.fail(false)
+			return o.fail("STATUS_WRITE", phase, observed, false)
 		}
 		// Lost PATCH response: an exact readback proves this same update.
 		// Do not repeat the mutation or accept merely a matching session.
 		c, err = o.api.fetch(ctx, o.id)
 		if err != nil {
-			return o.fail(false)
+			return o.fail("STATUS_WRITE", phase, observed, false)
 		}
 		if c.ID != o.id || !statusIdentity(c, o.p, snapshot) {
-			return o.fail(true)
+			return o.fail("STATUS_IDENTITY", phase, errStatusIdentity, true)
 		}
 		if c.Body != body {
-			return o.fail(false)
+			return o.fail("STATUS_WRITE", phase, errStatusUnconfirmed, false)
 		}
 	}
 	if c.ID != o.id || c.Body != body || !statusIdentity(c, o.p, snapshot) {
-		return o.fail(true)
+		return o.fail("STATUS_IDENTITY", phase, errStatusIdentity, true)
 	}
 	return nil
 }
@@ -401,8 +433,8 @@ func (o *liveObserver) setPhase(ctx context.Context, j *Journal, phase string, t
 	defer o.release()
 	o.mu.Lock()
 	if o.identityFailed || (o.failed && !terminal) {
-		o.mu.Unlock()
-		return errStatusUnavailable
+		defer o.mu.Unlock()
+		return o.failureLocked()
 	}
 	if o.idleReadBlocked && !terminal {
 		o.mu.Unlock()
@@ -417,7 +449,7 @@ func (o *liveObserver) setPhase(ctx context.Context, j *Journal, phase string, t
 		projection.Rejected, projection.RecentRejections = len(j.Rejections), recent
 		o.mu.Unlock()
 		if err := scanRejectionProjection(ctx, o.p, projection); err != nil {
-			return o.fail(false)
+			return o.fail("STATUS_SCAN", phase, err, false)
 		}
 		o.mu.Lock()
 		before = o.snapshot
@@ -428,7 +460,7 @@ func (o *liveObserver) setPhase(ctx context.Context, j *Journal, phase string, t
 		projection.WorkItems = items
 		o.mu.Unlock()
 		if err := scanWorkItemsProjection(ctx, o.p, projection); err != nil {
-			return o.fail(false)
+			return o.fail("STATUS_SCAN", phase, err, false)
 		}
 		o.mu.Lock()
 		before = o.snapshot

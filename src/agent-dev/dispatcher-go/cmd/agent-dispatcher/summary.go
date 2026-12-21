@@ -93,6 +93,61 @@ func summaryRecoveryReason(reason string) string {
 	}
 }
 
+// Halt causes are validated fixed codes; never render free text here.
+func summaryHaltStage(c *haltCause) string {
+	label := map[string]string{
+		"STARTUP": "startup", "LIFECYCLE_WRITE": "local lifecycle write", "INVENTORY": "local grant inventory",
+		"IDENTITY": "supervisor identity check", "HISTORY": "task history check", "GRANT_ACTIVATION": "grant activation",
+		"POLL": "queue poll", "TASK_FETCH": "task re-read before reservation", "WORKSPACE": "local workspace check",
+		"TASK": "task (unresolved record)", "STATUS_READ": "live status read before update",
+		"STATUS_WRITE": "live status update", "STATUS_IDENTITY": "live status identity check",
+		"STATUS_SCAN": "live status disclosure scan",
+	}[c.Stage]
+	if label == "" {
+		label = "unclassified stage"
+	}
+	if c.StatusPhase != "" {
+		label += " (" + c.StatusPhase + ")"
+	}
+	return label
+}
+
+func summaryFailureCode(method, reason string, exit int) string {
+	code := reason
+	if method != "" {
+		code = method + " " + reason
+	}
+	if exit > 0 {
+		code += fmt.Sprintf(" (exit %d)", exit)
+	}
+	return code
+}
+
+func summaryHaltReview(review string) string {
+	switch review {
+	case "CHECK_GITHUB_READ":
+		return "GitHub read failed. A CLI exit alone does not prove a temporary outage; check connectivity and App access before recovery."
+	case "CHECK_LIVE_STATUS":
+		return "The live status update is unconfirmed. Check the status comment on GitHub before recovery; do not edit it."
+	case "CHECK_SECRET_SCANNER":
+		return "Check the secret scanner before recovery."
+	case "CHECK_LOCAL_STATE":
+		return "Check the local state directory, mount and grant inventory before recovery."
+	case "REVIEW_TASK_HISTORY":
+		return "Review the retained task history before recovery. Do not replay it."
+	case "CHECK_SUPERVISOR_IDENTITY":
+		return "The supervisor inventory identity changed. Review the state root before recovery."
+	case "CHECK_GRANT_ACTIVATION":
+		return "Check the grant runtime, scanner and App session before recovery."
+	case "CHECK_STARTUP":
+		return "Startup did not complete. Check the App session before recovery."
+	case "CAUSE_NOT_RECORDED":
+		return "The halt cause was not recorded. Review the full JSON before recovery."
+	default:
+		return "The halt cause could not be classified. Review the full JSON before recovery."
+	}
+}
+
 // Linux Dev Container: use a real terminal probe, not a character-device
 // approximation (e.g. /dev/null). No terminal package or external process.
 func summaryTerminal(out io.Writer) bool {
@@ -224,6 +279,26 @@ func writeSupervisorSummary(out io.Writer, report map[string]any, styled bool) e
 	}
 	if lifecycle != nil && lifecycle.ReadRecovery != nil {
 		fmt.Fprintf(&b, "  Connectivity retry: %s (%d consecutive timeouts)\n", lifecycle.ReadRecovery.RetryAfter.UTC().Format(time.RFC3339), lifecycle.ReadRecovery.ConsecutiveTimeouts)
+	}
+	if lifecycle != nil && lifecycle.Phase == "HALTED" {
+		cause := "not recorded (older lifecycle)"
+		if c := lifecycle.HaltCause; c != nil {
+			cause = summaryHaltStage(c) + " — " + summaryFailureCode(c.Method, c.Reason, c.ExitCode)
+		}
+		fmt.Fprintf(&b, "  %s %s\n", accent("33", "Halted at:"), cause)
+		if review, ok := report["halt_review"].(string); ok {
+			fmt.Fprintf(&b, "  %s\n", summaryHaltReview(review))
+		}
+	}
+	// The latest transport failure is shown separately: it may have been
+	// retried successfully and is not by itself the halt cause.
+	if lifecycle != nil && lifecycle.Transport != nil && lifecycle.Transport.LastFailure != nil {
+		f := lifecycle.Transport.LastFailure
+		at := "time not recorded"
+		if lifecycle.Transport.LastFailureAt != nil {
+			at = lifecycle.Transport.LastFailureAt.UTC().Format(time.RFC3339)
+		}
+		fmt.Fprintf(&b, "  Last remote failure: %s at %s\n", summaryFailureCode(f.Method, f.Reason, f.ExitCode), at)
 	}
 
 	// Keep the selected root and any required decision beside the action,

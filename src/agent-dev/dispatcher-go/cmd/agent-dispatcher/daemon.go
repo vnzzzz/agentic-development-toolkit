@@ -26,6 +26,7 @@ type daemonLifecycle struct {
 	Transport    *transportSummary     `json:"transport,omitempty"`
 	FinalStatus  string                `json:"final_status,omitempty"`
 	ReadRecovery *readRecoveryEvidence `json:"read_recovery,omitempty"`
+	HaltCause    *haltCause            `json:"halt_cause,omitempty"`
 
 	DispatcherResources *resourceEvidence `json:"dispatcher_resources,omitempty"`
 }
@@ -48,6 +49,10 @@ func readLifecycle(dir, policySHA string) (*daemonLifecycle, error) {
 	if state.ReadRecovery != nil && (state.Phase != "ACTIVE" ||
 		state.ReadRecovery.ConsecutiveTimeouts < 1 || state.ReadRecovery.RetryAfter.IsZero()) {
 		return nil, errors.New("invalid read recovery diagnostics")
+	}
+	// Older lifecycles have no halt cause; a recorded cause belongs to HALTED only.
+	if state.HaltCause != nil && (state.Phase != "HALTED" || !validHaltCause(state.HaltCause)) {
+		return nil, errors.New("invalid halt cause diagnostics")
 	}
 	if !validTransportSummary(state.Transport) || !validResourceEvidence(state.DispatcherResources) {
 		return nil, errors.New("invalid transport diagnostics")

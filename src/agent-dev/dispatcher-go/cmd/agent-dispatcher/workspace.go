@@ -214,11 +214,14 @@ func workspaceCLI(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("workspace", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	flags.StringVar(&root, "state", root, "absolute supervisor state directory")
-	asJSON := flags.Bool("json", false, "machine-readable inventory")
+	asJSON := flags.Bool("json", false, "machine-readable inventory (unchanged by --details)")
+	details := flags.Bool("details", false, "list each path with exact bytes and states")
 	plain := flags.Bool("plain", false, "disable terminal styling")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprintln(out, "Usage: agent-dispatcher workspace [--state ROOT] [--json] [--plain]")
+			flags.SetOutput(out)
+			fmt.Fprintln(out, "Usage: agent-dispatcher workspace [--state ROOT] [--details] [--json] [--plain]")
+			flags.PrintDefaults()
 			return nil
 		}
 		return err
@@ -234,20 +237,190 @@ func workspaceCLI(args []string, out io.Writer) error {
 	if *asJSON {
 		return json.NewEncoder(out).Encode(report)
 	}
-	style := !*plain && summaryTerminal(out)
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s  %s  ·  lock %s  ·  state declared %s\n", summaryAccent(style, "1", "Workspace"), report.Repo, report.Lock, report.Storage)
-	for _, a := range report.Assets {
-		size, usage := "—", a.Usage
-		if a.Bytes != nil {
-			size = fmt.Sprintf("%d B", *a.Bytes)
-		}
-		if a.Git != "" {
-			usage += " · git " + a.Git
-		}
-		fmt.Fprintf(&b, "\n%s  %s  ·  %s  ·  %s\n  %q\n", summaryAccent(style, "36", a.Kind), size, usage, a.Rebuild, a.Path)
+	return writeWorkspace(out, report, !*plain && summaryTerminal(out), *details)
+}
+
+// Display groups, in output order. Checkout and State are shown with their
+// location; the remaining groups are aggregated so the line count depends on
+// the distinct states present, not on the number of assets.
+var workspaceGroupOrder = []string{"Checkout", "State", "Managed worktrees", "Artifacts", "Caches", "Registration only"}
+
+func workspaceGroupName(a workspaceAsset) string {
+	switch {
+	case a.Kind == "state":
+		return "State"
+	case a.Kind == "worktree" && a.Usage == "anchor":
+		return "Checkout"
+	case a.Usage == "registration-only":
+		return "Registration only"
+	case a.Kind == "worktree":
+		return "Managed worktrees"
+	case a.Kind == "cache":
+		return "Caches"
+	default:
+		return "Artifacts"
 	}
-	b.WriteString("\nExclusive file bytes, excluding .git. Verify mounts and Git metadata before rebuild.\n")
-	_, err = io.WriteString(out, b.String())
+}
+
+// Sum exact integer bytes first; convert to binary units only for display.
+func workspaceBytes(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	units := []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
+	v, i := float64(n)/1024, 0
+	for v >= 1023.95 && i < len(units)-1 {
+		v, i = v/1024, i+1
+	}
+	return fmt.Sprintf("%.1f %s", v, units[i])
+}
+
+var workspaceRank = map[string]int{
+	"retained": 1, "unresolved": 2, "abandoned": 3, "managed": 4,
+	"registered": 10, "locked": 11, "prunable": 12, "unregistered": 13,
+	"verify-remount": 20, "volatile": 21, "at-risk": 22, "unknown": 30,
+}
+
+// Values that need attention before relying on or rebuilding a path. They are
+// highlighted, never interpreted as safe or unsafe to delete.
+var workspaceNotice = map[string]bool{
+	"unresolved": true, "abandoned": true, "locked": true, "prunable": true,
+	"unregistered": true, "volatile": true, "at-risk": true, "unknown": true,
+}
+
+func workspaceCounts(counts map[string]int, accent func(string, string) string) string {
+	keys := make([]string, 0, len(counts))
+	for k := range counts {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		ri, rj := workspaceRank[keys[i]], workspaceRank[keys[j]]
+		if ri == 0 {
+			ri = 100
+		}
+		if rj == 0 {
+			rj = 100
+		}
+		return ri < rj || ri == rj && keys[i] < keys[j]
+	})
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = fmt.Sprintf("%s %d", k, counts[k])
+		if workspaceNotice[k] {
+			parts[i] = accent("33", parts[i])
+		}
+	}
+	return strings.Join(parts, " · ")
+}
+
+func writeWorkspace(out io.Writer, report workspaceReport, styled, details bool) error {
+	var b strings.Builder
+	accent := func(code, text string) string { return summaryAccent(styled, code, text) }
+	notice := func(text string) string {
+		if workspaceNotice[text] {
+			return accent("33", text)
+		}
+		return text
+	}
+	fmt.Fprintf(&b, "%s  %s\n", accent("1", "Workspace"), report.Repo)
+	lock := "idle"
+	if report.Lock != "idle" {
+		lock = "held or unavailable"
+	}
+
+	if details {
+		for _, a := range report.Assets {
+			size, usage := "—", a.Usage
+			if a.Bytes != nil {
+				size = fmt.Sprintf("%d B", *a.Bytes)
+			}
+			if a.Git != "" {
+				usage += " · git " + notice(a.Git)
+			}
+			fmt.Fprintf(&b, "\n  %s  %s  ·  %s  ·  %s\n    %q\n", accent("36", a.Kind), size, usage, notice(a.Rebuild), a.Path)
+		}
+		fmt.Fprintf(&b, "\n%s  |  execution lock %s  |  state declared %s\n", accent("2", "Local snapshot only"), lock, report.Storage)
+		b.WriteString("  Exact file bytes excluding .git; — means not measured.\n")
+	} else {
+		type group struct {
+			count, unknown      int
+			bytes               int64
+			usage, git, rebuild map[string]int
+			assets              []workspaceAsset
+		}
+		groups := map[string]*group{}
+		for _, a := range report.Assets {
+			name := workspaceGroupName(a)
+			g := groups[name]
+			if g == nil {
+				g = &group{usage: map[string]int{}, git: map[string]int{}, rebuild: map[string]int{}}
+				groups[name] = g
+			}
+			g.count++
+			g.assets = append(g.assets, a)
+			if a.Bytes == nil {
+				g.unknown++
+			} else {
+				g.bytes += *a.Bytes
+			}
+			g.usage[a.Usage]++
+			if a.Git != "" {
+				g.git[a.Git]++
+			}
+			g.rebuild[a.Rebuild]++
+		}
+		sizeText := func(g *group) string {
+			switch {
+			case g.unknown == 0:
+				return workspaceBytes(g.bytes)
+			case g.unknown == g.count:
+				return fmt.Sprintf("size unknown for %d", g.unknown)
+			default:
+				return fmt.Sprintf("%s known · size unknown for %d", workspaceBytes(g.bytes), g.unknown)
+			}
+		}
+		b.WriteString("\n")
+		for _, name := range workspaceGroupOrder[:2] {
+			g := groups[name]
+			if g == nil {
+				continue
+			}
+			for _, a := range g.assets {
+				size := "size unknown"
+				if a.Bytes != nil {
+					size = workspaceBytes(*a.Bytes)
+				}
+				extra := ""
+				if name == "State" {
+					extra = "  ·  declared " + report.Storage
+				}
+				fmt.Fprintf(&b, "  %s  %s  ·  rebuild %s%s\n    %q\n", accent("1", fmt.Sprintf("%-8s", name)), size, notice(a.Rebuild), extra, a.Path)
+			}
+		}
+		first := true
+		for _, name := range workspaceGroupOrder[2:] {
+			g := groups[name]
+			if g == nil {
+				continue
+			}
+			if first {
+				b.WriteString("\n")
+				first = false
+			}
+			fmt.Fprintf(&b, "  %s  %d  ·  %s\n", accent("1", fmt.Sprintf("%-17s", name)), g.count, sizeText(g))
+			if name != "Registration only" {
+				fmt.Fprintf(&b, "    usage    %s\n", workspaceCounts(g.usage, accent))
+			}
+			if len(g.git) > 0 {
+				fmt.Fprintf(&b, "    git      %s\n", workspaceCounts(g.git, accent))
+			}
+			fmt.Fprintf(&b, "    rebuild  %s\n", workspaceCounts(g.rebuild, accent))
+		}
+		fmt.Fprintf(&b, "\n%s  |  execution lock %s  |  see --details\n", accent("2", "Local snapshot only"), lock)
+		b.WriteString("  File bytes excluding .git, summed per group.\n")
+	}
+	b.WriteString("  The execution lock is momentary; git locked protects a registration.\n")
+	b.WriteString("  Neither marks a path safe to delete. Verify mounts and Git before rebuild.\n")
+	_, err := io.WriteString(out, b.String())
 	return err
 }

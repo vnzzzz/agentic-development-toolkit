@@ -172,6 +172,21 @@ func runCycleWithHistory(ctx context.Context, dir string, p Policy, j *Journal, 
 	return false, admissionReadError(ctx, dir, p, obs.phase(ctx, j, "IDLE", nil, ""))
 }
 
+// Publication admission only reads GitHub before any reservation, so a failed
+// GET gets the same bounded retry as the queue poll. Everything else blocks.
+func admissionFailure(ctx context.Context, dir string, p Policy, err error) error {
+	var f *transportFailure
+	if errors.As(err, &f) && f.Method == "GET" {
+		if p.GrantID != "" && isGETDeadline(err) {
+			return admissionReadError(ctx, dir, p, errSupervisorReadUnavailable)
+		}
+		if readRetryable(err) && ctx.Err() == nil {
+			return admissionReadError(ctx, dir, p, stageFailure("ADMISSION", err, errPollUnavailable))
+		}
+	}
+	return stageFailure("ADMISSION", err, err)
+}
+
 // A normal PR-creation wait or a confirmed pre-reservation dynamic
 // start mismatch permits another candidate. Identity, read and mutation
 // errors remain blocking.
@@ -206,7 +221,7 @@ func prepareAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, 
 		var ready bool
 		p, ready, err = admitPublication(ctx, dir, p, j, *t, api)
 		if err != nil {
-			return p, false, err
+			return p, false, admissionFailure(ctx, dir, original, err)
 		}
 		if original.DynamicWorkItems != nil && original.PublishScope {
 			// Registration and PR binding are durable. Scan and disclose

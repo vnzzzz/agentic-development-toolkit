@@ -309,6 +309,8 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 			// The durable record holds the task failure stage and reason.
 			err = stageReason("TASK", "UNRESOLVED", err)
 		}
+		// Keeps any more specific stage already attached.
+		err = stageFailure("CYCLE", err, err)
 		return worked, err
 	}
 	next, idle, failures := 0, 0, 0

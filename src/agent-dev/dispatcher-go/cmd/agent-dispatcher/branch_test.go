@@ -107,7 +107,7 @@ func TestFetchBranchRequiresExactProofAndReadback(t *testing.T) {
 					return nil, nil
 				}
 			}
-			err := fetchBranch(context.Background(), p, task, pr, git)
+			err := fetchBranch(context.Background(), p, task, task.Branch, pr, git)
 			if (err == nil) != (tc.name == "success") || calls != tc.wantCalls {
 				t.Fatal(err, calls)
 			}

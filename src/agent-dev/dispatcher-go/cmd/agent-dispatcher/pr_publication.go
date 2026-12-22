@@ -7,8 +7,9 @@ import (
 	"time"
 )
 
-// A work item has one explicitly authorized, existing PR and branch. The
-// coordinator creates or reuses it once; this adapter never creates refs/PRs.
+// A work item has one explicitly authorized branch and at most one PR, which
+// the coordinator creates. This adapter never creates PRs; the only ref it
+// creates is a delegated dynamic work-item branch, by its first push.
 type PRPublication struct {
 	PR            int64    `json:"pr"`
 	Branch        string   `json:"branch"`
@@ -250,6 +251,21 @@ func (g github) prHead(ctx context.Context, p Policy) (string, error) {
 	if err := g.call(ctx, "metadata-read", nil, &repo, "--method", "GET", "repos/"+p.Repo); err != nil {
 		return "", err
 	}
+	if q.PR == 0 && dynamicBranch(g.p, q.Branch) {
+		head, err := g.branchHead(ctx, q.Branch)
+		if err != nil {
+			return "", err
+		}
+		if repo.DefaultBranch == "" || q.Branch == repo.DefaultBranch {
+			return "", errors.New("bootstrap branch identity mismatch")
+		}
+		// Not yet created: still at its registered start. This never matches
+		// a published SHA, so a lost or deleted advance stays unconfirmed.
+		if head == "" {
+			head = q.BootstrapHead
+		}
+		return head, nil
+	}
 	var ref branchReference
 	if err := g.call(ctx, "contents-read", nil, &ref, "--method", "GET", "repos/"+p.Repo+"/git/ref/heads/"+q.Branch); err != nil {
 		return "", err
@@ -268,10 +284,12 @@ func (g github) prHead(ctx context.Context, p Policy) (string, error) {
 	return validatePRHead(p, pr, ref, repo.DefaultBranch)
 }
 
-func advancePushArgs(url string, a PRAdvance) []string {
+// expected is the lease: the old SHA, or "" to require that the ref does not
+// exist, so creating a delegated branch never overwrites one.
+func advancePushArgs(url string, a PRAdvance, expected string) []string {
 	ref := "refs/heads/" + a.Branch
 	return []string{"push", "--porcelain", "--no-follow-tags", "--recurse-submodules=no",
-		"--no-verify", "--no-signed", "--force-with-lease=" + ref + ":" + a.OldSHA,
+		"--no-verify", "--no-signed", "--force-with-lease=" + ref + ":" + expected,
 		"--", url, a.NewSHA + ":" + ref}
 }
 
@@ -295,9 +313,18 @@ func (g github) pushAdvance(ctx context.Context, p Policy, a PRAdvance) error {
 	if err != nil || head != a.OldSHA {
 		return advanceFailure("PUSH_PREFLIGHT")
 	}
+	expected := a.OldSHA
 	if q.PR == 0 {
 		if dynamicBranch(g.p, q.Branch) {
 			if err := g.proveDynamicStart(ctx, g.p, q.Branch, a.OldSHA); err != nil {
+				return advanceFailure("PUSH_PREFLIGHT")
+			}
+			actual, err := g.branchHead(ctx, q.Branch)
+			if err != nil {
+				return advanceFailure("PUSH_PREFLIGHT")
+			}
+			expected = actual // the lease rejects any change after this read
+			if actual != "" && actual != a.OldSHA {
 				return advanceFailure("PUSH_PREFLIGHT")
 			}
 		}
@@ -321,7 +348,7 @@ func (g github) pushAdvance(ctx context.Context, p Policy, a PRAdvance) error {
 	}
 	// Explicit old SHA lease is CAS, not permission to rewrite ancestry.
 	// The candidate raw-parent check happened before durable intent.
-	args := append(prefix, advancePushArgs("https://github.com/"+p.Repo+".git", a)...)
+	args := append(prefix, advancePushArgs("https://github.com/"+p.Repo+".git", a, expected)...)
 	_, code, err := runCommandExitWithNotice(ctx, 120*time.Second, 16<<20, p.Workspace, env, nil, appGit, g.stats.recordRevocation, args...)
 	if err != nil {
 		return advanceFailure("PUSH_PROCESS_UNCERTAIN")

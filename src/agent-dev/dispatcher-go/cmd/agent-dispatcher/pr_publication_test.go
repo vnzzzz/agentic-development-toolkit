@@ -172,10 +172,10 @@ func TestPRAdvanceLeaseActualGit(t *testing.T) {
 	tree := git("rev-parse", head+"^{tree}")
 	newSHA := git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit-tree", tree, "-p", head, "-m", "candidate")
 	a := PRAdvance{PR: 101, Branch: "feat/work", OldSHA: head, NewSHA: newSHA}
-	git(advancePushArgs(bare, a)...)
+	git(advancePushArgs(bare, a, a.OldSHA)...)
 	other := git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit-tree", tree, "-p", head, "-m", "stale candidate")
 	a.NewSHA = other
-	cmd := exec.Command("git", append([]string{"-C", p.Workspace}, advancePushArgs(bare, a)...)...)
+	cmd := exec.Command("git", append([]string{"-C", p.Workspace}, advancePushArgs(bare, a, a.OldSHA)...)...)
 	if cmd.Run() == nil {
 		t.Fatal("stale lease overwrote existing work")
 	}

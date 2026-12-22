@@ -62,6 +62,7 @@ agent-dispatcher grant-add --state /absolute/supervisor --policy /private/next-p
 | `supervisor-status`・`summary` の `lifecycle.halt_cause`、`halt_review`、`lifecycle.transport.last_failure_at`（[停止原因](#稼働状態付き限定session)） | 2.13.0 |
 | 対話確認での解決済みargvの表示、`setup`・`authorize` での同じIssueの有効grantの案内 | 2.13.0 |
 | `summary`・`supervisor-status` の権限拒否の診断と `summary --details`（[権限拒否を診断する](#権限拒否を診断する)） | 2.13.0の後（未公開） |
+| `recover`: 権限拒否で停止したgrantの退役とsupervisor復旧を、確認付きの1回の対話で行う（[権限拒否から復旧する](#権限拒否から復旧する)） | 2.13.0の後（未公開） |
 
 2.13.0の追加機能は、自動復旧、再試行、認可範囲を変えません。
 
@@ -171,7 +172,7 @@ rootは `--state ROOT`、`AGENT_DISPATCHER_STATE_ROOT`、標準rootの順に選�
 
 localの `supervisor-status` はgrantごとの `authorization_state`・`remaining_tasks`、rootの `eligible_grants`・`next_action` も表示する。policy本文を調べず期限切れ・失効・上限到達・実行中/不明履歴・STOP・通信待ちを区別できる。lock保持/取得不可やACTIVE snapshotはlivenessの証明ではない。次actionは案内であり承認ではない。不明履歴を確認してから復旧し、再実行/resetしない。
 
-local復旧では `supervisor-status` が `next_action` に加え `recovery_advice` を表示する。対象grant・exact journal digest・該当command引数を示し、task/result本文は出力しない。lock保持中または取得不可なら復旧commandを提示しない。履歴解決済みのidle rootではstatusを確認後、明示的に `agent-dispatcher supervisor-recover --state ROOT --detach` を実行すれば復旧と通常起動を1回で要求できる。従来の `supervisor-recover` と同じSTOP復旧権限を要求し、起動失敗は別途報告して復旧済み状態を巻き戻さない。不明POST/push/status intentは既存 `supervisor-reconcile` が設定済みApp経由でreadbackし、既知READY resultはgrant有効時に別途明示 `supervisor-publish` が必要。不明実行を自動放棄・再実行しない。権限拒否で停止したtaskの理由は `REVIEW_PERMISSION_DENIAL` でcommandは表示しない（[診断](#権限拒否を診断する)）。必要時に既存revoke/abandon判断へ使うjournal digestを表示する。案内はsnapshotであり稼働証明・認可ではなく、各commandが従来の検査を再実行する。
+local復旧では `supervisor-status` が `next_action` に加え `recovery_advice` を表示する。対象grant・exact journal digest・該当command引数を示し、task/result本文は出力しない。lock保持中または取得不可なら復旧commandを提示しない。履歴解決済みのidle rootではstatusを確認後、明示的に `agent-dispatcher supervisor-recover --state ROOT --detach` を実行すれば復旧と通常起動を1回で要求できる。従来の `supervisor-recover` と同じSTOP復旧権限を要求し、起動失敗は別途報告して復旧済み状態を巻き戻さない。不明POST/push/status intentは既存 `supervisor-reconcile` が設定済みApp経由でreadbackし、既知READY resultはgrant有効時に別途明示 `supervisor-publish` が必要。不明実行を自動放棄・再実行しない。権限拒否で停止したtaskの理由は `REVIEW_PERMISSION_DENIAL`（[診断](#権限拒否を診断する)）。表示するcommandは確認付きの `recover` だけで、[ガイド付き復旧](#権限拒否から復旧する)が進められる場合に限る。revoke・abandon・復旧のcommandを単独では提示しない。必要時に既存revoke/abandon判断へ使うjournal digestを表示する。案内はsnapshotであり稼働証明・認可ではなく、各commandが従来の検査を再実行する。
 
 `publish_scope: true` ではlive statusに直近5件までの受理拒否をcomment ID降順で表示する。認可authorによるroute特定可能かつ永続記録済みの拒否のみを対象とし、comment ID・有効な場合のtask UUID・固定理由codeを含める。新規公開projectionはscanして既存statusを更新し、拒否ごとのcommentは追加しない。拒否指示には予約・launchがない。編集・再利用せず、正常かつ認可範囲内の場合のみ契約を修正して新規UUID/commentを提出する。route不明envelope・別author・整合性衝突は通常の修正可能な拒否と分類しない。旧journalは読取可能だが新規理由code記録・projection公開後にdowngradeしない。
 
@@ -235,9 +236,41 @@ indexとworktreeを別の層にするのは、あるfileをstageした後でwork
 
 `commits` はHEADにあり開始commitにないcommitの数で、bundleに含めるのはそれだけである。HEADが開始commitより後ろにある（`behind` が正）場合、表示はHEADがそれらの開始commitを含まないことを示してHEADのidを出す。後ろへ戻っただけのHEADにはbundleする対象がないためbundleを提示せず、履歴が分岐している場合はHEAD自身のcommitだけをbundleする。patchは引き続き、開始commitを基準にしたindexとworktreeの内容を表す。使える開始commitがない場合（旧record、またはこのrepositoryでHEADと関係づけられないcommit）は、commit件数が不明になり、patchは `HEAD` と比較し、taskによるcommitは区別もbundleもできない。ignored file、`.git`、入れ子のrepositoryは保全しない。indexにunmergedのpathがある場合、`summary` は `unmerged` を表示して手動確認が必要であることを示し、保全commandを表示しない。patchは競合を表現できず、Dispatcherは競合を解決も退避もしない。cleanupの前に、worktreeを自分で確認して複製する。これらのfileはsecret scanされておらず未検証のため、共有前に確認する。
 
-診断は何も解決しない。成功とは扱わず、taskの再実行・再試行、stage・commit・push、権限の拡張、grantの更新、別grantへの引き継ぎを行わない。受付停止は維持され、revoke後の `grant-abandon` を含む既存のOwner判断も変わらない。作業を続けるには、保全した変更を確認し、新しい認可の下で新しいtaskを投稿する。
+診断は何も解決しない。成功とは扱わず、taskの再実行・再試行、stage・commit・push、権限の拡張、grantの更新、別grantへの引き継ぎを行わない。受付停止は維持され、revoke後の `grant-abandon` や確認付きの [`recover`](#権限拒否から復旧する) を含む既存のOwner判断も変わらない。作業を続けるには、保全した変更を確認し、新しい認可の下で新しいtaskを投稿する。
 
 この診断は公開済みの2.13.0には含まれない。旧versionが書いたjournalは読み込める。旧実行ファイルの厳格な読込は、新しい `permission_denial` recordを含むjournalを拒否することがある。回避のために履歴を削除・編集せず、そのrootでは新しいversionを使う。
+
+### 権限拒否から復旧する
+
+診断の後、1回のlocalな対話で、1つのgrantを退役させてsupervisorを復旧し、他の認可済み作業を再開できる。
+
+```sh
+agent-dispatcher recover [--state ROOT]
+```
+
+`ROOT` は `summary` と同様に `AGENT_DISPATCHER_STATE_ROOT` が既定値になる。このcommandは `grant-revoke`・`grant-abandon`・`supervisor-recover` を確認付きでまとめた近道である。権限も復旧規則も独自には追加せず、各手順は既存の操作と既存の検査をそのまま使う。
+
+**適用できる場合。** `summary` が `recover` を表示する（`recovery_advice[].commands` にも載る）のは、`recover` が進められる場合だけである。次をすべて満たす必要がある。rootがidleでOwner STOPがない。未解決の履歴を持つgrantがちょうど1つ。そのgrantの未解決はただ1つで、`EXECUTE` 段階で `UNCERTAIN` / `PERMISSION_DENIED` と記録されたtask（未解決のstatusやpublicationのintent、`READY` のresultはない）。そのtaskを不明のまま退役させても、保持する履歴が整合している。task worktreeが `NO_CHANGES`。worktreeが存在しない場合（`WORKSPACE_MISSING`）は対象外で、中に残存した変更がないことを示せない。満たさない場合、`recover` は理由を表示し、何も変更せず、0以外で終了する。worktreeが `CHANGES_RETAINED`（unmergedを含む）の場合は、診断を表示して保全の案内（`summary --details`）で止まる。`WORKSPACE_MISSING` または `UNVERIFIABLE` の場合は、診断を表示して、worktreeを自分で確認し再作成しないよう案内して止まる。いずれの場合も `summary` は `recover` を表示しない。`recover` が扱わないすべての場合は、以下の手動手順が引き続きその経路になる。
+
+**Ownerが確認する内容。** 対象のgrant・Issue・task、診断の拒否されたrequestの分類とworktreeの件数、taskの影響が不明であること、grantを永久にrevokeするため使われないまま失われる残りtask、再開する他の有効なgrant（Issue、残りtask、期限。なければ、なく、supervisorを起動しないこと）、そして手順の順序である。確認は `Proceed? [y/N]` で、承認になるのは `y` または `yes` だけ。Enter、入力の終了、その他の入力は何も変更せず取り消す。端末の入出力が必要なため、パイプ入力では承認できない。grant IDやjournal digestは入力せず、確認した内容に内部で結び付ける。
+
+**実行する内容。** 承認後、`grant-abandon` と `supervisor-recover` が使うcontainer・root・grantのlockを取得し、状態を読み直して同じ判定を繰り返す。worktreeをlock保持中に調べるのはここだけで、同じ30秒の上限が適用される。Ownerが確認した内容（journalと拒否の証跡、worktreeの件数とHEAD、lifecycle、再開するgrant）が変わっていない場合だけ進む。差異、Owner STOP、lock保持、2つ目の未解決grant、他の `recover` に先を越された実行は、`nothing was changed` で取り消す。その後、順に実行する。grantのrevoke（`grant-revoke`）、taskを不明のまま退役（`grant-abandon`）、supervisorの復旧（`supervisor-recover`）、そして他に有効なgrantがある場合だけdetached起動の要求（`supervisor-start --detach`。`supervisor-recover --detach` が要求するものと同じ）。個別のcommandとして実行せず1回のlock保持で行うのは、明示的な `supervisor-recover` がOwner STOPを解除するためである。ガイド付き復旧は解除しない。STOPがあれば拒否し、状態を変える各手順（revoke、retire、recover、start）の直前にもSTOPを読み直す。確認の後に現れたSTOPは、その手順と以降のすべての手順を止め、そのまま残る。完了済みの手順は報告するだけで、元に戻さない。手順の実行中に設定されたSTOPは、その手順を終わらせ、次の手順は始めない。`recovery-*.json` の監査recordには、旧lifecycleと並んで `"guided": true` が入る。
+
+**維持されるもの。** journalは書き換えず、task identityとworktreeも元のまま残る。拒否されたtaskは不明のまま退役（`ABANDONED_UNKNOWN`）され、無視はされず、再実行もされない。identityは予約されたままなので、同じtaskを再投稿しても、別のgrantへ投稿しても拒否される。再試行、認可、更新、拡張、別grantへの引き継ぎは行わず、放棄は明示的な `y` の後にだけ行う。
+
+**途中で失敗した場合。** 完了した手順、失敗した手順、次のcommandを表示し、0以外で終了する。巻き戻しも再試行もしない。revokeまたはretireが失敗した場合は `recover` を再実行する（revoke済みのgrantは受け付ける）。Owner STOPが現れたため実行されなかった手順は、STOPを残したことを追加して報告する。その間 `recover` は拒否するため、STOPが設定された理由を確認し、残りは既存のcommand（`grant-revoke`、`grant-abandon`、`supervisor-recover`の順）で完了する。STOPを解除するのはこの中では `supervisor-recover` だけで、復旧か起動だけが残っている場合は `supervisor-recover --state ROOT --detach` が両方を行う。復旧が失敗した場合は `summary` を確認してから `supervisor-recover --state ROOT --detach` を実行する（Owner STOPも解除される）。起動が失敗した場合は `supervisor-start --state ROOT --detach` を実行する。復旧は完了したまま残る。
+
+**操作数。** どちらも `summary` から始める。
+
+| | 手動の経路 | `recover` |
+| --- | --- | --- |
+| 診断後のcommand | 変更を伴う3つ: `grant-revoke`、`grant-abandon`、`supervisor-recover --detach` | 1つ |
+| 手で写す値 | 2つ: grant IDとjournal digest（`summary --json` から） | 0 |
+| 確認 | commandごとの確認はない | 対象・影響・再開範囲を見た後に1回 |
+| lockと検査 | commandごとに別々に取得 | 1回の保持。その下で確認内容を再検査 |
+| Owner STOP | `supervisor-recover` が解除 | 解除しない |
+
+これは公開済みの2.13.0には含まれない。journalやpolicyのfieldは追加しない。新たに永続化されるのは復旧監査の `guided` flagだけで、旧実行ファイルは、手動で復旧したrootと同じようにこのrootを読める。
 
 ### 再開と照合復旧
 

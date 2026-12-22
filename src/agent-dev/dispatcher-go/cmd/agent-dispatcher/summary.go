@@ -323,6 +323,9 @@ func writeSupervisorSummary(out io.Writer, report map[string]any, styled, detail
 		}
 		if advice.PermissionDenial != nil {
 			writePermissionDiagnosis(&b, advice.PermissionDenial, accent, details)
+			if len(advice.Commands) > 0 {
+				fmt.Fprintln(&b, "  One reviewed step retires the task and recovers the supervisor. It asks [y/N]; Enter cancels:")
+			}
 		}
 		for _, argv := range advice.Commands {
 			if cmd := summaryCommand(argv, styled); cmd != "" {

@@ -145,10 +145,15 @@ func supervisorRecoveryAdvice(root string, grants []retainedGrant, action, lockS
 				for _, r := range g.Journal.Records {
 					switch r.State {
 					case "UNCERTAIN":
-						// Diagnosis only: no mutation command, and the task stays unresolved.
+						// The diagnosis resolves nothing. The only command is the reviewed
+						// `recover`, offered when the very decision it makes allows it;
+						// it asks the Owner before it changes anything.
 						if r.Outcome == "PERMISSION_DENIED" {
 							a.Reason = "REVIEW_PERMISSION_DENIAL"
 							a.PermissionDenial = diagnosePermissionDenial(context.Background(), g, r)
+							if _, err := guidedRecoveryCheck(context.Background(), root, grants, a.PermissionDenial); err == nil {
+								a.Commands = [][]string{command("recover")}
+							}
 						}
 					case "ADVANCING", "PUBLISHING":
 						a.Reason = "READBACK_PUBLICATION_INTENT"

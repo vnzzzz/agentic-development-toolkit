@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -187,7 +188,11 @@ func TestPermissionDenialBeforeEdit(t *testing.T) {
 	if diag.Workspace.State != workspaceNoChanges || counts(diag.Workspace) != [5]int{0, 0, 0, 0, 0} || !diag.Denied.Recorded {
 		t.Fatal("clean worktree not reported as unchanged", diag)
 	}
-	if advice.Reason != "REVIEW_PERMISSION_DENIAL" || !advice.OwnerDecision || len(advice.Commands) != 0 {
+	// The diagnosis itself resolves nothing: the only command is the reviewed
+	// recover, which asks the Owner. No revoke, abandon or recover-supervisor
+	// command is ever offered on its own.
+	if advice.Reason != "REVIEW_PERMISSION_DENIAL" || !advice.OwnerDecision ||
+		!reflect.DeepEqual(advice.Commands, [][]string{{"agent-dispatcher", "recover", "--state", d.root}}) {
 		t.Fatal("denial advice grants authority or lacks Owner decision", advice)
 	}
 	text := d.summary(t)
@@ -200,8 +205,13 @@ func TestPermissionDenialBeforeEdit(t *testing.T) {
 	if strings.Contains(text, "Preserve") {
 		t.Fatal("preservation offered with nothing to preserve", text)
 	}
-	if lines := strings.Count(text, "\n"); lines > 18 {
+	// 17 lines plus the two that offer the reviewed recover (a sentence and the
+	// command). Nothing else was added to the normal view.
+	if lines := strings.Count(text, "\n"); lines > 19 {
 		t.Fatal("normal view is not concise", lines, text)
+	}
+	if !strings.Contains(text, "$ agent-dispatcher recover --state "+d.root) || !strings.Contains(text, "[y/N]; Enter cancels") {
+		t.Fatal("recoverable denial does not point to the reviewed recover", text)
 	}
 	// The supervisor halts on an unresolved task with this fixed cause. The
 	// halt cause and the denial diagnosis complement each other in one view.

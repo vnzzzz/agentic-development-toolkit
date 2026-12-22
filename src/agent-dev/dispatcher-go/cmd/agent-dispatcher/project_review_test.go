@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -22,17 +23,22 @@ func TestInteractiveProjectFirstTask(t *testing.T) {
 	setup := func(approval string) (map[string]any, error) {
 		return projectSetup(root, p, approval)
 	}
-	for _, input := range []string{"", "\n", "yes\n", "authorize\n", "save"} {
+	for _, input := range []string{"", "\n", "n\n", "no\n", "ye\n", "authorize\n", "save", "y"} {
 		if err := runProjectSteps("setup", strings.NewReader(input), &out, setup); err == nil {
-			t.Fatal("incorrect or incomplete approval accepted")
+			t.Fatal("incorrect or incomplete approval accepted", input)
 		}
 		if _, err := os.Stat(projectConfigPath(root)); !os.IsNotExist(err) {
 			t.Fatal("cancelled setup changed state")
 		}
 	}
-	if err := runProjectSteps("setup", strings.NewReader("save\n"), &out, setup); err != nil {
+	out.Reset()
+	if err := runProjectSteps("setup", strings.NewReader("y\n"), &out, setup); err != nil {
 		t.Fatal(err)
 	}
+	if !strings.HasSuffix(out.String(), "\nSave this configuration? [y/N] ") || strings.Contains(out.String(), "Type ") {
+		t.Fatal("unexpected setup prompt", out.String())
+	}
+	t.Logf("Synthetic setup confirmation (answer y)\n%s", out.String())
 	if _, err := os.Stat(root); !os.IsNotExist(err) {
 		t.Fatal("setup enrolled a grant")
 	}
@@ -56,7 +62,7 @@ func TestInteractiveProjectFirstTask(t *testing.T) {
 		id = grant
 		return plan, err
 	}
-	if err := runProjectSteps("authorize", strings.NewReader("authorize\n"), &out, authorize); err == nil || calls != 2 || id != "" {
+	if err := runProjectSteps("authorize", strings.NewReader("y\n"), &out, authorize); err == nil || calls != 2 || id != "" {
 		t.Fatal("changed comment boundary accepted")
 	}
 	changed = false
@@ -64,12 +70,16 @@ func TestInteractiveProjectFirstTask(t *testing.T) {
 		t.Fatal("setup confirmation authorized a grant")
 	}
 	out.Reset()
-	if err := runProjectSteps("authorize", strings.NewReader("authorize\n"), &out, authorize); err != nil || id == "" || calls != 5 {
+	if err := runProjectSteps("authorize", strings.NewReader("y\n"), &out, authorize); err != nil || id == "" || calls != 5 {
 		t.Fatal("authorization failed", err)
 	}
-	if !strings.Contains(out.String(), "4 tasks until "+expiry.Format(time.RFC3339)) || !strings.Contains(out.String(), root) {
-		t.Fatal("missing authorization details")
+	// The preview still names what is approved; the question restates the limit.
+	question := "Authorize up to 4 tasks on #" + strconv.FormatInt(p.Issue-1, 10) + " until " + expiry.Format("2006-01-02 15:04:05") + " UTC? [y/N] "
+	if !strings.Contains(out.String(), "4 tasks until "+expiry.Format(time.RFC3339)) || !strings.Contains(out.String(), root) ||
+		!strings.HasSuffix(out.String(), "\n"+question) || strings.Contains(out.String(), "Type ") {
+		t.Fatal("missing authorization details", out.String())
 	}
+	t.Logf("Synthetic authorize confirmation (answer y)\n%s", out.String())
 	_, grants, err := snapshotInventory(root)
 	if err != nil || len(grants) != 1 || grants[0].Policy.GrantID != id || grants[0].Policy.Issue != p.Issue-1 {
 		t.Fatal("unexpected grant after cancelled reconfiguration", err)
@@ -125,7 +135,7 @@ func TestProjectSecondGrantWhileFirstActive(t *testing.T) {
 	}
 	// Count the same steps for both paths: commands the Owner runs and words
 	// the Owner types to approve. Only the rejected path adds a command.
-	var commands, approvals, rejected int
+	var commands, approvals, rejected, typed int
 	// Misconfiguration first: executable and argument given as one
 	// --command-arg. Rejected with the fix, nothing saved, no approval.
 	rejected++
@@ -155,8 +165,9 @@ func TestProjectSecondGrantWhileFirstActive(t *testing.T) {
 	// Fixed setup: the confirmation shows the resolved argv, not a shell string.
 	out.Reset()
 	commands, approvals = commands+1, approvals+1
+	typed += len("y")
 	setup := func(approval string) (map[string]any, error) { return projectSetup(root, b, approval) }
-	if err := runProjectSteps("setup", strings.NewReader("save\n"), &out, setup); err != nil {
+	if err := runProjectSteps("setup", strings.NewReader("y\n"), &out, setup); err != nil {
 		t.Fatal(err)
 	}
 	reviewed, err := reviewedCommands(b)
@@ -192,7 +203,8 @@ func TestProjectSecondGrantWhileFirstActive(t *testing.T) {
 	}
 	out.Reset()
 	commands, approvals = commands+1, approvals+1
-	if err := runProjectSteps("authorize", strings.NewReader("authorize\n"), &out, authorize); err != nil || second == "" {
+	typed += len("y")
+	if err := runProjectSteps("authorize", strings.NewReader("y\n"), &out, authorize); err != nil || second == "" {
 		t.Fatal("second grant", err)
 	}
 	if !strings.Contains(out.String(), `argv ["/usr/bin/printf","%s","small fixture"]`) ||
@@ -287,15 +299,150 @@ func TestProjectSecondGrantWhileFirstActive(t *testing.T) {
 	if commands != 2 || approvals != 2 || rejected != 1 {
 		t.Fatal("unexpected Owner action count", commands, approvals, rejected)
 	}
+	// The two approvals are two characters, where `save` and `authorize` were 13.
+	if legacy := len("save") + len("authorize"); typed != 2 || legacy != 13 {
+		t.Fatal("unexpected typed characters", typed, legacy)
+	}
 	t.Logf("Owner actions for grant B: normal %d (%d commands + %d typed approvals); "+
-		"after one rejected setup %d (one more command, same %d approvals)",
-		commands+approvals, commands, approvals, commands+approvals+rejected, approvals)
+		"after one rejected setup %d (one more command, same %d approvals); "+
+		"typed approval characters %d (13 with the earlier words), Enter excluded",
+		commands+approvals, commands, approvals, commands+approvals+rejected, approvals, typed)
+}
+
+// `setup` and `authorize` answer the question the way `recover` does: y or yes
+// in any case approves, and everything else changes nothing. The word each
+// command asked for before the y/N prompt still approves that command only.
+func TestProjectConfirmationAnswers(t *testing.T) {
+	type answer struct {
+		input              string
+		setup, authorizing bool
+	}
+	answers := []answer{
+		{"y\n", true, true}, {"Y\n", true, true}, {"yes\n", true, true}, {"YES\n", true, true}, {"Yes\n", true, true},
+		{" y \n", true, true}, {"y\r\n", true, true},
+		// The earlier typed words approve only the operation that asked for them.
+		{"save\n", true, false}, {"authorize\n", false, true},
+		// Enter, EOF, no, a typo or anything else changes nothing.
+		{"", false, false}, {"\n", false, false}, {" \n", false, false}, {"n\n", false, false}, {"N\n", false, false},
+		{"no\n", false, false}, {"ye\n", false, false}, {"yy\n", false, false}, {"yes please\n", false, false},
+		{"1\n", false, false}, {"\x1b\n", false, false}, {"true\n", false, false},
+		{"y", false, false}, {"yes", false, false}, {"save", false, false}, {"authorize", false, false},
+		{"Save\n", false, false}, {"SAVE\n", false, false}, {"Authorize\n", false, false},
+		{"save\r\n", false, false}, {"save authorize\n", false, false}, {"y y\n", false, false},
+	}
+	expiry := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	preflight := func(Policy) (int64, error) { return 100, nil }
+	fresh := func(t *testing.T) (string, Policy) {
+		t.Helper()
+		old, p, _, _ := grantFixture(t)
+		root := old + "-fresh"
+		if err := os.Chmod(filepath.Dir(root), 0700); err != nil {
+			t.Fatal(err)
+		}
+		return root, p
+	}
+	for _, a := range answers {
+		t.Run("setup "+strconv.Quote(a.input), func(t *testing.T) {
+			root, p := fresh(t)
+			var out bytes.Buffer
+			err := runProjectSteps("setup", strings.NewReader(a.input), &out, func(approval string) (map[string]any, error) {
+				return projectSetup(root, p, approval)
+			})
+			_, statErr := os.Stat(projectConfigPath(root))
+			if a.setup != (err == nil) || a.setup != (statErr == nil) {
+				t.Fatalf("approved=%v but err=%v config=%v", a.setup, err, statErr)
+			}
+			if !a.setup && (err.Error() != "cancelled without approval") {
+				t.Fatal("unexpected refusal", err)
+			}
+			if !strings.HasSuffix(out.String(), "\nSave this configuration? [y/N] ") {
+				t.Fatal("unexpected prompt", out.String())
+			}
+			if _, err := os.Stat(root); !os.IsNotExist(err) {
+				t.Fatal("setup enrolled a grant")
+			}
+		})
+		t.Run("authorize "+strconv.Quote(a.input), func(t *testing.T) {
+			root, p := fresh(t)
+			plan, err := projectSetup(root, p, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := projectSetup(root, p, plan["approval_sha256"].(string)); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			var id string
+			err = runProjectSteps("authorize", strings.NewReader(a.input), &out, func(approval string) (map[string]any, error) {
+				plan, grant, err := authorizeProject(root, expiry, 2, approval, preflight)
+				id = grant
+				return plan, err
+			})
+			if a.authorizing != (err == nil) || a.authorizing != (id != "") {
+				t.Fatalf("approved=%v but err=%v grant=%q", a.authorizing, err, id)
+			}
+			_, grants, snapErr := snapshotInventory(root)
+			if a.authorizing && (snapErr != nil || len(grants) != 1) || !a.authorizing && snapErr == nil && len(grants) != 0 {
+				t.Fatal("unexpected grants", snapErr, len(grants))
+			}
+			if !a.authorizing && err.Error() != "cancelled without approval" {
+				t.Fatal("unexpected refusal", err)
+			}
+			want := "\nAuthorize up to 2 tasks on #" + strconv.FormatInt(p.Issue, 10) + " until " + expiry.Format("2006-01-02 15:04:05") + " UTC? [y/N] "
+			if !strings.HasSuffix(out.String(), want) {
+				t.Fatalf("unexpected prompt, want suffix %q:\n%s", want, out.String())
+			}
+		})
+	}
+
+	t.Run("the question names a single task in the singular", func(t *testing.T) {
+		root, p := fresh(t)
+		plan, err := projectSetup(root, p, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := projectSetup(root, p, plan["approval_sha256"].(string)); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		_ = runProjectSteps("authorize", strings.NewReader("\n"), &out, func(approval string) (map[string]any, error) {
+			plan, _, err := authorizeProject(root, expiry, 1, approval, preflight)
+			return plan, err
+		})
+		if want := "\nAuthorize up to 1 task on #" + strconv.FormatInt(p.Issue, 10) + " until "; !strings.Contains(out.String(), want) {
+			t.Fatalf("missing %q:\n%s", want, out.String())
+		}
+		t.Logf("Authorize prompt after the preview\n%s", out.String())
+	})
+
+	// A y answers the plan that was reviewed. When the plan differs by the time
+	// it is applied, nothing is saved.
+	t.Run("a changed setup preview is not approved by y", func(t *testing.T) {
+		root, p := fresh(t)
+		var out bytes.Buffer
+		err := runProjectSteps("setup", strings.NewReader("y\n"), &out, func(approval string) (map[string]any, error) {
+			if approval != "" {
+				p.Issue++
+			}
+			return projectSetup(root, p, approval)
+		})
+		if err == nil || err.Error() == "cancelled without approval" {
+			t.Fatal("a changed plan was not rejected after the answer", err)
+		}
+		if _, err := os.Stat(projectConfigPath(root)); !os.IsNotExist(err) {
+			t.Fatal("a changed plan was saved")
+		}
+	})
 }
 
 func TestProjectReviewInput(t *testing.T) {
 	for _, cmd := range []string{"setup", "authorize"} {
 		if err := projectCLI(cmd, []string{"--interactive", "--approve="}); err == nil || !strings.Contains(err.Error(), "either") {
 			t.Fatal("mixed approval modes", err)
+		}
+		// A pipe cannot answer the prompt, whatever the answer looks like.
+		if err := projectCLI(cmd, []string{"--interactive"}); err == nil || !strings.Contains(err.Error(), "--interactive requires terminal input and output") {
+			t.Fatal("interactive mode without a terminal", err)
 		}
 	}
 	fail := errors.New("preflight failed")

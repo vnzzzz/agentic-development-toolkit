@@ -37,10 +37,16 @@ func runProjectSteps(command string, in io.Reader, out io.Writer, step func(stri
 	fmt.Fprintf(&prompt, "\n%s  Issue #%d  |  coordinator %d\n", c.Scope.Repo, c.Scope.Issue, c.Scope.Author)
 	fmt.Fprintf(&prompt, "State     %q\nProfiles  %s\n", c.Root, strings.Join(profileNames(c.Scope), ", "))
 	prompt.WriteString(commands)
-	word := "save"
+	question, legacy := "Save this configuration?", "save"
 	if command == "authorize" {
-		word = "authorize"
-		fmt.Fprintf(&prompt, "Limit     %d tasks until %s\n", plan["max_tasks"], plan["expires_at"].(time.Time).UTC().Format(time.RFC3339))
+		tasks, ok := plan["max_tasks"].(int)
+		until, ok2 := plan["expires_at"].(time.Time)
+		if !ok || !ok2 {
+			return errors.New("missing authorization limit")
+		}
+		until = until.UTC()
+		question, legacy = fmt.Sprintf("Authorize up to %s on #%d until %s UTC?", plural(tasks, "task"), c.Scope.Issue, until.Format("2006-01-02 15:04:05")), "authorize"
+		fmt.Fprintf(&prompt, "Limit     %d tasks until %s\n", tasks, until.Format(time.RFC3339))
 		fmt.Fprintf(&prompt, "Only comments after #%d are in scope.\n", plan["after_comment_id"])
 		fmt.Fprintln(&prompt, "Adds a separate grant. Existing grants keep their policy and journal.")
 	} else {
@@ -53,12 +59,14 @@ func runProjectSteps(command string, in io.Reader, out io.Writer, step func(stri
 			fmt.Fprintf(&prompt, "Issue #%d already has eligible grant %s; authorize refuses until it expires, reaches its cap or is revoked.\n", c.Scope.Issue, id)
 		}
 	}
-	fmt.Fprintf(&prompt, "Review the full plan above. Type %q to confirm, or Enter to cancel: ", word)
+	fmt.Fprintf(&prompt, "\n%s [y/N] ", question)
 	if _, err := io.WriteString(out, prompt.String()); err != nil {
 		return err
 	}
 	line, err := bufio.NewReader(in).ReadString('\n')
-	if err != nil || line != word+"\n" {
+	// The same answer as `recover`. The word typed before y/N existed still
+	// approves its own operation, never the other one.
+	if err != nil || !(affirmative(line) || line == legacy+"\n") {
 		return errors.New("cancelled without approval")
 	}
 	_, err = step(approval)

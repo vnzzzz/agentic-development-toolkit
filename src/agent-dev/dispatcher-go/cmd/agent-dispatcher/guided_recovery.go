@@ -218,6 +218,9 @@ func writeRecoveryRefusal(out io.Writer, repo string, err error) error {
 	return fmt.Errorf("%w; nothing was changed", err)
 }
 
+// The one approving answer of every interactive confirmation (`recover`,
+// `setup`, `authorize`): y or yes in any case. Enter, EOF, n and anything
+// else decline.
 func affirmative(line string) bool {
 	switch strings.ToLower(strings.TrimSpace(line)) {
 	case "y", "yes":

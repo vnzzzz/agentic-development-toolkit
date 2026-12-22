@@ -63,12 +63,13 @@ For initial managed setup, `policy-example supervisor` prints an intentionally e
 | Resolved argv in the interactive confirmation, and naming of an eligible grant on the same Issue in `setup` / `authorize` | 2.13.0 |
 | Permission-denial diagnosis in `summary` / `supervisor-status`, and `summary --details` ([Diagnose a permission denial](#diagnose-a-permission-denial)) | After 2.13.0 (not yet released) |
 | `recover`: retire a permission-denied grant and recover the supervisor in one reviewed interaction ([Recover from a permission denial](#recover-from-a-permission-denial)) | After 2.13.0 (not yet released) |
+| Short `[y/N]` confirmation in `setup --interactive` and `authorize --interactive`, answered the same way as `recover` | After 2.13.0 (not yet released) |
 
 None of the 2.13.0 additions changes automatic recovery, retry or the scope of authorization.
 
 From the consumer checkout, provision the dedicated state mount (see below) and configure the Dispatcher App/key using the existing authentication guide. Provision a dedicated Claude home only if using agent profiles. The CLI uses the existing App wrapper automatically and copies no credentials. Every `setup` and `authorize` invocation, preview or approval, checks the dedicated mount, owner-private mode (0700) and checkout/App identity. Setup also checks the proposed configuration against the scanner and the App's effective repository permissions before saving it. Authorize repeats the scanner and remote GitHub preflight for the saved configuration and takes the latest existing comment as the lower bound. The Supervisor repeats scanner and App checks when it activates each grant.
 
-For a first fixed check, replace the Issue number, coordinator’s numeric GitHub ID, branch and validation command. Review the scope and type `save`. Review the separate grant and type `authorize`. This example allows up to four tasks over two hours. Empty input, EOF or any other answer cancels.
+For a first fixed check, replace the Issue number, coordinator’s numeric GitHub ID, branch and validation command. Review the scope and answer `Save this configuration? [y/N]`. Review the separate grant and answer `Authorize up to 4 tasks on #42 until … UTC? [y/N]`. This example allows up to four tasks over two hours. `y` or `yes`, in any case, approves. Enter, `n`, EOF or any other answer cancels and changes nothing. `recover` takes the same answer.
 
 ```sh
 agent-dispatcher setup --interactive --issue 42 --author 12345 --base main \
@@ -78,7 +79,7 @@ agent-dispatcher authorize --interactive --max-tasks 4 \
 agent-dispatcher summary
 ```
 
-`--interactive` requires terminal input and output. It selects `--state ROOT`, then `AGENT_DISPATCHER_STATE_ROOT`, then the default root. Confirmation repeats the checks and rejects a changed plan. If `summary` suggests starting the Supervisor, review and run the suggested command. Check live status on GitHub and submit a new [task](dispatcher-pilot.md) on the approved Issue.
+`--interactive` requires terminal input and output. It selects `--state ROOT`, then `AGENT_DISPATCHER_STATE_ROOT`, then the default root. Confirmation repeats the checks and rejects a changed plan. The two confirmations stay separate: `setup` only saves the configuration and `authorize` only adds a grant, each after its own preview and its own answer, so one `y` never approves both. The question restates what is approved (for `authorize`, the task cap, the Issue and the expiry); the preview above it remains the full statement of the approved scope. In 2.12.0 and 2.13.0 the answers are the words `save` and `authorize`, typed in full. After 2.13.0 these words are still accepted, each only at its own command, so existing notes and habits keep working; they are no longer printed in the prompt. If `summary` suggests starting the Supervisor, review and run the suggested command. Check live status on GitHub and submit a new [task](dispatcher-pilot.md) on the approved Issue.
 
 For scripts, omit `--interactive` and repeat each preview with the same arguments and `--approve APPROVAL_SHA` as before. Reuse the same absolute expiry. For development, replace the command arguments with `--claude-home /private/dispatcher-claude --write-path src/ --max-items 2 --publish-scope`. Omit write paths and item cap for read-only use.
 
@@ -100,14 +101,14 @@ A running Supervisor reloads its inventory before each task, so a newly enrolled
 
 `grant-add` was introduced in 2.2.0, but the profile features a policy can use depend on the version. Named command variants (`command_variants`) and file artifacts are not in 2.4.0; the 2.5.0 source has both. Other versions between 2.2.0 and 2.12.0 have not been checked for this page, and no behavior is promised for them; check `agent-dispatcher --version` and that version's documentation before writing such a policy.
 
-For another Issue, Owner actions are counted the same way for every path: commands run plus words typed to approve.
+For another Issue, Owner actions are counted the same way for every path: commands run plus answers typed to approve.
 
 | Path | Commands | Typed approvals | Total |
 | --- | --- | --- | --- |
-| Normal | 2 (`setup`, `authorize`) | 2 (`save`, `authorize`) | 4 |
+| Normal | 2 (`setup`, `authorize`) | 2 (`y`, `y`) | 4 |
 | First `setup` rejected because the executable and an argument were one `--command-arg` | 3 (rejected `setup`, corrected `setup`, `authorize`) | 2 | 5 |
 
-The rejection saves nothing and needs no approval. The number of approvals is two on both paths, the same as in 2.12.0; the command review added in 2.13.0 does not reduce it. `TestProjectSecondGrantWhileFirstActive` checks these counts by calling the same setup, authorize and confirmation functions the CLI uses. It does not run the CLI process, a terminal, the App wrapper or remote preflight, and does not run 2.12.0. The 2.12.0 count is an inference from its documented two-step confirmation (`save`, then `authorize`), not a measurement.
+The rejection saves nothing and needs no approval. The number of approvals is two on both paths, the same as in 2.12.0; the command review added in 2.13.0 does not reduce it. After 2.13.0 each approval is the one character `y`: 2 characters in total, Enter excluded, where `save` and `authorize` were 13. `TestProjectSecondGrantWhileFirstActive` checks these counts and characters by calling the same setup, authorize and confirmation functions the CLI uses. It does not run the CLI process, a terminal, the App wrapper or remote preflight, and does not run 2.12.0. The 2.12.0 count is an inference from its documented two-step confirmation (`save`, then `authorize`), not a measurement.
 
 Normal path:
 
@@ -118,7 +119,7 @@ agent-dispatcher authorize --interactive --max-tasks 4 \
   --expires-at "$(date -u -d '+2 hours' +%Y-%m-%dT%H:%M:%SZ)"
 ```
 
-Setup replaces the saved configuration, not the grants; to authorize the first Issue again later, run setup for it again. `authorize` refuses an eligible grant on the same Issue in 2.12.0 and later; the following guidance is added in 2.13.0. If the Issue already has an eligible grant, the setup confirmation says so before `save`. The authorize error names that grant, states that nothing was changed, and lists the options: wait for expiry or the task cap, set up another Issue, or, only if the Owner chooses to end the grant, revoke it manually. The `grant-revoke` command it shows quotes the state root as one shell argument; if the root contains control characters, the command is omitted and the grant ID and options remain. The Dispatcher never revokes a grant for you. This check is not relaxed.
+Setup replaces the saved configuration, not the grants; to authorize the first Issue again later, run setup for it again. `authorize` refuses an eligible grant on the same Issue in 2.12.0 and later; the following guidance is added in 2.13.0. If the Issue already has an eligible grant, the setup confirmation says so before it asks. The authorize error names that grant, states that nothing was changed, and lists the options: wait for expiry or the task cap, set up another Issue, or, only if the Owner chooses to end the grant, revoke it manually. The `grant-revoke` command it shows quotes the state root as one shell argument; if the root contains control characters, the command is omitted and the grant ID and options remain. The Dispatcher never revokes a grant for you. This check is not relaxed.
 
 With an advanced private policy:
 

@@ -63,12 +63,13 @@ agent-dispatcher grant-add --state /absolute/supervisor --policy /private/next-p
 | 対話確認での解決済みargvの表示、`setup`・`authorize` での同じIssueの有効grantの案内 | 2.13.0 |
 | `summary`・`supervisor-status` の権限拒否の診断と `summary --details`（[権限拒否を診断する](#権限拒否を診断する)） | 2.13.0の後（未公開） |
 | `recover`: 権限拒否で停止したgrantの退役とsupervisor復旧を、確認付きの1回の対話で行う（[権限拒否から復旧する](#権限拒否から復旧する)） | 2.13.0の後（未公開） |
+| `setup --interactive`・`authorize --interactive` の短い `[y/N]` 確認（`recover` と同じ答え方） | 2.13.0の後（未公開） |
 
 2.13.0の追加機能は、自動復旧、再試行、認可範囲を変えません。
 
 consumer checkoutで専用state mount（後述）と既存認証ガイドに沿ったDispatcher App/keyを準備する。agent profileを利用する場合のみ専用Claude homeも用意する。CLIは既存App wrapperを自動利用し、credentialのコピーは行わない。`setup`・`authorize` はpreview・承認の各実行で専用mount・owner専用mode（0700）・checkout/App identityを確認する。setupは保存前に提案構成をscannerとAppのrepository実効権限で検査する。authorizeは保存済み構成でscanner・remote GitHub preflightを再実行し、既存の最新commentを下限とする。Supervisorは各grantの有効化時にscanner・App検査を再実行する。
 
-最初に固定コマンドで検証する例。Issue番号・指示者のGitHub数値ID・ブランチ・検証コマンドを自分の環境に合わせる。実行範囲を確認して `save` と入力し、次に期限と上限を含む認可内容を確認して `authorize` と入力する。例では2時間・最大4件。空行・入力終了・不一致ならキャンセルする。
+最初に固定コマンドで検証する例。Issue番号・指示者のGitHub数値ID・ブランチ・検証コマンドを自分の環境に合わせる。実行範囲を確認して `Save this configuration? [y/N]` に答え、次に期限と上限を含む認可内容を確認して `Authorize up to 4 tasks on #42 until … UTC? [y/N]` に答える。例では2時間・最大4件。大文字小文字を問わず `y` または `yes` が承認で、Enter、`n`、入力終了、その他の入力はキャンセルして何も変更しない。`recover` も同じ答え方である。
 
 ```sh
 agent-dispatcher setup --interactive --issue 42 --author 12345 --base main \
@@ -78,7 +79,7 @@ agent-dispatcher authorize --interactive --max-tasks 4 \
 agent-dispatcher summary
 ```
 
-`--interactive` は入出力とも端末の場合にだけ使える。保存先は `--state ROOT`、`AGENT_DISPATCHER_STATE_ROOT`、標準rootの順に選ぶ。確認後に再検査し、内容が変われば拒否する。`summary` が起動を案内したら内容を確認して実行する。GitHubで稼働を確認し、認可されたIssueへ新しい[タスク](dispatcher-pilot.ja.md)を投稿する。
+`--interactive` は入出力とも端末の場合にだけ使える。保存先は `--state ROOT`、`AGENT_DISPATCHER_STATE_ROOT`、標準rootの順に選ぶ。確認後に再検査し、内容が変われば拒否する。2つの確認は分離したままで、`setup` は設定を保存するだけ、`authorize` はgrantを追加するだけであり、それぞれ自分のプレビューと自分の答えの後に実行されるため、1回の `y` が両方を承認することはない。質問文は承認する内容（`authorize` では上限task数、Issue、期限）を繰り返すが、承認する範囲の全体はその上のプレビューが示す。2.12.0と2.13.0での答えは `save` と `authorize` という語を最後まで入力する形だった。2.13.0の後もこれらの語は、それぞれ自分のcommandに限って受け付けるため、既存の手順メモや習慣はそのまま使える。ただしpromptには表示しない。`summary` が起動を案内したら内容を確認して実行する。GitHubで稼働を確認し、認可されたIssueへ新しい[タスク](dispatcher-pilot.ja.md)を投稿する。
 
 スクリプトでは `--interactive` を付けず、従来通り各プレビューと同じ引数に `--approve APPROVAL_SHA` を加えて再実行する。期限は同じ絶対時刻を使う。開発用には固定コマンドの代わりに `--claude-home /private/dispatcher-claude --write-path src/ --max-items 2 --publish-scope` を指定できる。読み取り専用なら書込先と件数の指定を省く。
 
@@ -100,14 +101,14 @@ setupはSupervisor rootの隣にowner専用の再利用設定だけを保存し�
 
 `grant-add` は2.2.0で導入されたが、policyで使えるprofile機能は版によって異なる。named command variant（`command_variants`）とfile artifactは2.4.0には無く、2.5.0時点のsourceには両方ある。2.2.0〜2.12.0のそれ以外の版は本書では確認しておらず、動作を保証しない。そのようなpolicyを書く前に `agent-dispatcher --version` とその版の文書を確認する。
 
-別IssueでのOwner操作は、どの経路も同じ数え方（実行するcommand数＋承認のために入力する確認語数）で比べる。
+別IssueでのOwner操作は、どの経路も同じ数え方（実行するcommand数＋承認のために入力する答えの数）で比べる。
 
-| 経路 | command | 承認の確認語 | 合計 |
+| 経路 | command | 承認の入力 | 合計 |
 | --- | --- | --- | --- |
-| 通常 | 2（`setup`、`authorize`） | 2（`save`、`authorize`） | 4 |
+| 通常 | 2（`setup`、`authorize`） | 2（`y`、`y`） | 4 |
 | 最初の `setup` が、実行ファイルと引数を1つの `--command-arg` にしたため拒否された場合 | 3（拒否された `setup`、修正後の `setup`、`authorize`） | 2 | 5 |
 
-拒否時は何も保存されず、承認も不要。承認操作はどちらの経路も2回で、2.12.0と同じであり、2.13.0で追加したcommand表示によって減ってはいない。`TestProjectSecondGrantWhileFirstActive` は、CLIと同じsetup・authorize・確認の関数を呼んでこの回数を確認する。CLI process、terminal、App wrapper、remote preflightは実行せず、2.12.0も実行していない。2.12.0の回数は、文書化された2段階の確認（`save` の後に `authorize`）からの推定であり、実測ではない。
+拒否時は何も保存されず、承認も不要。承認操作はどちらの経路も2回で、2.12.0と同じであり、2.13.0で追加したcommand表示によって減ってはいない。2.13.0の後は、各承認が `y` の1文字になり、Enterを除く入力は合計2文字で、`save` と `authorize` の13文字から減る。`TestProjectSecondGrantWhileFirstActive` は、CLIと同じsetup・authorize・確認の関数を呼んでこの回数と文字数を確認する。CLI process、terminal、App wrapper、remote preflightは実行せず、2.12.0も実行していない。2.12.0の回数は、文書化された2段階の確認（`save` の後に `authorize`）からの推定であり、実測ではない。
 
 通常経路:
 
@@ -118,7 +119,7 @@ agent-dispatcher authorize --interactive --max-tasks 4 \
   --expires-at "$(date -u -d '+2 hours' +%Y-%m-%dT%H:%M:%SZ)"
 ```
 
-setupが置き換えるのは保存済み設定で、grantではない。後で最初のIssueを再度認可する場合は、そのIssueで再度setupする。同じIssueの有効grantを `authorize` が拒否するのは2.12.0以降で、以下の案内は2.13.0で追加した。Issueに有効grantがある場合は、`save` の前にsetup確認でその旨を表示する。authorizeのerrorは、そのgrant ID、何も変更していないこと、選択肢（期限・task上限を待つ、別Issueでsetupする、Ownerがgrantを終了させると判断した場合に限り手動で取消す）を示す。表示する `grant-revoke` commandでは、state rootを1つのshell引数として引用する。rootに制御文字が含まれる場合はcommandを省き、grant IDと選択肢は残す。Dispatcherがgrantを自動で取消すことはない。この判定は緩めない。
+setupが置き換えるのは保存済み設定で、grantではない。後で最初のIssueを再度認可する場合は、そのIssueで再度setupする。同じIssueの有効grantを `authorize` が拒否するのは2.12.0以降で、以下の案内は2.13.0で追加した。Issueに有効grantがある場合は、答えを求める前にsetup確認でその旨を表示する。authorizeのerrorは、そのgrant ID、何も変更していないこと、選択肢（期限・task上限を待つ、別Issueでsetupする、Ownerがgrantを終了させると判断した場合に限り手動で取消す）を示す。表示する `grant-revoke` commandでは、state rootを1つのshell引数として引用する。rootに制御文字が含まれる場合はcommandを省き、grant IDと選択肢は残す。Dispatcherがgrantを自動で取消すことはない。この判定は緩めない。
 
 高度なprivate policyの場合:
 

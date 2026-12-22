@@ -534,6 +534,9 @@ const (
 	recoverGuided                        // reviewed `recover`; refuses under a STOP and never clears one
 )
 
+// What guided recovery reports when it finds the Owner STOP set before a step.
+var errOwnerStop = errors.New("owner STOP is set; guided recovery never clears it")
+
 // The caller holds the container and root locks.
 func recoverSupervisorLocked(root string, mode recoveryMode) error {
 	i, grants, err := snapshotInventory(root)
@@ -551,7 +554,7 @@ func recoverSupervisorLocked(root string, mode recoveryMode) error {
 		return errors.New("automatic recovery requires stale ACTIVE, retained grants and no owner STOP")
 	}
 	if mode == recoverGuided && supervisorStopped(root) {
-		return errors.New("owner STOP is set; guided recovery never clears it")
+		return errOwnerStop
 	}
 	id, err := randomGrantID()
 	if err != nil {

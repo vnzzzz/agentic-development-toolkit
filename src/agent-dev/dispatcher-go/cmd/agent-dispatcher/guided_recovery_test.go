@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -324,6 +325,11 @@ func TestGuidedRecoveryDoesNotProceedWhenTheStateChangesAfterTheReview(t *testin
 				t.Fatal(err)
 			}
 		}, false},
+		{"the worktree disappears", "the task worktree is missing", func(t *testing.T, f *guidedFixture, _ retainedGrant) {
+			if err := os.RemoveAll(f.work); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
 		{"the Owner sets STOP", "an Owner STOP is set", func(t *testing.T, f *guidedFixture, _ retainedGrant) {
 			if err := stopState(f.root); err != nil {
 				t.Fatal(err)
@@ -448,6 +454,15 @@ func TestGuidedRecoveryRefusesWhatItDoesNotCover(t *testing.T) {
 				}
 				return f
 			}, []string{"could not be fully inspected", "Do not treat it as unchanged."}},
+		{"worktree that is missing", "the task worktree is missing, so changes it may have held cannot be ruled out; check it by hand first",
+			func(t *testing.T) *guidedFixture {
+				f := denied(t)
+				if err := os.RemoveAll(f.work); err != nil {
+					t.Fatal(err)
+				}
+				return f
+			}, []string{"Task worktree: missing. Retained changes cannot be inspected or preserved from here.", "Do not recreate it or rerun the task.",
+				"Guided recovery stops here, before anything changes. The manual steps stay available"}},
 		{"Owner STOP", "an Owner STOP is set and guided recovery never clears it", func(t *testing.T) *guidedFixture {
 			f := denied(t)
 			if err := stopState(f.root); err != nil {
@@ -610,17 +625,14 @@ func TestGuidedRecoveryEndsWhereTheManualRouteEnds(t *testing.T) {
 	}
 }
 
-func TestGuidedRecoveryWithoutAWorktreeOrAnotherGrant(t *testing.T) {
+func TestGuidedRecoveryWithoutAnotherGrant(t *testing.T) {
 	f := guidedDenied(t)
-	if err := os.RemoveAll(f.work); err != nil {
-		t.Fatal(err)
-	}
 	res := f.run(t, "y\n", nil, nil, nil)
 	if res.err != nil {
 		t.Fatal(res.err, res.out)
 	}
-	t.Logf("Synthetic recover (worktree missing, no other grant)\n%s", res.out)
-	for _, want := range []string{"Task worktree: missing. Retained changes cannot be inspected or preserved from here.",
+	t.Logf("Synthetic recover (no other grant)\n%s", res.out)
+	for _, want := range []string{"Task worktree: no changes found",
 		"Resumes    nothing: no other grant is authorized, so the supervisor is not started",
 		"Not started  no other grant is authorized"} {
 		if !strings.Contains(res.out, want) {
@@ -630,12 +642,77 @@ func TestGuidedRecoveryWithoutAWorktreeOrAnotherGrant(t *testing.T) {
 	if strings.Contains(res.out, "4. start") || f.starts != 0 || f.state(t) != retired {
 		t.Fatal("started with nothing to resume", f.starts, f.state(t))
 	}
-	if _, err := os.Lstat(f.work); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("the worktree was recreated")
-	}
 	// Recovery resolves the history, so an Owner can authorize or renew again.
 	if report := summaryJSON(t, f.root); report["next_action"] != "ADD_OR_RENEW_GRANT" {
 		t.Fatal("not ready for a new authorization", report["next_action"])
+	}
+}
+
+// A missing worktree cannot show that nothing was left in it, so it is handled
+// like one that cannot be verified: the Owner checks by hand, and neither
+// `recover` nor `summary` offers the shortcut. The manual route is unchanged.
+func TestGuidedRecoveryRefusesAMissingWorktree(t *testing.T) {
+	f := guidedDenied(t)
+	other := f.addGrant(t)
+	if err := os.RemoveAll(f.work); err != nil {
+		t.Fatal(err)
+	}
+	before := f.everything(t)
+
+	diag, advice := f.diagnosis(t)
+	if diag.Workspace.State != workspaceMissing {
+		t.Fatal("the fixture did not produce a missing worktree", diag.Workspace.State)
+	}
+	if len(advice.Commands) != 0 || advice.GrantID != f.g.Policy.GrantID {
+		t.Fatal("summary offers a command for a missing worktree", advice.Commands)
+	}
+	text := f.summary(t)
+	for _, want := range []string{"Task worktree: missing. Retained changes cannot be inspected or preserved from here.", "Do not recreate it or rerun the task."} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("summary does not guide the manual check, missing %q:\n%s", want, text)
+		}
+	}
+	for _, unwanted := range []string{"recover --state", "[y/N]"} {
+		if strings.Contains(text, unwanted) {
+			t.Fatalf("summary offers the shortcut (%q):\n%s", unwanted, text)
+		}
+	}
+	if raw := summaryJSON(t, f.root)["recovery_advice"]; strings.Contains(fmt.Sprint(raw), "recover") && strings.Contains(fmt.Sprint(raw), "--state") {
+		t.Fatal("JSON advice carries a recover command", raw)
+	}
+
+	res := f.run(t, "y\n", nil, nil, nil)
+	if res.err == nil || !strings.Contains(res.err.Error(), "guided recovery is not offered: the task worktree is missing") ||
+		!strings.Contains(res.err.Error(), "check it by hand first") || !strings.Contains(res.err.Error(), "nothing was changed") {
+		t.Fatal("a missing worktree was not refused", res.err, res.out)
+	}
+	t.Logf("Synthetic refusal (worktree missing): %v\n%s", res.err, res.out)
+	for _, want := range []string{"Task worktree: missing. Retained changes cannot be inspected or preserved from here.",
+		"Do not recreate it or rerun the task.", "Guided recovery stops here, before anything changes. The manual steps stay available"} {
+		if !strings.Contains(res.out, want) {
+			t.Fatalf("missing %q:\n%s", want, res.out)
+		}
+	}
+	if strings.Contains(res.out, "Proceed?") || strings.Contains(res.out, "This will, in order") || f.starts != 0 {
+		t.Fatal("a missing worktree was offered or acted on", res.out)
+	}
+	requireNoSecrets(t, "refusal", res.out)
+	f.requireUnchanged(t, before)
+	if f.state(t) != untouched {
+		t.Fatal("state moved", f.state(t))
+	}
+	if _, err := os.Lstat(f.work); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the worktree was recreated")
+	}
+
+	// The Owner's own steps are unchanged and reach the usual end state, and
+	// the other grant resumes after them.
+	f.manualRoute(t)
+	if f.state(t) != retired {
+		t.Fatal("manual route did not complete", f.state(t))
+	}
+	if g := f.grant(t, other.Policy.GrantID); !allowed(g.Dir, g.Policy) {
+		t.Fatal("the other grant did not stay authorized")
 	}
 }
 
@@ -784,6 +861,149 @@ func TestGuidedRecoveryNeverClearsAnOwnerStop(t *testing.T) {
 	}
 	if got := f.state(t); got.rootStop || got.phase != "EXITED" || got.audits != 1 {
 		t.Fatal("explicit recovery changed", got)
+	}
+}
+
+// The Owner can set the STOP at any moment after the review, so it is read again
+// right before every step that changes state. A STOP that appears before a step
+// stops that step and every later one, is never cleared, and the report lists
+// exactly what had been done and what to run next.
+func TestGuidedRecoveryStopsAtAnOwnerStopBeforeEachStep(t *testing.T) {
+	const clearsOnlyByHand = "review why the Owner STOP was set; it was not cleared and recover refuses while it is set. "
+	for _, tc := range []struct {
+		step    string
+		seen    []string
+		state   retirement
+		done    string
+		next    string
+		byHand  func(t *testing.T, f *guidedFixture)
+		audited int
+	}{
+		{"revoke", []string{"revoke"}, retirement{false, false, "HALTED", true, 0}, "Done       nothing\n",
+			clearsOnlyByHand + "Continue by hand: grant-revoke, grant-abandon, then supervisor-recover",
+			func(t *testing.T, f *guidedFixture) { f.manualRoute(t) }, 1},
+		{"retire", []string{"revoke", "retire"}, retirement{true, false, "HALTED", true, 0}, "Done       revoked the grant\n",
+			clearsOnlyByHand + "The grant is already revoked; continue by hand: grant-abandon, then supervisor-recover",
+			func(t *testing.T, f *guidedFixture) {
+				lock := func() (*os.File, error) { return lockDispatcherAt(f.containerLock) }
+				sha, err := grantJournalDigest(f.grant(t, f.g.Policy.GrantID))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := abandonGrantUsing(f.root, f.g.Policy.GrantID, sha, lock); err != nil {
+					t.Fatal("grant-abandon", err)
+				}
+				if err := recoverSupervisorMode(f.root, false, lock); err != nil {
+					t.Fatal("supervisor-recover", err)
+				}
+			}, 1},
+		{"recover", []string{"revoke", "retire", "recover"}, retirement{true, true, "HALTED", true, 0},
+			"Done       revoked the grant; retired its task as unknown\n",
+			clearsOnlyByHand + "The task is already retired; agent-dispatcher supervisor-recover --state ",
+			func(t *testing.T, f *guidedFixture) {
+				if err := recoverSupervisorMode(f.root, false, func() (*os.File, error) { return lockDispatcherAt(f.containerLock) }); err != nil {
+					t.Fatal("supervisor-recover", err)
+				}
+			}, 1},
+		{"start", []string{"revoke", "retire", "recover", "start"}, retirement{true, true, "EXITED", true, 1},
+			"Done       revoked the grant; retired its task as unknown; recovered the supervisor\n",
+			clearsOnlyByHand + "The recovery is done and supervisor-start is refused while the STOP is set; agent-dispatcher supervisor-recover --state ",
+			func(t *testing.T, f *guidedFixture) {
+				if err := recoverSupervisorMode(f.root, false, func() (*os.File, error) { return lockDispatcherAt(f.containerLock) }); err != nil {
+					t.Fatal("supervisor-recover", err)
+				}
+			}, 2},
+	} {
+		t.Run(tc.step, func(t *testing.T) {
+			f := guidedDenied(t)
+			f.addGrant(t)
+			journalBefore, err := os.ReadFile(filepath.Join(f.g.Dir, "journal.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			worktreeBefore := fileSnapshot(t, f.work)
+			var seen []string
+			res := f.run(t, "y\n", nil, func(step string) error {
+				seen = append(seen, step)
+				if step == tc.step {
+					return stopState(f.root)
+				}
+				return nil
+			}, nil)
+			if res.err == nil || !strings.Contains(res.err.Error(), "recovery incomplete: "+tc.step+" failed") {
+				t.Fatalf("the STOP did not stop recovery: %v\n%s", res.err, res.out)
+			}
+			t.Logf("Synthetic Owner STOP before %s\n%s", tc.step, res.out)
+			for _, want := range []string{"Recovery stopped part-way. Nothing was undone and nothing was retried.", tc.done,
+				"Failed     " + tc.step + ": owner STOP is set; guided recovery never clears it",
+				"Kept       the Owner STOP; it was not cleared, and this step and the ones after it did not run", "Next       " + tc.next} {
+				if !strings.Contains(res.out, want) {
+					t.Fatalf("missing %q:\n%s", want, res.out)
+				}
+			}
+			// Nothing after the step was attempted, and the report is exactly what happened.
+			if !reflect.DeepEqual(seen, tc.seen) || f.starts != 0 {
+				t.Fatalf("a step ran after the STOP: %v starts=%d", seen, f.starts)
+			}
+			if f.state(t) != tc.state {
+				t.Fatalf("completed work not as reported: %+v", f.state(t))
+			}
+			if info, err := os.Lstat(filepath.Join(f.root, "STOP")); err != nil || !info.Mode().IsRegular() {
+				t.Fatal("the Owner STOP was cleared or replaced", err)
+			}
+			requireNoSecrets(t, "failure report", res.out)
+			if data, err := os.ReadFile(filepath.Join(f.g.Dir, "journal.json")); err != nil || !bytes.Equal(data, journalBefore) {
+				t.Fatal("journal rewritten", err)
+			}
+			if !equalSnapshots(worktreeBefore, fileSnapshot(t, f.work)) || f.launches != 1 {
+				t.Fatal("worktree changed or the task ran again")
+			}
+
+			// Guided recovery stays refused while the STOP is set, changes nothing
+			// and leaves the STOP in place.
+			after := f.everything(t)
+			again := f.run(t, "y\n", nil, nil, nil)
+			if again.err == nil || strings.Contains(again.out, "Proceed?") || f.starts != 0 || f.state(t) != tc.state {
+				t.Fatal("recover went on under the STOP", again.err, again.out)
+			}
+			f.requireUnchanged(t, after)
+
+			// What the report names works, and only that explicit command clears the STOP.
+			tc.byHand(t, f)
+			got := f.state(t)
+			if !got.grantStop || !got.abandoned || got.phase != "EXITED" || got.rootStop || got.audits != tc.audited {
+				t.Fatal("the printed next step did not complete the recovery", got)
+			}
+		})
+	}
+}
+
+// A STOP set while the start is being requested fails that start. The report
+// names the STOP instead of offering the start command, which would be refused.
+func TestGuidedRecoveryReportsAnOwnerStopThatMakesTheStartFail(t *testing.T) {
+	f := guidedDenied(t)
+	f.addGrant(t)
+	res := f.run(t, "y\n", nil, nil, func() error {
+		if err := stopState(f.root); err != nil {
+			t.Fatal(err)
+		}
+		return errors.New("supervisor not initialized or stopped")
+	})
+	if res.err == nil || !strings.Contains(res.err.Error(), "recovery incomplete: start failed") || f.starts != 1 {
+		t.Fatal("the failed start was not reported", res.err, res.out)
+	}
+	for _, want := range []string{"Done       revoked the grant; retired its task as unknown; recovered the supervisor\n",
+		"Failed     start: owner STOP is set; guided recovery never clears it (start reported: supervisor not initialized or stopped)",
+		"Kept       the Owner STOP; it was not cleared"} {
+		if !strings.Contains(res.out, want) {
+			t.Fatalf("missing %q:\n%s", want, res.out)
+		}
+	}
+	if strings.Contains(res.out, "Next       agent-dispatcher supervisor-start") {
+		t.Fatal("offered a start the STOP would refuse", res.out)
+	}
+	if got := f.state(t); got != (retirement{true, true, "EXITED", true, 1}) {
+		t.Fatal("the recovery or the STOP changed", got)
 	}
 }
 

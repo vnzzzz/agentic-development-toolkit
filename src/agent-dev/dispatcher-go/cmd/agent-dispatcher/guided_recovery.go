@@ -116,10 +116,15 @@ func guidedRecoveryCheck(ctx context.Context, root string, grants []retainedGran
 	if d == nil || d.TaskID != r.TaskID {
 		d = diagnosePermissionDenial(ctx, g, r)
 	}
+	// Only a worktree that was inspected and found clean is treated as clean. A
+	// missing one cannot show that nothing was left in it, so the Owner checks
+	// that by hand, exactly as for an unverifiable one.
 	switch d.Workspace.State {
-	case workspaceNoChanges, workspaceMissing:
+	case workspaceNoChanges:
 	case workspaceChangesRetained:
 		return nil, &recoveryRefusal{text: "changes remain in the task worktree; preserve them first", diag: d, task: &g}
+	case workspaceMissing:
+		return nil, &recoveryRefusal{text: "the task worktree is missing, so changes it may have held cannot be ruled out; check it by hand first", diag: d, task: &g}
 	default:
 		return nil, &recoveryRefusal{text: "the task worktree could not be fully inspected, so it is not treated as unchanged", diag: d, task: &g}
 	}
@@ -275,6 +280,25 @@ type recoveryStepError struct {
 func (e *recoveryStepError) Error() string { return e.step + ": " + e.err.Error() }
 func (e *recoveryStepError) Unwrap() error { return e.err }
 
+// Runs immediately before each step that changes state: revoke, retire,
+// recover and start. The Owner STOP is a lock-free latch the Owner may set at
+// any time, and the review above ran before the steps did, so a STOP set after
+// it must stop the steps that have not run yet. Each step reads the latch again
+// here; none clears it. A STOP set while a step is running lets that step end,
+// and the next one does not begin. `beforeStep` is the test seam for a change
+// that happens between the review and a step, so the latch is read after it.
+func beforeChange(root, step string, env recoverEnv) error {
+	if env.beforeStep != nil {
+		if err := env.beforeStep(step); err != nil {
+			return err
+		}
+	}
+	if supervisorStopped(root) {
+		return errOwnerStop
+	}
+	return nil
+}
+
 // Revoke, retire and recover run under one hold of the container, root and
 // grant locks, after the review is checked again against the locked state.
 // Each step is the existing operation. They are never run as separate commands:
@@ -323,10 +347,7 @@ func retireUnderLocks(root, approved string, env recoverEnv) (*guidedRecovery, [
 		{"retire", func() error { return abandonLocked(plan.grant, sha) }},
 		{"recover", func() error { return recoverSupervisorLocked(root, recoverGuided) }},
 	} {
-		err := error(nil)
-		if env.beforeStep != nil {
-			err = env.beforeStep(s.name)
-		}
+		err := beforeChange(root, s.name, env)
 		if err == nil {
 			err = s.run()
 		}
@@ -355,9 +376,26 @@ func recoveryDoneText(done []string) string {
 
 // What the Owner can run next, by the step that failed. Each command is an
 // existing one; none is run for the Owner.
-func recoveryNextStep(root, failed string) string {
+func recoveryNextStep(root, failed string, stopped bool) string {
 	cmd := func(argv ...string) string {
 		return summaryCommand(append([]string{"agent-dispatcher"}, argv...), false)
+	}
+	if stopped {
+		// `recover` refuses while the STOP is set, so what is left goes by the
+		// existing commands. Only supervisor-recover clears the STOP, and only
+		// when the Owner runs it after reviewing why it was set.
+		review := "review why the Owner STOP was set; it was not cleared and recover refuses while it is set. "
+		clears := cmd("supervisor-recover", "--state", root, "--detach") + " clears the Owner STOP, so run it only after that review"
+		switch failed {
+		case "revoke":
+			return review + "Continue by hand: grant-revoke, grant-abandon, then supervisor-recover (summary --json lists the grant and journal digest)"
+		case "retire":
+			return review + "The grant is already revoked; continue by hand: grant-abandon, then supervisor-recover (summary --json lists the grant and journal digest)"
+		case "recover":
+			return review + "The task is already retired; " + clears
+		default:
+			return review + "The recovery is done and supervisor-start is refused while the STOP is set; " + clears
+		}
 	}
 	switch failed {
 	case "revoke":
@@ -375,11 +413,14 @@ func recoveryNextStep(root, failed string) string {
 func applyGuidedRecovery(root, approved string, env recoverEnv) error {
 	plan, done, err := retireUnderLocks(root, approved, env)
 	if err == nil && len(plan.resume) > 0 {
-		if env.beforeStep != nil {
-			err = env.beforeStep("start")
-		}
+		err = beforeChange(root, "start", env)
 		if err == nil {
 			err = env.start(root)
+			// The start refuses a STOP itself. When it was the STOP that made it
+			// fail, say so rather than offering the start command again.
+			if err != nil && supervisorStopped(root) {
+				err = fmt.Errorf("%w (start reported: %v)", errOwnerStop, err)
+			}
 		}
 		if err == nil {
 			done = append(done, "start")
@@ -398,7 +439,11 @@ func applyGuidedRecovery(root, approved string, env recoverEnv) error {
 			fmt.Fprintf(&b, "  Done       %s\n", recoveryDoneText(done))
 		}
 		fmt.Fprintf(&b, "  Failed     %s\n", failed.Error())
-		fmt.Fprintf(&b, "  Next       %s\n", recoveryNextStep(root, failed.step))
+		stopped := errors.Is(failed.err, errOwnerStop)
+		if stopped {
+			b.WriteString("  Kept       the Owner STOP; it was not cleared, and this step and the ones after it did not run\n")
+		}
+		fmt.Fprintf(&b, "  Next       %s\n", recoveryNextStep(root, failed.step, stopped))
 		if _, werr := io.WriteString(env.out, b.String()); werr != nil {
 			return werr
 		}

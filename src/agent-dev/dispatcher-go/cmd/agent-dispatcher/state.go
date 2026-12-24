@@ -353,8 +353,7 @@ func stopState(dir string) error {
 	}
 	// Closing an expired grant for budget reuse is not an Owner decision; a
 	// later revocation must still be recorded as one.
-	content, _, err := stopContent(dir)
-	if err == nil && content == sealedStop {
+	if content, _ := stopContent(dir); content == sealedStop {
 		return replacePrivate(path, []byte("OWNER_STOP\n"))
 	}
 	return nil

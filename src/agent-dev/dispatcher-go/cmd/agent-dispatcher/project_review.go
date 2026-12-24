@@ -55,6 +55,10 @@ func runProjectSteps(command string, in io.Reader, out io.Writer, step func(stri
 		if a, ok := plan["automatic_grants"].(*autoAuthorization); ok {
 			question = fmt.Sprintf("Authorize automatic grants on #%d, up to %s until %s UTC?", c.Scope.Issue, plural(a.TotalTasks, "task"), a.Expires.Format("2006-01-02 15:04:05"))
 			writeAutoReview(&prompt, a, c.Root, plan["replaces_automatic_grants_issue"])
+			if older, ok := plan["other_usable_grants"].([]string); ok {
+				fmt.Fprintf(&prompt, "          Already usable, not counted here: %s\n", strings.Join(older, ", "))
+				fmt.Fprintln(&prompt, "          They keep their own limits; revoking them does not stop this approval.")
+			}
 		}
 	} else {
 		if plan["previous"].(*projectConfig) != nil {
@@ -98,7 +102,7 @@ func writeAutoReview(b *strings.Builder, a *autoAuthorization, root string, repl
 	fmt.Fprintf(b, "          Each grant: up to %d tasks, until %s.\n", a.GrantTasks, duration)
 	fmt.Fprintln(b, "          The next grant is issued when the latest one expires, reaches its task cap")
 	fmt.Fprintln(b, "          or uses its new work-item slots. PRs of an ended grant are not transferred.")
-	fmt.Fprintln(b, "          Revoking an issued grant also stops further issuance.")
+	fmt.Fprintln(b, "          Revoking a grant issued under this approval also stops further issuance.")
 	if issue, ok := replaces.(int64); ok {
 		fmt.Fprintf(b, "          Replaces the automatic grants for #%d; its unissued budget is discarded.\n", issue)
 	}

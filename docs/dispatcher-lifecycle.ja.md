@@ -149,6 +149,8 @@ agent-dispatcher authorize --interactive --total-tasks 20 --total-items 6 \
 | `--max-tasks` | 任意のgrantごとのtask上限（1〜32）。既定は累計をwork item枠の補充回数で割った値（最大32） |
 | `--grant-duration` | 任意の各grantの有効時間。既定は絶対期限までで、work itemを最も長く継続できる |
 
+発行するgrantは、未使用で期限切れになるものも含め、rootの保持枠32件を1件ずつ使います。指定したgrantごとの上限では累計が空き枠に収まらない場合は、承認を拒否します。期限切れやwork item枠の補充では、この最小件数より多く使うことがあります。
+
 grantは承認時に1件発行し、以後は最後に発行したgrantが期限切れ、task上限到達、または新規work item枠を使い切ったときに発行します。枠を使い切った場合、前のgrantは既存itemのために有効なままなので、同じIssueに有効なgrantが2件になり得ます。新規itemは最新のgrantへ、追加作業はそのitemを作ったgrantへ依頼してください。coordinatorは新しいgrant IDをそのlive status commentから読むため、`live_status` が必須です。
 
 **予算の数え方。** 消費カウンタは持たず、保持しているjournalから計算します。各単位は「使用済み」（予約したtask、登録したitem）、まだ使えるgrantが「保持中」、「未発行」のいずれかです。割り当てるのは未発行分だけです。task上限に達した、または期限切れのgrantは未使用分を戻します。期限切れのgrantは先に恒久的に閉じるため、時計が戻っても同じ予算を二重には使えません。発行はinventory lockの下で、登録前に記録します。中断した発行は同じgrant IDで完了させます。新しいstate rootの最初のgrantの発行が中断した場合は、`authorize` を再実行してください。inventoryに未登録のgrant directoryが残った場合は、従来どおりOwnerの確認が必要です。
@@ -161,12 +163,13 @@ grantは承認時に1件発行し、以後は最後に発行したgrantが期限
 | --- | --- |
 | `OWNER_STOPPED` | `agent-dispatcher auto-stop --state ROOT`。発行済みgrantは各自の上限まで使える。commandは該当grantと `grant-revoke` を表示する |
 | `GRANT_REVOKED` | 発行済みgrantが取消または放棄された（`recover` を含む）。確認して再認可する |
-| `DEADLINE_REACHED`、`TASK_BUDGET_EXHAUSTED`、`WORK_ITEM_BUDGET_EXHAUSTED`、`GRANT_CAPACITY_REACHED` | 追加するには再認可する。1つのrootが保持できるgrantは32件まで |
+| `DEADLINE_REACHED`、`TASK_BUDGET_EXHAUSTED`、`WORK_ITEM_BUDGET_EXHAUSTED` | 追加するには再認可する |
+| `GRANT_CAPACITY_REACHED` | rootが既に32件のgrantを保持している。保持grantは削除しないため、このrootには追加できない |
 | `SUPERVISOR_STOPPED`、`UNRESOLVED_HISTORY` | 一時停止。[State storageと再開](#state-storageと再開)に従う。何も自動解除しない |
 | `CONFIGURATION_CHANGED` | 保存設定が承認時と異なる間は一時停止。元に戻すか再認可する |
 | `MANUAL_GRANT_ACTIVE` | 同じIssueの別途認可したgrantが有効な間は待つ |
 
-1つのstate rootに置ける枠は1つです。新しい枠を承認すると置き換わり、未発行の予算は破棄されます（previewに表示します）。その場合も、同じIssueに有効なgrantがないことが必要です。`--total-tasks` を付けない手動の `authorize` は累計に含めません。
+1つのstate rootに置ける枠は1つです。新しい枠を承認すると置き換わり、未発行の予算は破棄されます（previewに表示します）。発行済みgrantは各自の上限まで使え、新しい累計には含まれず、取り消しても新しい枠は停止しません（previewに一覧します）。その場合も、同じIssueに有効なgrantがないことが必要です。`--total-tasks` を付けない手動の `authorize` は累計に含めません。
 
 **Ownerの操作。** 手動運用はgrantごとに `authorize` 1回と `y` 1回です。毎日のgrantを7日分なら14操作です。自動発行では、発行されるgrantの数にかかわらず同じ期間で2操作です。これは確認手順の数え上げで、所要時間の測定ではありません。
 

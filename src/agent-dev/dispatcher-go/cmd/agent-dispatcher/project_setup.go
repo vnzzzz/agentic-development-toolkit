@@ -286,6 +286,9 @@ func authorizeProjectWith(root string, expires time.Time, tasks int, limits *aut
 	}
 	if automatic != nil {
 		automatic.After = p.After
+		if needed := automatic.minimumGrants(); needed > maxGrants-len(grants) {
+			return nil, "", fmt.Errorf("these totals need at least %d grants but only %d slots remain; raise --max-tasks or lower the totals", needed, maxGrants-len(grants))
+		}
 		if d := automatic.GrantSeconds; d > 0 {
 			// Expiry alone must not consume more grant slots than exist.
 			if needed := int64(time.Until(automatic.Expires)/time.Second)/d + 1; needed > int64(maxGrants-len(grants)) {
@@ -309,6 +312,13 @@ func authorizeProjectWith(root string, expires time.Time, tasks int, limits *aut
 	active := previous != nil && previous.StoppedAt == nil && time.Now().Before(previous.Expires)
 	if automatic != nil {
 		plan["automatic_grants"] = automatic
+		var older []string
+		for _, g := range usableGrants(grants, time.Now()) {
+			older = append(older, g.Policy.GrantID)
+		}
+		if older != nil {
+			plan["other_usable_grants"] = older
+		}
 		if active {
 			plan["replaces_automatic_grants_issue"] = previous.Scope.Issue
 		}

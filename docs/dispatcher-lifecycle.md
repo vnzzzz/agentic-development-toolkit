@@ -149,6 +149,8 @@ agent-dispatcher authorize --interactive --total-tasks 20 --total-items 6 \
 | `--max-tasks` | Optional per-grant task cap (1–32). The default divides the total by the number of work-item refills, at most 32 |
 | `--grant-duration` | Optional lifetime of each grant. By default a grant lasts until the deadline, which keeps its work items usable longest |
 
+Every issued grant uses one of the root's 32 retained slots, including one that expires unused. Approval is refused when the totals cannot fit the free slots at the chosen per-grant cap; expiry and work-item refills can use more than that minimum.
+
 A grant is issued at approval, and then when the latest issued grant expires, reaches its task cap or has no new work-item slot left. In the last case the earlier grant stays eligible for its existing items, so two grants can be eligible on the Issue: send new items to the newest grant and follow-ups to the grant that created the item. The coordinator reads each new grant ID from its live status comment, which is why `live_status` is required.
 
 **Accounting.** Nothing keeps a running counter: usage comes from the retained journals. Each unit is *used* (reserved task, registered item), *held* by a grant that can still spend it, or *unissued*. Only unissued budget is allocated. A grant that reaches its task cap or expires returns what it did not spend; an expired grant is first closed permanently, so an earlier clock cannot make the same budget spendable twice. Each issuance is recorded before enrollment, under the inventory lock, and an interrupted one is completed with the same grant ID. If the very first grant of a new state root was interrupted, run `authorize` again. A grant directory left unregistered still requires Owner review, as before.
@@ -161,12 +163,13 @@ A grant is issued at approval, and then when the latest issued grant expires, re
 | --- | --- |
 | `OWNER_STOPPED` | `agent-dispatcher auto-stop --state ROOT`. Issued grants stay usable until their own limits; the command lists them with `grant-revoke` |
 | `GRANT_REVOKED` | An issued grant was revoked or abandoned, including by `recover`. Review, then authorize again |
-| `DEADLINE_REACHED`, `TASK_BUDGET_EXHAUSTED`, `WORK_ITEM_BUDGET_EXHAUSTED`, `GRANT_CAPACITY_REACHED` | Authorize again for more. A root holds at most 32 grants |
+| `DEADLINE_REACHED`, `TASK_BUDGET_EXHAUSTED`, `WORK_ITEM_BUDGET_EXHAUSTED` | Authorize again for more |
+| `GRANT_CAPACITY_REACHED` | The root already retains 32 grants. Retained grants are not removed, so no more can be added to it |
 | `SUPERVISOR_STOPPED`, `UNRESOLVED_HISTORY` | Paused. Follow [storage and recovery](#state-storage-and-recovery); nothing is cleared automatically |
 | `CONFIGURATION_CHANGED` | Paused while the saved configuration is not the approved one. Restore it, or authorize again |
 | `MANUAL_GRANT_ACTIVE` | Waits while a separately authorized grant on the Issue is eligible |
 
-One state root holds one envelope. Authorizing a new one replaces it and discards its unissued budget; the preview says so. It still requires that no grant on the Issue is eligible. A manual `authorize` without `--total-tasks` is not counted in the totals.
+One state root holds one envelope. Authorizing a new one replaces it and discards its unissued budget; the preview says so. Grants already issued stay usable until their own limits, are not counted in the new totals, and revoking them does not stop the new envelope; the preview lists them. It still requires that no grant on the Issue is eligible. A manual `authorize` without `--total-tasks` is not counted in the totals.
 
 **Owner actions.** Manual operation takes one `authorize` command and one `y` per grant: seven daily grants are 14 actions. The envelope takes 2 for the same period, however many grants are issued. These are counts of the confirmation flow, not a timing measurement.
 

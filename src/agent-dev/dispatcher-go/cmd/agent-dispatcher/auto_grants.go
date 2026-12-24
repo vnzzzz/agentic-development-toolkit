@@ -124,13 +124,42 @@ func (a *autoAuthorization) grantExpiry(now time.Time) time.Time {
 	return a.Expires
 }
 
-func stopContent(dir string) (string, bool, error) {
+// A STOP that exists but cannot be read, for example one the Owner created by
+// hand with a wider mode, is still a stop and never a budget seal.
+func stopContent(dir string) (string, bool) {
 	path := filepath.Join(dir, "STOP")
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		return "", false, nil
+		return "", false
 	}
 	data, err := readPrivate(path, 64)
-	return string(data), true, err
+	if err != nil {
+		return "", true
+	}
+	return string(data), true
+}
+
+// The seal appears only with its complete content, so it is never mistaken for
+// a revocation, and linking cannot replace a STOP the Owner already wrote.
+func sealGrant(dir string) error {
+	f, err := os.CreateTemp(dir, ".seal-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(sealedStop)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := os.Link(f.Name(), filepath.Join(dir, "STOP")); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return syncDir(dir)
 }
 
 func (a *autoAuthorization) covers(scope Policy) bool {
@@ -169,10 +198,7 @@ func evaluateAuto(root string, a *autoAuthorization, grants []retainedGrant, now
 			s.WorkItems.Held += entry.Items
 			continue
 		}
-		content, stopped, err := stopContent(g.Dir)
-		if err != nil {
-			return s, err
-		}
+		content, stopped := stopContent(g.Dir)
 		revoked = revoked || g.Abandoned || (stopped && content != sealedStop)
 		used, items := len(g.Journal.Records), len(g.Journal.DynamicItems)
 		s.Tasks.Used += used
@@ -285,7 +311,7 @@ func issueAutoLocked(root string, now time.Time) (string, error) {
 		if now.Before(g.Policy.Expires) || !slices.ContainsFunc(a.Grants, func(e autoGrant) bool { return e.ID == g.Policy.GrantID }) {
 			continue
 		}
-		if err := writeNew(filepath.Join(g.Dir, "STOP"), []byte(sealedStop)); err != nil && !errors.Is(err, os.ErrExist) {
+		if err := sealGrant(g.Dir); err != nil {
 			return "", err
 		}
 	}
@@ -334,7 +360,13 @@ func replenishGrants(root string) (string, error) {
 		return "", err
 	}
 	defer lock.Close()
-	return issueAutoLocked(root, time.Now())
+	id, err := issueAutoLocked(root, time.Now())
+	if err != nil && supervisorStopped(root) {
+		// A STOP that landed during issuance ends the run cleanly; a
+		// recorded intent is completed after recovery.
+		return "", nil
+	}
+	return id, err
 }
 
 // Returns the retained grants read under the same lock, so the effect of the
@@ -388,16 +420,39 @@ func autoStopCLI(args []string, out io.Writer) error {
 		return err
 	}
 	fmt.Fprintln(out, "AUTO_GRANTS_STOPPED; no further grants will be issued")
-	for _, g := range grants {
-		if !allowed(g.Dir, g.Policy) || taskLimitReached(g.Policy, g.Journal) {
-			continue
-		}
+	if supervisorStopped(*state) {
+		fmt.Fprintln(out, "The supervisor STOP is set; the grants below run again after recovery.")
+	}
+	for _, g := range usableGrants(grants, time.Now()) {
 		fmt.Fprintf(out, "Still usable: grant %s on #%d until %s\n", g.Policy.GrantID, g.Policy.Issue, g.Policy.Expires.UTC().Format(time.RFC3339))
 		if cmd := summaryCommand([]string{"agent-dispatcher", "grant-revoke", "--state", *state, "--grant", g.Policy.GrantID}, false); cmd != "" {
 			fmt.Fprintln(out, "  To end it now:", cmd)
 		}
 	}
 	return nil
+}
+
+// Grants that can still spend by their own limits, whether or not the
+// supervisor is currently stopped.
+func usableGrants(grants []retainedGrant, now time.Time) []retainedGrant {
+	var out []retainedGrant
+	for _, g := range grants {
+		if _, stopped := stopContent(g.Dir); !stopped && now.Before(g.Policy.Expires) && !taskLimitReached(g.Policy, g.Journal) {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// Retained grants are never removed, so approved totals must fit the free
+// slots. This is a lower bound: expiry and item refills can need more.
+func (a *autoAuthorization) minimumGrants() int {
+	needed := (a.TotalTasks + a.GrantTasks - 1) / a.GrantTasks
+	if d := a.Scope.DynamicWorkItems; d != nil {
+		per := min(d.MaxItems, a.GrantTasks)
+		needed = max(needed, (a.TotalItems+per-1)/per)
+	}
+	return needed
 }
 
 var autoStateText = map[string]string{
@@ -411,7 +466,7 @@ var autoStateText = map[string]string{
 	"MANUAL_GRANT_ACTIVE":        "Waiting for a separately authorized grant on this Issue to end.",
 	"TASK_BUDGET_EXHAUSTED":      "The task budget is used up. Authorize again for more work.",
 	"WORK_ITEM_BUDGET_EXHAUSTED": "The new work-item budget is used up. Authorize again for new items.",
-	"GRANT_CAPACITY_REACHED":     "No retained grant slot is left. Review retained grants.",
+	"GRANT_CAPACITY_REACHED":     "This state root already retains 32 grants; no more can be added to it.",
 }
 
 var autoReasonText = map[string]string{

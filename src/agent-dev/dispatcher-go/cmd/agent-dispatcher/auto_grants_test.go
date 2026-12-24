@@ -658,3 +658,102 @@ func TestAutoGrantsFailedReplacementKeepsPreviousApproval(t *testing.T) {
 		t.Fatal("previous approval changed by a failed command", err)
 	}
 }
+
+func TestAutoGrantsHandMadeStopIsARevocation(t *testing.T) {
+	f := newAutoFixture(t, false)
+	id := f.authorize(deadline(), 1, autoLimits{TotalTasks: 3})
+	stop := filepath.Join(f.grant(id).Dir, "STOP")
+	if err := os.WriteFile(stop, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stop, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := replenishGrants(f.root); err != nil || got != "" {
+		t.Fatal("hand-made STOP halted or refilled", got, err)
+	}
+	if s := f.status(time.Now()); s.State != "GRANT_REVOKED" {
+		t.Fatal(s.State)
+	}
+	if _, err := supervisorStatusSnapshot(f.root); err != nil {
+		t.Fatal("status lost", err)
+	}
+	if err := revokeGrant(f.root, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBudgetSealIsCompleteAndNeverReplacesOwnerStop(t *testing.T) {
+	dir := t.TempDir()
+	if err := sealGrant(dir); err != nil {
+		t.Fatal(err)
+	}
+	if content, _ := stopContent(dir); content != sealedStop {
+		t.Fatal("seal", content)
+	}
+	other := t.TempDir()
+	path := filepath.Join(other, "STOP")
+	if err := writeNew(path, []byte("OWNER_STOP\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := sealGrant(other); err != nil {
+		t.Fatal(err)
+	}
+	if content, _ := stopContent(other); content != "OWNER_STOP\n" {
+		t.Fatal("seal replaced the Owner's STOP", content)
+	}
+	for _, d := range []string{dir, other} {
+		entries, err := os.ReadDir(d)
+		if err != nil || len(entries) != 1 {
+			t.Fatal("temporary seal left behind", entries, err)
+		}
+	}
+}
+
+func TestAutoGrantsTotalsMustFitRetainedSlots(t *testing.T) {
+	for _, bad := range []struct {
+		dynamic bool
+		tasks   int
+		l       autoLimits
+	}{{false, 1, autoLimits{TotalTasks: maxGrants + 1}}, {true, 1, autoLimits{TotalTasks: 40, TotalItems: 33}}} {
+		f := newAutoFixture(t, bad.dynamic)
+		if _, _, err := authorizeProjectWith(f.root, deadline(), bad.tasks, &bad.l, "", afterHundred); err == nil || !strings.Contains(err.Error(), "slots remain") {
+			t.Fatal("unreachable totals accepted", err)
+		}
+	}
+	f := newAutoFixture(t, false)
+	l := autoLimits{TotalTasks: maxGrants}
+	if _, _, err := authorizeProjectWith(f.root, deadline(), 1, &l, "", afterHundred); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A new approval does not end older grants, so it names them, and auto-stop
+// still lists them while the supervisor is stopped.
+func TestAutoGrantsOlderGrantsAreDisclosed(t *testing.T) {
+	f := newAutoFixture(t, false)
+	old := f.authorize(deadline(), 1, autoLimits{TotalTasks: 2})
+	other := f.p
+	other.Issue++
+	f.setup(other)
+	limits := autoLimits{TotalTasks: 2}
+	end := deadline()
+	var out bytes.Buffer
+	err := runProjectSteps("authorize", strings.NewReader("y\n"), &out, func(approval string) (map[string]any, error) {
+		plan, _, err := authorizeProjectWith(f.root, end, 1, &limits, approval, afterHundred)
+		return plan, err
+	})
+	if err != nil || !strings.Contains(out.String(), "Already usable, not counted here: "+old) {
+		t.Fatalf("older grant not disclosed: %v\n%s", err, out.String())
+	}
+	if err := stopState(f.root); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := autoStopCLI([]string{"--state", f.root}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Still usable: grant "+old) || !strings.Contains(out.String(), "after recovery") {
+		t.Fatalf("usable grants hidden by the supervisor STOP:\n%s", out.String())
+	}
+}

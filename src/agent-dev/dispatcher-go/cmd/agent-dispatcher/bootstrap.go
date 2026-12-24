@@ -96,7 +96,10 @@ func requireNoBootstrapPR(ctx context.Context, p Policy, expected string, api re
 		return errors.New("bootstrap lookup unavailable")
 	}
 	number, err := lookup.discoverPR(ctx, p, expected)
-	if err != nil || number != 0 {
+	if err != nil {
+		return err // keeps a failed read classifiable and retryable
+	}
+	if number != 0 {
 		return errors.New("bootstrap branch changed or PR already exists")
 	}
 	return nil
@@ -196,8 +199,11 @@ func (g github) discoverPR(ctx context.Context, p Policy, expected string) (int6
 		return 0, errors.New("bootstrap lookup outside policy")
 	}
 	head, err := g.prHead(ctx, p)
-	if err != nil || head != expected {
-		return 0, errors.New("bootstrap head changed or unavailable")
+	if err != nil {
+		return 0, err
+	}
+	if head != expected {
+		return 0, errors.New("bootstrap head changed")
 	}
 	owner, _, _ := strings.Cut(p.Repo, "/")
 	query := url.Values{"state": {"open"}, "head": {owner + ":" + p.PRPublication.Branch}, "per_page": {"2"}}

@@ -205,8 +205,9 @@ func registerDynamicWorkItem(ctx context.Context, dir string, p Policy, j *Journ
 }
 
 // No claim of branch creator provenance: the coordinator and repository
-// writers are trusted. Fresh namespace + exact current base + no PR history
-// is the explicit admission contract. Recheck before initial push.
+// writers are trusted. Exact current base, no PR history and a branch that is
+// either absent or still at that base is the explicit admission contract.
+// Recheck before initial push, which creates an absent branch.
 func (g github) proveDynamicStart(ctx context.Context, p Policy, branch, sha string) error {
 	if !reflect.DeepEqual(p, g.p) || validateDynamicWorkItems(p) != nil ||
 		!dynamicBranch(p, branch) || !shaRE.MatchString(sha) {
@@ -221,16 +222,16 @@ func (g github) proveDynamicStart(ctx context.Context, p Policy, branch, sha str
 	if repo.DefaultBranch == "" || branch == repo.DefaultBranch {
 		return errors.New("dynamic default branch forbidden")
 	}
-	stale := false
-	for _, name := range []string{p.DynamicWorkItems.Base, branch} {
-		var ref branchReference
-		if err := g.call(ctx, "contents-read", nil, &ref, "--method", "GET", "repos/"+p.Repo+"/git/ref/heads/"+name); err != nil {
-			return err
-		}
-		if ref.Ref != "refs/heads/"+name || ref.Object.Type != "commit" || !shaRE.MatchString(ref.Object.SHA) {
-			return errors.New("dynamic ref identity invalid")
-		}
-		stale = stale || ref.Object.SHA != sha
+	base, err := g.branchHead(ctx, p.DynamicWorkItems.Base)
+	if err != nil {
+		return err
+	}
+	if base == "" {
+		return errors.New("dynamic base branch missing")
+	}
+	head, err := g.branchHead(ctx, branch)
+	if err != nil {
+		return err
 	}
 	owner, _, _ := strings.Cut(p.Repo, "/")
 	query := url.Values{"state": {"all"}, "head": {owner + ":" + branch}, "per_page": {"2"}}
@@ -241,10 +242,60 @@ func (g github) proveDynamicStart(ctx context.Context, p Policy, branch, sha str
 	if prs == nil || len(prs) != 0 {
 		return errors.New("dynamic branch has existing PR history")
 	}
-	if stale {
+	if base != sha || (head != "" && head != sha) {
 		return errDynamicStartStale
 	}
 	return nil
+}
+
+// Unlike git/ref, matching-refs answers an absent ref with a successful list,
+// so absence is distinguishable from a transport or permission failure.
+func (g github) branchHead(ctx context.Context, name string) (string, error) {
+	var refs []branchReference
+	if err := g.call(ctx, "contents-read", nil, &refs, "--method", "GET", "repos/"+g.p.Repo+"/git/matching-refs/heads/"+name); err != nil {
+		return "", err
+	}
+	return exactBranchHead(refs, name)
+}
+
+// Where a task on branch starts. A registered work item that has published
+// nothing may not exist remotely yet; its input is then the delegated base.
+func (g github) sourceBranch(ctx context.Context, branch, sha string) (string, branchReference, error) {
+	var ref branchReference
+	name := branch
+	if dynamicBranch(g.p, branch) {
+		head, err := g.branchHead(ctx, branch)
+		if err != nil {
+			return "", ref, err
+		}
+		if head == "" {
+			_, j, err := loadHistory(g.dir)
+			if err != nil || j.DynamicItems[branch] != sha {
+				return "", ref, errors.New("dynamic branch absent without matching registration")
+			}
+			name = g.p.DynamicWorkItems.Base
+		}
+	}
+	err := g.call(ctx, "contents-read", nil, &ref, "--method", "GET", "repos/"+g.p.Repo+"/git/ref/heads/"+name)
+	return name, ref, err
+}
+
+// matching-refs matches by prefix. Return the exact branch head, or "" when the
+// listing proves the branch is absent.
+func exactBranchHead(refs []branchReference, name string) (string, error) {
+	if refs == nil {
+		return "", errors.New("dynamic ref listing invalid")
+	}
+	for _, ref := range refs {
+		if ref.Ref != "refs/heads/"+name {
+			continue
+		}
+		if ref.Object.Type != "commit" || !shaRE.MatchString(ref.Object.SHA) {
+			return "", errors.New("dynamic ref identity invalid")
+		}
+		return ref.Object.SHA, nil
+	}
+	return "", nil
 }
 
 // Read-only discovery can inspect a prospective PR. A delegated push needs

@@ -116,7 +116,7 @@ func validHaltCause(c *haltCause) bool {
 	switch c.Stage {
 	case "STARTUP", "LIFECYCLE_WRITE", "INVENTORY", "IDENTITY", "HISTORY", "GRANT_ACTIVATION",
 		"POLL", "TASK_FETCH", "WORKSPACE", "TASK", "STATUS_READ", "STATUS_WRITE", "STATUS_IDENTITY",
-		"STATUS_SCAN", "UNCLASSIFIED":
+		"STATUS_SCAN", "ADMISSION", "CYCLE", "UNCLASSIFIED":
 	default:
 		return false
 	}

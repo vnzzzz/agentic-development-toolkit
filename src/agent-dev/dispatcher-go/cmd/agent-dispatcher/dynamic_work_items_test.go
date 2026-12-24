@@ -15,10 +15,11 @@ type dynamicTestRemote struct {
 }
 
 func (f *dynamicTestRemote) proveDynamicStart(_ context.Context, p Policy, branch, sha string) error {
-	if !dynamicBranch(p, branch) || f.prs[branch] != 0 || !shaRE.MatchString(f.base) || !shaRE.MatchString(f.heads[branch]) {
+	head := f.heads[branch] // "" means not yet created
+	if !dynamicBranch(p, branch) || f.prs[branch] != 0 || !shaRE.MatchString(f.base) || (head != "" && !shaRE.MatchString(head)) {
 		return errors.New("dynamic proof mismatch")
 	}
-	if f.base != sha || f.heads[branch] != sha {
+	if f.base != sha || (head != "" && head != sha) {
 		return errDynamicStartStale
 	}
 	return nil
@@ -29,7 +30,10 @@ func (f *dynamicTestRemote) prHead(_ context.Context, p Policy) (string, error) 
 	if err != nil || !dynamicPublicationBound(original, j, p, nil) {
 		return "", errors.New("unregistered dynamic read")
 	}
-	return f.heads[p.PRPublication.Branch], nil
+	if head := f.heads[p.PRPublication.Branch]; head != "" || p.PRPublication.PR != 0 {
+		return head, nil
+	}
+	return p.PRPublication.BootstrapHead, nil
 }
 
 func (f *dynamicTestRemote) discoverPR(ctx context.Context, p Policy, expected string) (int64, error) {
@@ -38,6 +42,16 @@ func (f *dynamicTestRemote) discoverPR(ctx context.Context, p Policy, expected s
 		return 0, errors.New("dynamic discovery mismatch")
 	}
 	return f.prs[p.PRPublication.Branch], nil
+}
+
+func (f *dynamicTestRemote) acquireBranch(ctx context.Context, p Policy, t Task) error {
+	if dynamicBranch(f.p, t.Branch) && f.heads[t.Branch] == "" {
+		if f.base != t.BaseSHA {
+			return errors.New("delegated base moved")
+		}
+		return nil
+	}
+	return f.bootstrapCatalogRemote.acquireBranch(ctx, p, t)
 }
 
 func (f *dynamicTestRemote) pushAdvance(ctx context.Context, p Policy, a PRAdvance) error {
@@ -50,7 +64,8 @@ func (f *dynamicTestRemote) pushAdvance(ctx context.Context, p Policy, a PRAdvan
 			return err
 		}
 	}
-	if f.heads[a.Branch] != a.OldSHA {
+	absent := a.PR == 0 && dynamicBranch(original, a.Branch) && f.heads[a.Branch] == ""
+	if !absent && f.heads[a.Branch] != a.OldSHA {
 		return errors.New("dynamic lease mismatch")
 	}
 	f.pushes = append(f.pushes, a)
@@ -295,7 +310,7 @@ func TestDynamicRegisteredMismatchedTaskRequiresRemoteProof(t *testing.T) {
 			case "existing-pr":
 				api.prs[branch] = 101
 			case "invalid-ref":
-				api.heads[branch] = ""
+				api.heads[branch] = "not-a-sha"
 			}
 			c := catalogPRComment(t, p, branch, task.BaseSHA, taskID, "develop", 101)
 			api.list = append(api.list, c)

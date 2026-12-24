@@ -10,7 +10,8 @@ import (
 	"time"
 )
 
-const ghPath = "/usr/local/lib/agent-dev/auth-bin/gh"
+// A variable only so tests can substitute a local fake; never configured.
+var ghPath = "/usr/local/lib/agent-dev/auth-bin/gh"
 
 func decimal(n int64) string { return strconv.FormatInt(n, 10) }
 

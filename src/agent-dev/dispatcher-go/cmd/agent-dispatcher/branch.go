@@ -84,9 +84,11 @@ type branchReference struct {
 
 type branchGitRunner func(context.Context, string, ...string) ([]byte, error)
 
-func fetchBranch(ctx context.Context, p Policy, t Task, proof branchReference, git branchGitRunner) error {
+// source is the task branch, or the delegated base for a work-item branch that
+// does not exist yet.
+func fetchBranch(ctx context.Context, p Policy, t Task, source string, proof branchReference, git branchGitRunner) error {
 	if len(p.ApprovedBranches) == 0 || !sessionTaskAllowed(p, t) || !idRE.MatchString(t.ID) ||
-		proof.Ref != "refs/heads/"+t.Branch || proof.Object.Type != "commit" || proof.Object.SHA != t.BaseSHA {
+		proof.Ref != "refs/heads/"+source || proof.Object.Type != "commit" || proof.Object.SHA != t.BaseSHA {
 		return branchFailure("BRANCH_REF_PROOF")
 	}
 	url := "https://github.com/" + p.Repo + ".git"
@@ -123,8 +125,8 @@ func (g github) acquireBranch(ctx context.Context, p Policy, t Task) error {
 	if err := g.verify(ctx); err != nil {
 		return branchFailure("BRANCH_VERIFY")
 	}
-	var ref branchReference
-	if err := g.call(ctx, "contents-read", nil, &ref, "--method", "GET", "repos/"+p.Repo+"/git/ref/heads/"+t.Branch); err != nil {
+	source, ref, err := g.sourceBranch(ctx, t.Branch, t.BaseSHA)
+	if err != nil {
 		return branchFailure("BRANCH_READ_REF")
 	}
 	// Reuse the existing App Git wrapper for the single explicit network
@@ -146,5 +148,5 @@ func (g github) acquireBranch(ctx context.Context, p Policy, t Task) error {
 			"-c", "http.followRedirects=false", "-c", "http.sslVerify=true"}
 		return runCommandWithNotice(ctx, 120*time.Second, 16<<20, p.Workspace, env, nil, path, g.stats.recordRevocation, append(prefix, args...)...)
 	}
-	return fetchBranch(ctx, p, t, ref, git)
+	return fetchBranch(ctx, p, t, source, ref, git)
 }

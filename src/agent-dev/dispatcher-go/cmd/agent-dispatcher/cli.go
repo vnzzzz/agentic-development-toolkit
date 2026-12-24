@@ -93,7 +93,7 @@ func cli(args []string) error {
 		return nil
 	}
 	if len(args) == 0 {
-		return errors.New("usage: agent-dispatcher summary|workspace [--state ABS] [--details] [--json] [--plain] | recover [--state ABS] | setup|authorize --help | policy-example PROFILE | grant-renew --help | check-policy|init|start|run|status|inspect|stop|reconcile|supervisor-status --state ABS")
+		return errors.New("usage: agent-dispatcher summary|workspace [--state ABS] [--details] [--json] [--plain] | recover [--state ABS] | setup|authorize --help | auto-stop [--state ABS] | policy-example PROFILE | grant-renew --help | check-policy|init|start|run|status|inspect|stop|reconcile|supervisor-status --state ABS")
 	}
 	if args[0] == "workspace" {
 		return workspaceCLI(args[1:], os.Stdout)
@@ -107,6 +107,9 @@ func cli(args []string) error {
 	if args[0] == "supervisor-autostart" && len(args) == 1 {
 		autoStartIfEnabled("")
 		return nil
+	}
+	if args[0] == "auto-stop" {
+		return autoStopCLI(args[1:], os.Stdout)
 	}
 	if args[0] == "setup" || args[0] == "authorize" {
 		return projectCLI(args[0], args[1:])

@@ -142,6 +142,22 @@ func (g *activeGrant) close(err error, complete bool) error {
 
 type supervisorCycle func(context.Context, retainedGrant, *replayHistory) (bool, error)
 
+// Issue a due automatic grant, else run one pass. Issuance is local, counts as
+// work so the next iteration reloads the inventory, and does nothing unless the
+// Owner enabled it.
+func supervisorStep(ctx context.Context, root string, grants []retainedGrant, next *int, cycle supervisorCycle) (bool, bool, error) {
+	if ctx.Err() == nil {
+		issued, err := replenishGrants(root)
+		if err != nil {
+			return false, false, stageReason("INVENTORY", "FAILED", err)
+		}
+		if issued != "" {
+			return true, true, nil
+		}
+	}
+	return supervisorPass(ctx, grants, next, cycle)
+}
+
 // A pass may examine several authorized routes, but only one task can be
 // reserved/executed. Reload the inventory before the next task; no stale
 // per-grant replay cache is authority.
@@ -353,7 +369,7 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 				}
 			}
 		}
-		worked, active, err := supervisorPass(ctx, grants, &next, cycle)
+		worked, active, err := supervisorStep(ctx, root, grants, &next, cycle)
 		if errors.Is(err, errStopped) && ctx.Err() != nil {
 			break
 		}
@@ -476,18 +492,38 @@ func supervisorStatusSnapshot(root string) (map[string]any, error) {
 		lockStatus = "idle"
 		lock.Close()
 	}
+	var automatic *autoStatus
+	if a, err := readAuto(root); err != nil {
+		return nil, err
+	} else if a != nil {
+		s, err := evaluateAuto(root, a, grants, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		automatic = &s
+		if s.issue != "" && lockStatus == "idle" {
+			eligible++ // starting the supervisor issues it
+		}
+	}
 	action := supervisorNextAction(lifecycle, lockStatus, stopped, blocked != nil, eligible, maxGrants-len(grants))
+	if automatic != nil && automatic.issue != "" && lockStatus == "idle" {
+		eligible--
+	}
 	advice, err := supervisorRecoveryAdvice(root, grants, action, lockStatus)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	report := map[string]any{
 		"repo": i.Repo, "identity": i.Identity, "grants": rows, "lifecycle": lifecycle,
 		"grant_capacity": maxGrants, "grant_slots_remaining": maxGrants - len(grants),
 		"lock": lockStatus, "stopped": stopped, "admission_blocked_by_history": blocked != nil,
 		"eligible_grants": eligible, "next_action": action, "recovery_advice": advice, "halt_review": supervisorHaltReview(lifecycle),
 		"state_persistence_verified": false, "remaining_worker_processes": nil,
-	}, nil
+	}
+	if automatic != nil {
+		report["automatic_grants"] = automatic
+	}
+	return report, nil
 }
 
 func revokeGrant(root, id string) error {

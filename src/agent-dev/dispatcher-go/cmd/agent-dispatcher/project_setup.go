@@ -342,10 +342,15 @@ func authorizeProjectWith(root string, expires time.Time, tasks int, limits *aut
 			err = errors.New("no first grant could be issued")
 		}
 		if err != nil {
-			// A failed command must not leave authority that issues later.
-			now := time.Now().UTC()
-			automatic.StoppedAt = &now
-			return nil, "", errors.Join(err, writeAuto(root, automatic))
+			// A failed command leaves the earlier approval as it was, and
+			// never authority that issues later.
+			restore := previous
+			if restore == nil {
+				now := time.Now().UTC()
+				automatic.StoppedAt = &now
+				restore = automatic
+			}
+			return nil, "", errors.Join(err, writeAuto(root, restore))
 		}
 	case exists:
 		id, err = enrollGrantLocked(root, i, p)

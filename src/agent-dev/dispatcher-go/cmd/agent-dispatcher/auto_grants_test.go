@@ -477,7 +477,7 @@ func TestAutoGrantsDisabledByDefaultAndCompatible(t *testing.T) {
 	if _, ok := report["automatic_grants"]; ok || report["next_action"] != "ADD_OR_RENEW_GRANT" {
 		t.Fatal("disabled status changed", report["next_action"])
 	}
-	if err := stopAuto(f.root); err == nil {
+	if _, err := stopAuto(f.root); err == nil {
 		t.Fatal("stopped something never enabled")
 	}
 	// Enabling on existing state keeps the earlier grant and its journal as they were.
@@ -563,5 +563,98 @@ func TestAutoGrantApprovalAndReview(t *testing.T) {
 		if _, _, err := authorizeProjectWith(newAutoFixture(t, true).root, end, 0, &bad, "", afterHundred); err == nil {
 			t.Fatalf("unbounded limits accepted: %+v", bad)
 		}
+	}
+}
+
+// Sealing an expired grant must not swallow the Owner's later revocation.
+func TestAutoGrantsRevokingSealedGrantStopsIssuance(t *testing.T) {
+	f := newAutoFixture(t, false)
+	first := f.authorize(deadline(), 1, autoLimits{TotalTasks: 4, GrantDuration: 24 * time.Hour})
+	later := time.Now().Add(25 * time.Hour)
+	second := f.issue(later)
+	if second == "" || f.status(later).State != "ACTIVE" {
+		t.Fatal("renewal")
+	}
+	if err := revokeGrant(f.root, first); err != nil {
+		t.Fatal(err)
+	}
+	f.consume(second, 1, 0)
+	if s := f.status(later); s.State != "GRANT_REVOKED" || f.issue(later) != "" {
+		t.Fatalf("revocation of a sealed grant ignored: %+v", s)
+	}
+}
+
+// Revocation waits for a brief holder of the inventory lock instead of failing.
+func TestRevocationWaitsForInventoryLock(t *testing.T) {
+	f := newAutoFixture(t, false)
+	id := f.authorize(deadline(), 1, autoLimits{TotalTasks: 2})
+	lock, err := lockNamedState(f.root, "inventory.lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.AfterFunc(300*time.Millisecond, func() { lock.Close() })
+	if err := revokeGrant(f.root, id); err != nil {
+		t.Fatal(err)
+	}
+	if g := f.grant(id); allowed(g.Dir, g.Policy) {
+		t.Fatal("not revoked")
+	}
+}
+
+// A first issuance interrupted on a new root cannot be started; the advice is
+// to authorize again, which works.
+func TestAutoGrantsInterruptedFirstIssuance(t *testing.T) {
+	f := newAutoFixture(t, false)
+	p := f.p
+	p.MaxTasks, p.After = 1, 100
+	if err := createSupervisor(f.root, p); err != nil {
+		t.Fatal(err)
+	}
+	c, _, err := readProject(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := newAutoAuthorization(c, deadline(), 1, autoLimits{TotalTasks: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.After = 100
+	a.Grants = []autoGrant{{ID: strings.Repeat("e", 32), Tasks: 1, Expires: a.Expires, Reason: "INITIAL"}}
+	if err := writeAuto(f.root, a); err != nil {
+		t.Fatal(err)
+	}
+	report, err := supervisorStatusSnapshot(f.root)
+	if err != nil || report["next_action"] != "ADD_OR_RENEW_GRANT" {
+		t.Fatal("advised a start that cannot succeed", report["next_action"], err)
+	}
+	f.authorize(deadline(), 1, autoLimits{TotalTasks: 2})
+}
+
+// Replacing the envelope and failing to issue leaves the earlier one in force.
+func TestAutoGrantsFailedReplacementKeepsPreviousApproval(t *testing.T) {
+	f := newAutoFixture(t, false)
+	first := f.authorize(deadline(), 1, autoLimits{TotalTasks: 3})
+	f.consume(first, 1, 0)
+	before, err := readPrivate(autoPath(f.root), maxAutoFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := f.p
+	other.Issue++
+	f.setup(other)
+	limits := autoLimits{TotalTasks: 2}
+	end := deadline()
+	plan, _, err := authorizeProjectWith(f.root, end, 1, &limits, "", afterHundred)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Enrollment, after the approval is accepted, cannot use this scanner.
+	breaking := func(p Policy) (int64, error) { return 100, os.Remove(p.scannerPath()) }
+	if _, _, err := authorizeProjectWith(f.root, end, 1, &limits, plan["approval_sha256"].(string), breaking); err == nil {
+		t.Fatal("enrollment unexpectedly succeeded")
+	}
+	after, err := readPrivate(autoPath(f.root), maxAutoFile)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("previous approval changed by a failed command", err)
 	}
 }

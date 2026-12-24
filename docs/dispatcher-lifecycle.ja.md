@@ -151,7 +151,7 @@ agent-dispatcher authorize --interactive --total-tasks 20 --total-items 6 \
 
 grantは承認時に1件発行し、以後は最後に発行したgrantが期限切れ、task上限到達、または新規work item枠を使い切ったときに発行します。枠を使い切った場合、前のgrantは既存itemのために有効なままなので、同じIssueに有効なgrantが2件になり得ます。新規itemは最新のgrantへ、追加作業はそのitemを作ったgrantへ依頼してください。coordinatorは新しいgrant IDをそのlive status commentから読むため、`live_status` が必須です。
 
-**予算の数え方。** 消費カウンタは持たず、保持しているjournalから計算します。各単位は「使用済み」（予約したtask、登録したitem）、まだ使えるgrantが「保持中」、「未発行」のいずれかです。割り当てるのは未発行分だけです。task上限に達した、または期限切れのgrantは未使用分を戻します。期限切れのgrantは先に恒久的に閉じるため、時計が戻っても同じ予算を二重には使えません。発行はinventory lockの下で、登録前に記録します。中断した発行は同じgrant IDで完了させます。inventoryに未登録のgrant directoryが残った場合は、従来どおりOwnerの確認が必要です。
+**予算の数え方。** 消費カウンタは持たず、保持しているjournalから計算します。各単位は「使用済み」（予約したtask、登録したitem）、まだ使えるgrantが「保持中」、「未発行」のいずれかです。割り当てるのは未発行分だけです。task上限に達した、または期限切れのgrantは未使用分を戻します。期限切れのgrantは先に恒久的に閉じるため、時計が戻っても同じ予算を二重には使えません。発行はinventory lockの下で、登録前に記録します。中断した発行は同じgrant IDで完了させます。新しいstate rootの最初のgrantの発行が中断した場合は、`authorize` を再実行してください。inventoryに未登録のgrant directoryが残った場合は、従来どおりOwnerの確認が必要です。
 
 **継続中の作業は移りません。** 新しいgrantは独自の `agent/<grant-id>/` namespaceを持ち、終了したgrantのPRやbranchを進められません。その作業を続ける必要があれば下記の `grant-renew --continue-pr` を使います（この累計の外の別承認です）。grantごとの上限は、始めたwork itemを終えられる大きさにしてください。
 

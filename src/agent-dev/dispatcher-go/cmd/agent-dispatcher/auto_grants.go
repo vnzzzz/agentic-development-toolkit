@@ -337,33 +337,33 @@ func replenishGrants(root string) (string, error) {
 	return issueAutoLocked(root, time.Now())
 }
 
-func stopAuto(root string) error {
-	var lock *os.File
-	var err error
-	// The Supervisor holds this lock only briefly while reading.
-	for attempt := 0; attempt < 50; attempt++ {
-		if lock, err = lockNamedState(root, "inventory.lock"); !errors.Is(err, errDispatcherLocked) {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+// Returns the retained grants read under the same lock, so the effect of the
+// stop can always be reported once it is recorded.
+func stopAuto(root string) ([]retainedGrant, error) {
+	lock, err := lockInventoryWait(root)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer lock.Close()
 	a, err := readAuto(root)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if a == nil {
-		return errors.New("automatic grants are not enabled; nothing was changed")
+		return nil, errors.New("automatic grants are not enabled; nothing was changed")
 	}
-	if a.StoppedAt != nil {
-		return nil
+	if a.StoppedAt == nil {
+		now := time.Now().UTC()
+		a.StoppedAt = &now
+		if err := writeAuto(root, a); err != nil {
+			return nil, err
+		}
 	}
-	now := time.Now().UTC()
-	a.StoppedAt = &now
-	return writeAuto(root, a)
+	_, grants, err := readInventory(root)
+	if err != nil {
+		return nil, fmt.Errorf("issuance stopped, but issued grants cannot be listed: %w", err)
+	}
+	return grants, nil
 }
 
 // Stopping issuance is local and needs no confirmation: it only narrows.
@@ -383,14 +383,11 @@ func autoStopCLI(args []string, out io.Writer) error {
 	if fs.NArg() != 0 || !filepath.IsAbs(*state) {
 		return errors.New("invalid auto-stop arguments")
 	}
-	if err := stopAuto(*state); err != nil {
-		return err
-	}
-	fmt.Fprintln(out, "AUTO_GRANTS_STOPPED; no further grants will be issued")
-	_, grants, err := snapshotInventory(*state)
+	grants, err := stopAuto(*state)
 	if err != nil {
 		return err
 	}
+	fmt.Fprintln(out, "AUTO_GRANTS_STOPPED; no further grants will be issued")
 	for _, g := range grants {
 		if !allowed(g.Dir, g.Policy) || taskLimitReached(g.Policy, g.Journal) {
 			continue

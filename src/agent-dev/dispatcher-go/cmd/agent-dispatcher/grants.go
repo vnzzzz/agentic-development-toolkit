@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const maxGrants = 32
@@ -96,6 +97,18 @@ func readInventory(root string) (grantInventory, []retainedGrant, error) {
 		}
 	}
 	return i, grants, nil
+}
+
+// For Owner commands that must not fail only because the Supervisor, which
+// holds this lock briefly, happened to be reading or issuing.
+func lockInventoryWait(root string) (*os.File, error) {
+	for attempt := 0; ; attempt++ {
+		lock, err := lockNamedState(root, "inventory.lock")
+		if !errors.Is(err, errDispatcherLocked) || attempt == 50 {
+			return lock, err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 func snapshotInventory(root string) (grantInventory, []retainedGrant, error) {

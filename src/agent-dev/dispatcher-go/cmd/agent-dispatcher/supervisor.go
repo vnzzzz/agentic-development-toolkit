@@ -493,6 +493,7 @@ func supervisorStatusSnapshot(root string) (map[string]any, error) {
 		lock.Close()
 	}
 	var automatic *autoStatus
+	issuable := 0
 	if a, err := readAuto(root); err != nil {
 		return nil, err
 	} else if a != nil {
@@ -501,14 +502,12 @@ func supervisorStatusSnapshot(root string) (map[string]any, error) {
 			return nil, err
 		}
 		automatic = &s
-		if s.issue != "" && lockStatus == "idle" {
-			eligible++ // starting the supervisor issues it
+		// A root without any grant cannot start; the Owner authorizes again.
+		if s.issue != "" && lockStatus == "idle" && len(grants) > 0 {
+			issuable = 1 // starting the supervisor issues it
 		}
 	}
-	action := supervisorNextAction(lifecycle, lockStatus, stopped, blocked != nil, eligible, maxGrants-len(grants))
-	if automatic != nil && automatic.issue != "" && lockStatus == "idle" {
-		eligible--
-	}
+	action := supervisorNextAction(lifecycle, lockStatus, stopped, blocked != nil, eligible+issuable, maxGrants-len(grants))
 	advice, err := supervisorRecoveryAdvice(root, grants, action, lockStatus)
 	if err != nil {
 		return nil, err
@@ -526,8 +525,15 @@ func supervisorStatusSnapshot(root string) (map[string]any, error) {
 	return report, nil
 }
 
+// The inventory lock is held until STOP is durable, so no grant is issued
+// between the revocation and the latch that stops further issuance.
 func revokeGrant(root, id string) error {
-	_, grants, err := snapshotInventory(root)
+	lock, err := lockInventoryWait(root)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	_, grants, err := readInventory(root)
 	if err != nil {
 		return err
 	}

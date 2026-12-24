@@ -941,6 +941,9 @@ func TestGuidedRecoveryStopsAtAnOwnerStopBeforeEachStep(t *testing.T) {
 					t.Fatalf("missing %q:\n%s", want, res.out)
 				}
 			}
+			if strings.Contains(res.out, "start was requested") {
+				t.Fatalf("a start that never ran was reported as requested:\n%s", res.out)
+			}
 			// Nothing after the step was attempted, and the report is exactly what happened.
 			if !reflect.DeepEqual(seen, tc.seen) || f.starts != 0 {
 				t.Fatalf("a step ran after the STOP: %v starts=%d", seen, f.starts)
@@ -978,9 +981,10 @@ func TestGuidedRecoveryStopsAtAnOwnerStopBeforeEachStep(t *testing.T) {
 	}
 }
 
-// A STOP set while the start is being requested fails that start. The report
-// names the STOP instead of offering the start command, which would be refused.
-func TestGuidedRecoveryReportsAnOwnerStopThatMakesTheStartFail(t *testing.T) {
+// A requested start that fails while a STOP is present was attempted: the report
+// neither says it did not run nor blames the STOP, and does not offer the start
+// command, which would be refused.
+func TestGuidedRecoveryReportsAFailedStartRequestUnderAnOwnerStop(t *testing.T) {
 	f := guidedDenied(t)
 	f.addGrant(t)
 	res := f.run(t, "y\n", nil, nil, func() error {
@@ -993,8 +997,9 @@ func TestGuidedRecoveryReportsAnOwnerStopThatMakesTheStartFail(t *testing.T) {
 		t.Fatal("the failed start was not reported", res.err, res.out)
 	}
 	for _, want := range []string{"Done       revoked the grant; retired its task as unknown; recovered the supervisor\n",
-		"Failed     start: owner STOP is set; guided recovery never clears it (start reported: supervisor not initialized or stopped)",
-		"Kept       the Owner STOP; it was not cleared"} {
+		"Failed     start: supervisor not initialized or stopped\n",
+		"Kept       the Owner STOP; it was not cleared. The start was requested; its success is not confirmed\n",
+		"Next       review why the Owner STOP was set"} {
 		if !strings.Contains(res.out, want) {
 			t.Fatalf("missing %q:\n%s", want, res.out)
 		}
@@ -1004,6 +1009,11 @@ func TestGuidedRecoveryReportsAnOwnerStopThatMakesTheStartFail(t *testing.T) {
 	}
 	if got := f.state(t); got != (retirement{true, true, "EXITED", true, 1}) {
 		t.Fatal("the recovery or the STOP changed", got)
+	}
+	for _, not := range []string{"did not run", "Failed     start: owner STOP"} {
+		if strings.Contains(res.out, not) {
+			t.Fatalf("unexpected %q:\n%s", not, res.out)
+		}
 	}
 }
 

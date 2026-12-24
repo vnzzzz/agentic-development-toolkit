@@ -259,7 +259,7 @@ agent-dispatcher recover [--state ROOT]
 
 **維持されるもの。** journalは書き換えず、task identityとworktreeも元のまま残る。拒否されたtaskは不明のまま退役（`ABANDONED_UNKNOWN`）され、無視はされず、再実行もされない。identityは予約されたままなので、同じtaskを再投稿しても、別のgrantへ投稿しても拒否される。再試行、認可、更新、拡張、別grantへの引き継ぎは行わず、放棄は明示的な `y` の後にだけ行う。
 
-**途中で失敗した場合。** 完了した手順、失敗した手順、次のcommandを表示し、0以外で終了する。巻き戻しも再試行もしない。revokeまたはretireが失敗した場合は `recover` を再実行する（revoke済みのgrantは受け付ける）。Owner STOPが現れたため実行されなかった手順は、STOPを残したことを追加して報告する。その間 `recover` は拒否するため、STOPが設定された理由を確認し、残りは既存のcommand（`grant-revoke`、`grant-abandon`、`supervisor-recover`の順）で完了する。STOPを解除するのはこの中では `supervisor-recover` だけで、復旧か起動だけが残っている場合は `supervisor-recover --state ROOT --detach` が両方を行う。復旧が失敗した場合は `summary` を確認してから `supervisor-recover --state ROOT --detach` を実行する（Owner STOPも解除される）。起動が失敗した場合は `supervisor-start --state ROOT --detach` を実行する。復旧は完了したまま残る。
+**途中で失敗した場合。** 完了した手順、失敗した手順、次のcommandを表示し、0以外で終了する。巻き戻しも再試行もしない。revokeまたはretireが失敗した場合は `recover` を再実行する（revoke済みのgrantは受け付ける）。Owner STOPが現れたため実行されなかった手順は、STOPを残したことを追加して報告する。起動を要求してエラーが返り、STOPが存在する場合は、起動は試行済みで成功は未確認と報告する。エラーの原因がSTOPであるとはしない。その間 `recover` は拒否するため、STOPが設定された理由を確認し、残りは既存のcommand（`grant-revoke`、`grant-abandon`、`supervisor-recover`の順）で完了する。STOPを解除するのはこの中では `supervisor-recover` だけで、復旧か起動だけが残っている場合は `supervisor-recover --state ROOT --detach` が両方を行う。復旧が失敗した場合は `summary` を確認してから `supervisor-recover --state ROOT --detach` を実行する（Owner STOPも解除される）。起動が失敗した場合は `supervisor-start --state ROOT --detach` を実行する。復旧は完了したまま残る。
 
 **操作数。** どちらも `summary` から始める。
 

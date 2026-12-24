@@ -415,15 +415,14 @@ func recoveryNextStep(root, failed string, stopped bool) string {
 
 func applyGuidedRecovery(root, approved string, env recoverEnv) error {
 	plan, done, err := retireUnderLocks(root, approved, env)
+	// A STOP seen after the start was requested is not one that kept it from
+	// running, so the report must tell the two apart.
+	startRequested := false
 	if err == nil && len(plan.resume) > 0 {
 		err = beforeChange(root, "start", env)
 		if err == nil {
+			startRequested = true
 			err = env.start(root)
-			// The start refuses a STOP itself. When it was the STOP that made it
-			// fail, say so rather than offering the start command again.
-			if err != nil && supervisorStopped(root) {
-				err = fmt.Errorf("%w (start reported: %v)", errOwnerStop, err)
-			}
 		}
 		if err == nil {
 			done = append(done, "start")
@@ -442,8 +441,13 @@ func applyGuidedRecovery(root, approved string, env recoverEnv) error {
 			fmt.Fprintf(&b, "  Done       %s\n", recoveryDoneText(done))
 		}
 		fmt.Fprintf(&b, "  Failed     %s\n", failed.Error())
-		stopped := errors.Is(failed.err, errOwnerStop)
-		if stopped {
+		// With a STOP set the start command would be refused, whether or not the
+		// STOP is why the requested start failed.
+		stopped := errors.Is(failed.err, errOwnerStop) || (startRequested && supervisorStopped(root))
+		switch {
+		case stopped && startRequested:
+			b.WriteString("  Kept       the Owner STOP; it was not cleared. The start was requested; its success is not confirmed\n")
+		case stopped:
 			b.WriteString("  Kept       the Owner STOP; it was not cleared, and this step and the ones after it did not run\n")
 		}
 		fmt.Fprintf(&b, "  Next       %s\n", recoveryNextStep(root, failed.step, stopped))

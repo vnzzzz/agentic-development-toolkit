@@ -49,11 +49,25 @@ func runProjectSteps(command string, in io.Reader, out io.Writer, step func(stri
 		fmt.Fprintf(&prompt, "Limit     %d tasks until %s\n", tasks, until.Format(time.RFC3339))
 		fmt.Fprintf(&prompt, "Only comments after #%d are in scope.\n", plan["after_comment_id"])
 		fmt.Fprintln(&prompt, "Adds a separate grant. Existing grants keep their policy and journal.")
+		if plan["outside_automatic_budget"] == true {
+			fmt.Fprintln(&prompt, "Automatic grants are enabled; this grant is not counted in their budget.")
+		}
+		if a, ok := plan["automatic_grants"].(*autoAuthorization); ok {
+			question = fmt.Sprintf("Authorize automatic grants on #%d, up to %s until %s UTC?", c.Scope.Issue, plural(a.TotalTasks, "task"), a.Expires.Format("2006-01-02 15:04:05"))
+			writeAutoReview(&prompt, a, c.Root, plan["replaces_automatic_grants_issue"])
+			if older, ok := plan["other_usable_grants"].([]string); ok {
+				fmt.Fprintf(&prompt, "          Already usable, not counted here: %s\n", strings.Join(older, ", "))
+				fmt.Fprintln(&prompt, "          They keep their own limits; revoking them does not stop this approval.")
+			}
+		}
 	} else {
 		if plan["previous"].(*projectConfig) != nil {
 			fmt.Fprintln(&prompt, "Replace the saved configuration. Existing grants stay unchanged.")
 		} else {
 			fmt.Fprintln(&prompt, "Save the configuration only. No tasks will be authorized.")
+		}
+		if plan["pauses_automatic_grants"] == true {
+			fmt.Fprintln(&prompt, "Automatic grants are enabled for a different configuration and will pause.")
 		}
 		if id, _ := plan["issue_grant"].(string); id != "" {
 			fmt.Fprintf(&prompt, "Issue #%d already has eligible grant %s; authorize refuses until it expires, reaches its cap or is revoked.\n", c.Scope.Issue, id)
@@ -71,6 +85,30 @@ func runProjectSteps(command string, in io.Reader, out io.Writer, step func(stri
 	}
 	_, err = step(approval)
 	return err
+}
+
+// The Limit line above describes the first grant; these describe the total
+// authority and when further grants appear without another confirmation.
+func writeAutoReview(b *strings.Builder, a *autoAuthorization, root string, replaces any) {
+	fmt.Fprintf(b, "Automatic Total %d tasks", a.TotalTasks)
+	if a.TotalItems > 0 {
+		fmt.Fprintf(b, " and %d new work items", a.TotalItems)
+	}
+	fmt.Fprintf(b, ", absolute deadline %s\n", a.Expires.Format(time.RFC3339))
+	duration := "the deadline"
+	if a.GrantSeconds > 0 {
+		duration = (time.Duration(a.GrantSeconds) * time.Second).String() + " or the deadline"
+	}
+	fmt.Fprintf(b, "          Each grant: up to %d tasks, until %s.\n", a.GrantTasks, duration)
+	fmt.Fprintln(b, "          The next grant is issued when the latest one expires, reaches its task cap")
+	fmt.Fprintln(b, "          or uses its new work-item slots. PRs of an ended grant are not transferred.")
+	fmt.Fprintln(b, "          Revoking a grant issued under this approval also stops further issuance.")
+	if issue, ok := replaces.(int64); ok {
+		fmt.Fprintf(b, "          Replaces the automatic grants for #%d; its unissued budget is discarded.\n", issue)
+	}
+	if cmd := summaryCommand([]string{"agent-dispatcher", "auto-stop", "--state", root}, false); cmd != "" {
+		fmt.Fprintf(b, "          Stop issuing at any time: %s\n", cmd)
+	}
 }
 
 type reviewedCommand struct {
@@ -170,5 +208,8 @@ func projectNext(command, root string) {
 	}
 	if next := summaryCommand(args, false); next != "" {
 		fmt.Println("Next:", next)
+		if command == "authorize" {
+			fmt.Println("  Add --total-tasks N [--total-items N] to issue further grants automatically within those totals.")
+		}
 	}
 }

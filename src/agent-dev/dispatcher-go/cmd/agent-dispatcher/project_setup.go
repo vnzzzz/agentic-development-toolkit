@@ -126,6 +126,11 @@ func projectSetup(root string, p Policy, approve string) (map[string]any, error)
 	if issueGrant != "" {
 		plan["issue_grant"] = issueGrant
 	}
+	if a, err := readAuto(root); err != nil {
+		return nil, err
+	} else if a != nil && a.StoppedAt == nil && time.Now().Before(a.Expires) {
+		plan["pauses_automatic_grants"] = !a.covers(c.Scope)
+	}
 	if approve == "" {
 		return plan, nil
 	}
@@ -157,7 +162,56 @@ func projectSetup(root string, p Policy, approve string) (map[string]any, error)
 	return plan, syncDir(filepath.Dir(root))
 }
 
+// Owner-approved totals for automatic issuance. With them, expiry is the
+// absolute deadline and the task cap is per grant.
+type autoLimits struct {
+	TotalTasks    int
+	TotalItems    int
+	GrantDuration time.Duration
+}
+
 func authorizeProject(root string, expires time.Time, tasks int, approve string, preflight func(Policy) (int64, error)) (map[string]any, string, error) {
+	return authorizeProjectWith(root, expires, tasks, nil, approve, preflight)
+}
+
+// A per-grant default that leaves budget for each further set of work items.
+func defaultGrantTasks(totalTasks, totalItems, itemsPerGrant int) int {
+	rounds := 1
+	if itemsPerGrant > 0 {
+		rounds = max(1, (totalItems+itemsPerGrant-1)/itemsPerGrant)
+	}
+	return max(1, min(32, (totalTasks+rounds-1)/rounds))
+}
+
+func newAutoAuthorization(c projectConfig, expires time.Time, tasks int, l autoLimits) (*autoAuthorization, error) {
+	a := &autoAuthorization{Version: 1, Scope: c.Scope, Expires: expires.UTC().Truncate(time.Second),
+		TotalTasks: l.TotalTasks, TotalItems: l.TotalItems, GrantTasks: tasks,
+		GrantSeconds: int64(l.GrantDuration / time.Second), Grants: []autoGrant{}}
+	if !c.Scope.LiveStatus {
+		return nil, errors.New("automatic grants require live status so the new grant ID is visible")
+	}
+	if l.TotalTasks < 1 || l.TotalTasks > maxAutoTasks || tasks < 0 || tasks > 32 {
+		return nil, fmt.Errorf("--total-tasks must be 1–%d and --max-tasks per grant 1–32", maxAutoTasks)
+	}
+	perItems := 0
+	if d := c.Scope.DynamicWorkItems; d != nil {
+		perItems = d.MaxItems
+		if l.TotalItems < 1 || l.TotalItems > l.TotalTasks {
+			return nil, errors.New("--total-items must be 1 to --total-tasks for new work items")
+		}
+	} else if l.TotalItems != 0 {
+		return nil, errors.New("this configuration has no new work items; omit --total-items")
+	}
+	if a.GrantTasks == 0 {
+		a.GrantTasks = defaultGrantTasks(l.TotalTasks, l.TotalItems, perItems)
+	}
+	if l.GrantDuration != 0 && l.GrantDuration < time.Minute {
+		return nil, errors.New("--grant-duration must be at least 1m")
+	}
+	return a, nil
+}
+
+func authorizeProjectWith(root string, expires time.Time, tasks int, limits *autoLimits, approve string, preflight func(Policy) (int64, error)) (map[string]any, string, error) {
 	lock, err := lockProject(root)
 	if err != nil {
 		return nil, "", err
@@ -167,12 +221,26 @@ func authorizeProject(root string, expires time.Time, tasks int, approve string,
 	if err != nil {
 		return nil, "", err
 	}
+	var automatic *autoAuthorization
+	if limits != nil {
+		if automatic, err = newAutoAuthorization(c, expires, tasks, *limits); err != nil {
+			return nil, "", err
+		}
+		expires, tasks = automatic.Expires, min(automatic.GrantTasks, automatic.TotalTasks)
+	}
 	if tasks < 1 || tasks > 32 || !time.Now().Before(expires) {
 		return nil, "", errors.New("explicit future expiry and 1–32 tasks required")
 	}
 	// Remote checks can take seconds or minutes. Do not hold the
 	// supervisor's inventory lock while checking the scanner or GitHub.
 	p := c.policy(expires, tasks, 1)
+	if automatic != nil {
+		first := autoGrant{Tasks: tasks, Expires: automatic.Expires}
+		if d := c.Scope.DynamicWorkItems; d != nil {
+			first.Items = min(d.MaxItems, automatic.TotalItems, tasks)
+		}
+		p = automatic.policy(first, 1)
+	}
 	if err := validatePolicy(p, root); err != nil {
 		return nil, "", err
 	}
@@ -210,15 +278,53 @@ func authorizeProject(root string, expires time.Time, tasks int, approve string,
 		return nil, "", err
 	}
 	p.After = max(p.After, after, renewalWatermark(grants, c.Scope.Issue))
+	var previous *autoAuthorization
+	if exists {
+		if previous, err = readAuto(root); err != nil {
+			return nil, "", err
+		}
+	}
+	if automatic != nil {
+		automatic.After = p.After
+		if needed := automatic.minimumGrants(); needed > maxGrants-len(grants) {
+			return nil, "", fmt.Errorf("these totals need at least %d grants but only %d slots remain; raise --max-tasks or lower the totals", needed, maxGrants-len(grants))
+		}
+		if d := automatic.GrantSeconds; d > 0 {
+			// Expiry alone must not consume more grant slots than exist.
+			if needed := int64(time.Until(automatic.Expires)/time.Second)/d + 1; needed > int64(maxGrants-len(grants)) {
+				return nil, "", fmt.Errorf("--grant-duration needs up to %d grants but only %d slots remain; lengthen it", needed, maxGrants-len(grants))
+			}
+		}
+	}
 	// Bind preview to configuration, finite policy and existing inventory.
 	// A first-grant approval cannot be replayed after enrollment.
-	binding, err := json.Marshal([]any{digest(raw), i, p})
+	bound := []any{digest(raw), i, p}
+	if automatic != nil {
+		bound = append(bound, automatic, previous)
+	}
+	binding, err := json.Marshal(bound)
 	if err != nil {
 		return nil, "", err
 	}
 	approval := digest(binding)
 	plan := map[string]any{"configuration": c, "expires_at": p.Expires, "max_tasks": tasks,
 		"after_comment_id": p.After, "grant_slots_remaining": maxGrants - len(grants), "approval_sha256": approval}
+	active := previous != nil && previous.StoppedAt == nil && time.Now().Before(previous.Expires)
+	if automatic != nil {
+		plan["automatic_grants"] = automatic
+		var older []string
+		for _, g := range usableGrants(grants, time.Now()) {
+			older = append(older, g.Policy.GrantID)
+		}
+		if older != nil {
+			plan["other_usable_grants"] = older
+		}
+		if active {
+			plan["replaces_automatic_grants_issue"] = previous.Scope.Issue
+		}
+	} else if active {
+		plan["outside_automatic_budget"] = true
+	}
 	if approve == "" {
 		return plan, "", nil
 	}
@@ -226,9 +332,39 @@ func authorizeProject(root string, expires time.Time, tasks int, approve string,
 		return nil, "", errors.New("authorization preview changed; preview again")
 	}
 	var id string
-	if exists {
+	switch {
+	case automatic != nil:
+		if !exists {
+			if err := createSupervisor(root, p); err != nil {
+				return nil, "", err
+			}
+			il, err := lockNamedState(root, "inventory.lock")
+			if err != nil {
+				return nil, "", err
+			}
+			defer il.Close()
+		}
+		if err := writeAuto(root, automatic); err != nil {
+			return nil, "", err
+		}
+		// The first grant takes the same path as every later one.
+		if id, err = issueAutoLocked(root, time.Now()); err == nil && id == "" {
+			err = errors.New("no first grant could be issued")
+		}
+		if err != nil {
+			// A failed command leaves the earlier approval as it was, and
+			// never authority that issues later.
+			restore := previous
+			if restore == nil {
+				now := time.Now().UTC()
+				automatic.StoppedAt = &now
+				restore = automatic
+			}
+			return nil, "", errors.Join(err, writeAuto(root, restore))
+		}
+	case exists:
 		id, err = enrollGrantLocked(root, i, p)
-	} else {
+	default:
 		id, err = initSupervisor(root, p)
 	}
 	return plan, id, err
@@ -312,7 +448,8 @@ func projectStep(command string, args []string, confirmation string) (map[string
 	approve := fs.String("approve", "", "approval_sha256 from local preview")
 	var source, base, home, language, expiry *string
 	var issue, author *int64
-	var maxItems, tasks *int
+	var maxItems, tasks, totalTasks, totalItems *int
+	var grantDuration *time.Duration
 	var scope *bool
 	var paths, argv []string
 	if command == "setup" {
@@ -327,8 +464,11 @@ func projectStep(command string, args []string, confirmation string) (map[string
 		fs.Func("write-path", "approved development path; repeat for each", func(v string) error { paths = append(paths, v); return nil })
 		fs.Func("command-arg", "literal fixed validation argv; repeat, executable first", func(v string) error { argv = append(argv, v); return nil })
 	} else {
-		expiry = fs.String("expires-at", "", "explicit RFC3339 expiry")
-		tasks = fs.Int("max-tasks", 0, "explicit task cap (1–32)")
+		expiry = fs.String("expires-at", "", "explicit RFC3339 expiry; the absolute deadline with --total-tasks")
+		tasks = fs.Int("max-tasks", 0, "explicit task cap (1–32); optional per-grant cap with --total-tasks")
+		totalTasks = fs.Int("total-tasks", 0, "enable automatic grants with this cumulative task budget")
+		totalItems = fs.Int("total-items", 0, "cumulative new work-item budget for automatic grants")
+		grantDuration = fs.Duration("grant-duration", 0, "optional lifetime of each automatic grant, e.g. 24h (default: until the deadline)")
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -362,7 +502,7 @@ func projectStep(command string, args []string, confirmation string) (map[string
 		}
 		if command == "authorize" {
 			until, err := time.Parse(time.RFC3339, *expiry)
-			if err != nil || !time.Now().Before(until) || *tasks < 1 || *tasks > 32 {
+			if err != nil || !time.Now().Before(until) || (*totalTasks == 0 && (*tasks < 1 || *tasks > 32)) {
 				return nil, errors.New("provide a future --expires-at RFC3339 and --max-tasks 1–32")
 			}
 		}
@@ -409,7 +549,13 @@ func projectStep(command string, args []string, confirmation string) (map[string
 		if err != nil {
 			return nil, errors.New("explicit RFC3339 expiry required")
 		}
-		plan, id, err := authorizeProject(*root, expires, *tasks, *approve, check)
+		var limits *autoLimits
+		if *totalTasks != 0 {
+			limits = &autoLimits{TotalTasks: *totalTasks, TotalItems: *totalItems, GrantDuration: *grantDuration}
+		} else if *totalItems != 0 || *grantDuration != 0 {
+			return nil, errors.New("--total-items and --grant-duration require --total-tasks")
+		}
+		plan, id, err := authorizeProjectWith(*root, expires, *tasks, limits, *approve, check)
 		if err != nil {
 			return nil, err
 		}

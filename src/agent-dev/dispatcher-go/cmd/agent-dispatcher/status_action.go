@@ -19,6 +19,9 @@ func grantAuthorizationState(g retainedGrant, rootStopped bool, now time.Time) s
 	case rootStopped:
 		return "SUPERVISOR_STOPPED"
 	}
+	if content, stopped := stopContent(g.Dir); stopped && content == sealedStop {
+		return "EXPIRED"
+	}
 	if _, err := os.Lstat(filepath.Join(g.Dir, "STOP")); err == nil {
 		return "REVOKED"
 	} else if !errors.Is(err, os.ErrNotExist) {

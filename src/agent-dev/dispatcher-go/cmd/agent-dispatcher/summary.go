@@ -336,6 +336,21 @@ func writeSupervisorSummary(out io.Writer, report map[string]any, styled, detail
 		}
 	}
 
+	if s, ok := report["automatic_grants"].(*autoStatus); ok {
+		fmt.Fprintf(&b, "\n  %s  #%d  %s until %s\n", accent("1", "Automatic grants"), s.Issue, s.State, s.Expires.UTC().Format("2006-01-02 15:04:05 UTC"))
+		fmt.Fprintf(&b, "    %s\n", autoStateText[s.State])
+		budget := func(label string, v autoBudget) {
+			if v.Total > 0 {
+				fmt.Fprintf(&b, "    %-10s  %d used, %d held by grants, %d unissued of %d\n", label, v.Used, v.Held, v.Unissued, v.Total)
+			}
+		}
+		budget("Tasks", s.Tasks)
+		budget("Work items", s.WorkItems)
+		if s.Last != nil {
+			fmt.Fprintf(&b, "    Last issued %s (%s)\n", s.Last.ID, autoReasonText[s.Last.Reason])
+		}
+	}
+
 	counts := map[string]int{}
 	for _, g := range report["grants"].([]map[string]any) {
 		state := g["authorization_state"].(string)

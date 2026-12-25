@@ -346,11 +346,17 @@ func stopState(dir string) error {
 	if err := canonicalDir(dir); err != nil {
 		return err
 	}
-	err := writeNew(filepath.Join(dir, "STOP"), []byte("OWNER_STOP\n"))
-	if errors.Is(err, os.ErrExist) {
-		return nil
+	path := filepath.Join(dir, "STOP")
+	err := writeNew(path, []byte("OWNER_STOP\n"))
+	if !errors.Is(err, os.ErrExist) {
+		return err
 	}
-	return err
+	// Closing an expired grant for budget reuse is not an Owner decision; a
+	// later revocation must still be recorded as one.
+	if content, _ := stopContent(dir); content == sealedStop {
+		return replacePrivate(path, []byte("OWNER_STOP\n"))
+	}
+	return nil
 }
 
 func allowed(dir string, p Policy) bool {

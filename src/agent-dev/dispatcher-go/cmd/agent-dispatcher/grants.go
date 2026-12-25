@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const maxGrants = 32
@@ -98,6 +99,18 @@ func readInventory(root string) (grantInventory, []retainedGrant, error) {
 	return i, grants, nil
 }
 
+// For Owner commands that must not fail only because the Supervisor, which
+// holds this lock briefly, happened to be reading or issuing.
+func lockInventoryWait(root string) (*os.File, error) {
+	for attempt := 0; ; attempt++ {
+		lock, err := lockNamedState(root, "inventory.lock")
+		if !errors.Is(err, errDispatcherLocked) || attempt == 50 {
+			return lock, err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 func snapshotInventory(root string) (grantInventory, []retainedGrant, error) {
 	lock, err := lockNamedState(root, "inventory.lock")
 	if err != nil {
@@ -118,6 +131,12 @@ func saveInventory(root string, i grantInventory) error {
 	if err != nil || len(data) > 65536 {
 		return errors.New("invalid inventory size")
 	}
+	return replacePrivate(path, data)
+}
+
+// Atomically create or replace an owner-private state file.
+func replacePrivate(path string, data []byte) error {
+	root := filepath.Dir(path)
 	f, err := os.CreateTemp(root, ".inventory-")
 	if err != nil {
 		return err
@@ -140,37 +159,45 @@ func saveInventory(root string, i grantInventory) error {
 }
 
 func initSupervisor(root string, p Policy) (string, error) {
+	if err := createSupervisor(root, p); err != nil {
+		return "", err
+	}
+	return enrollGrant(root, p)
+}
+
+// An empty supervisor root bound to the identity of its first grant.
+func createSupervisor(root string, p Policy) error {
 	if p.GrantID != "" || !sessionMode(p) || p.StateStorage != "persistent" {
-		return "", errors.New("explicit bounded persistent grant required")
+		return errors.New("explicit bounded persistent grant required")
 	}
 	if err := checkPolicy(root, p); err != nil {
-		return "", err
+		return err
 	}
 	id, err := randomGrantID()
 	if err != nil {
-		return "", err
+		return err
 	}
 	i := grantInventory{Version: 1, Identity: id, Repo: p.Repo, Workspace: p.Workspace,
 		Author: p.Author, Publisher: p.Publisher, Grants: []grantEntry{}}
 	data, err := json.Marshal(i)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if err := os.Mkdir(root, 0700); err != nil {
-		return "", err
+		return err
 	}
 	if err := syncDir(filepath.Dir(root)); err != nil {
-		return "", err
+		return err
 	}
 	for _, name := range []string{"lock", "inventory.lock"} {
 		if err := writeNew(filepath.Join(root, name), nil); err != nil {
-			return "", err
+			return err
 		}
 	}
 	if err := writeNew(filepath.Join(root, "inventory.json"), data); err != nil {
-		return "", err
+		return err
 	}
-	return enrollGrant(root, p)
+	return nil
 }
 
 func enrollGrant(root string, p Policy) (string, error) {
@@ -188,33 +215,38 @@ func enrollGrant(root string, p Policy) (string, error) {
 
 // Caller holds inventory.lock throughout validation and enrollment.
 func enrollGrantLocked(root string, i grantInventory, p Policy) (string, error) {
-	if p.GrantID != "" || !i.matches(p) || len(i.Grants) >= maxGrants {
-		return "", errors.New("grant outside supervisor identity or capacity")
-	}
-	if supervisorStopped(root) {
-		return "", errors.New("supervisor stopped; owner recovery required")
-	}
 	id, err := randomGrantID()
 	if err != nil {
 		return "", err
 	}
-	p.GrantID = id
-	dir := filepath.Join(root, "grant-"+id)
-	if err := checkPolicy(dir, p); err != nil {
-		return "", err
-	}
-	if err := initState(dir, p); err != nil {
-		return "", err
-	}
-	_, j, err := loadHistory(dir)
-	if err != nil {
-		return "", err
-	}
-	i.Grants = append(i.Grants, grantEntry{ID: id, PolicySHA: j.PolicySHA})
-	if err := saveInventory(root, i); err != nil {
+	if err := enrollGrantAs(root, i, p, id); err != nil {
 		return "", err
 	}
 	return id, nil
+}
+
+// id must be fresh: initState refuses an existing grant directory.
+func enrollGrantAs(root string, i grantInventory, p Policy, id string) error {
+	if p.GrantID != "" || !i.matches(p) || len(i.Grants) >= maxGrants {
+		return errors.New("grant outside supervisor identity or capacity")
+	}
+	if supervisorStopped(root) {
+		return errors.New("supervisor stopped; owner recovery required")
+	}
+	p.GrantID = id
+	dir := filepath.Join(root, "grant-"+id)
+	if err := checkPolicy(dir, p); err != nil {
+		return err
+	}
+	if err := initState(dir, p); err != nil {
+		return err
+	}
+	_, j, err := loadHistory(dir)
+	if err != nil {
+		return err
+	}
+	i.Grants = append(i.Grants, grantEntry{ID: id, PolicySHA: j.PolicySHA})
+	return saveInventory(root, i)
 }
 
 // Reconstruct replay protection from retained journals, not an expendable

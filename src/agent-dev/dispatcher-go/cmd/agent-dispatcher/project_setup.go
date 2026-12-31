@@ -314,9 +314,10 @@ func authorizeProjectWith(root string, expires time.Time, tasks int, limits *aut
 		return nil, "", err
 	}
 	approval := digest(binding)
+	inUse := activeGrants(grants, time.Now())
 	plan := map[string]any{"configuration": c, "expires_at": p.Expires, "max_tasks": tasks,
-		"after_comment_id": p.After, "grant_slots_remaining": grantSlotsLeft(grants, time.Now()),
-		"retained_grants": len(grants), "approval_sha256": approval}
+		"after_comment_id": p.After, "grant_slots_remaining": grantSlotsLeft(inUse),
+		"enrollable_grants": enrollableGrants(inUse, len(grants)), "retained_grants": len(grants), "approval_sha256": approval}
 	active := previous != nil && previous.StoppedAt == nil && time.Now().Before(previous.Expires)
 	if automatic != nil {
 		plan["automatic_grants"] = automatic
@@ -352,23 +353,8 @@ func authorizeProjectWith(root string, expires time.Time, tasks int, limits *aut
 			}
 			defer il.Close()
 		}
-		if err := writeAuto(root, automatic); err != nil {
+		if id, err = startAuto(root, automatic, previous); err != nil {
 			return nil, "", err
-		}
-		// The first grant takes the same path as every later one.
-		if id, err = issueAutoLocked(root, time.Now(), nil); err == nil && id == "" {
-			err = errors.New("no first grant could be issued")
-		}
-		if err != nil {
-			// A failed command leaves the earlier approval as it was, and
-			// never authority that issues later.
-			restore := previous
-			if restore == nil {
-				now := time.Now().UTC()
-				automatic.StoppedAt = &now
-				restore = automatic
-			}
-			return nil, "", errors.Join(err, writeAuto(root, restore))
 		}
 	case exists:
 		id, err = enrollGrantLocked(root, i, grants, p)

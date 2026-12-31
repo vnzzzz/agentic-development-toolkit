@@ -212,7 +212,7 @@ func TestActiveSlotsAreSeparateFromHistory(t *testing.T) {
 	}
 	report := summaryJSON(t, root)
 	for key, want := range map[string]float64{"grant_capacity": 32, "active_grants": 32, "grant_slots_remaining": 0,
-		"retained_grants": 72, "retained_grant_capacity": maxRetainedGrants} {
+		"enrollable_grants": 0, "retained_grants": 72, "retained_grant_capacity": maxRetainedGrants} {
 		if report[key] != want {
 			t.Errorf("%s = %v, want %v", key, report[key], want)
 		}
@@ -328,6 +328,143 @@ func TestRetainedHistoryLimitFitsInventoryFile(t *testing.T) {
 	}
 }
 
+// Free slots do not depend on history; what can still be added does.
+func TestLastRetainedGrantAndFreeSlots(t *testing.T) {
+	for _, tc := range []struct{ active, retained, slots, enrollable int }{
+		{0, 0, 32, 32}, {0, 7968, 32, 32}, {0, 7969, 32, 31}, {2, 7998, 30, 2}, {0, 7999, 32, 1}, {31, 7999, 1, 1},
+		{32, 7999, 0, 0}, {0, 8000, 32, 0}, {33, 100, 0, 0}, {0, 8001, 32, 0},
+	} {
+		if slots, enrollable := grantSlotsLeft(tc.active), enrollableGrants(tc.active, tc.retained); slots != tc.slots || enrollable != tc.enrollable {
+			t.Errorf("%+v: %d free slots, %d enrollable", tc, slots, enrollable)
+		}
+	}
+
+	root, p, _, _ := grantFixture(t)
+	i, err := readInventoryIndex(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n := len(i.Grants); n < maxRetainedGrants-1; n++ {
+		i.Grants = append(i.Grants, grantEntry{ID: fmt.Sprintf("%032x", n), PolicySHA: strings.Repeat("f", 64)})
+	}
+	if err := saveInventory(root, i); err != nil {
+		t.Fatal(err)
+	}
+	finished := make([]retainedGrant, maxRetainedGrants)
+	for n := range finished {
+		finished[n] = retainedGrant{Abandoned: true, Journal: &Journal{}}
+	}
+	if got := (&autoAuthorization{MaxGrants: 1}).grantLimit(0, finished[1:], time.Now()); got != "" {
+		t.Fatal("automatic issuance refused the last grant:", got)
+	}
+	if err := enrollGrantAs(root, i, finished[1:], p, strings.Repeat("a", 32), time.Now()); err != nil {
+		t.Fatal("grant 8000 refused:", err)
+	}
+	if i, err = readInventoryIndex(root); err != nil || len(i.Grants) != maxRetainedGrants {
+		t.Fatal(len(i.Grants), err)
+	}
+	before := rootState(t, root)
+	if err := enrollGrantAs(root, i, finished, p, strings.Repeat("b", 32), time.Now()); err == nil || !strings.Contains(err.Error(), "history is full") || rootState(t, root) != before {
+		t.Fatal("grant 8001:", err)
+	}
+
+	// The synthetic entries have no directories, so only two grants are intact.
+	report, err := supervisorStatusSnapshot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report["active_grants"] != 2 || report["grant_slots_remaining"] != 30 || report["enrollable_grants"] != 0 || report["retained_grants"] != maxRetainedGrants {
+		t.Fatal("status", report["active_grants"], report["grant_slots_remaining"], report["enrollable_grants"], report["retained_grants"])
+	}
+	var out bytes.Buffer
+	if err := writeSupervisorSummary(&out, report, false, false); err != nil || !strings.Contains(out.String(), "0 can still be added; the history limit is lower than the 30 free slots") {
+		t.Fatal(out.String(), err)
+	}
+}
+
+var errInjected = errors.New("injected failure")
+
+func healState() { renameState, syncStateDir = os.Rename, syncDir }
+
+// Fail the nth rename onto a name with this prefix, or, with afterRename, let
+// it happen and fail the directory sync that follows it.
+func failState(t *testing.T, prefix string, nth int, afterRename bool) {
+	t.Helper()
+	t.Cleanup(healState)
+	armed := false
+	renameState = func(from, to string) error {
+		if strings.HasPrefix(filepath.Base(to), prefix) {
+			if nth--; nth == 0 {
+				if !afterRename {
+					return errInjected
+				}
+				armed = true
+			}
+		}
+		return os.Rename(from, to)
+	}
+	syncStateDir = func(dir string) error {
+		if armed {
+			armed = false
+			return errInjected
+		}
+		return syncDir(dir)
+	}
+}
+
+func TestEnrollmentFailureReportsItsOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		target      string
+		afterRename bool
+		registered  bool
+	}{{"inventory.json", false, false}, {"inventory.json", true, true}, {"grant-", false, true}, {"grant-", true, true}} {
+		root, p, _, _ := grantFixture(t)
+		failState(t, tc.target, 1, tc.afterRename)
+		_, err := enrollGrant(root, p)
+		healState()
+		var unconfirmed *unconfirmedEnrollment
+		if !errors.Is(err, errInjected) || errors.As(err, &unconfirmed) != tc.registered {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+		_, grants, readErr := snapshotInventory(root)
+		if readErr != nil {
+			t.Fatal(readErr)
+		}
+		if !tc.registered {
+			if len(grants) != 1 {
+				t.Fatalf("%+v: enrolled after all", tc)
+			}
+			continue
+		}
+		if len(grants) != 2 || !unconfirmed.Registered || grants[1].Policy.GrantID != unconfirmed.ID || !strings.Contains(err.Error(), unconfirmed.ID) {
+			t.Fatalf("%+v: %d grants, %v", tc, len(grants), err)
+		}
+	}
+}
+
+// A visible but unsynced inventory entry must become durable before its grant
+// can run.
+func TestUnsyncedEnrollmentDoesNotRun(t *testing.T) {
+	root, p, _, _ := grantFixture(t)
+	t.Cleanup(healState)
+	syncStateDir = func(string) error { return errInjected }
+	_, err := enrollGrant(root, p)
+	var unconfirmed *unconfirmedEnrollment
+	if !errors.As(err, &unconfirmed) {
+		t.Fatal(err)
+	}
+	if _, _, err := snapshotInventory(root); err == nil {
+		t.Fatal("grant usable before its enrollment was durable")
+	}
+	if _, err := os.Lstat(grantDir(root, unconfirmed.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("grant renamed", err)
+	}
+	healState()
+	if _, grants, err := snapshotInventory(root); err != nil || len(grants) != 2 {
+		t.Fatal("enrollment not finished", len(grants), err)
+	}
+}
+
 func TestInterruptedEnrollmentRecovers(t *testing.T) {
 	root, p, first, _ := grantFixture(t)
 	// Before the commit: the leftover grants nothing and blocks nothing.
@@ -389,8 +526,9 @@ func TestEnrollmentSaveFailureCanBeRepeated(t *testing.T) {
 	if err := os.Chmod(path, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if err := enrollGrantAs(root, i, grants, p, id, time.Now()); err == nil {
-		t.Fatal("enrolled without saving the inventory")
+	var unconfirmed *unconfirmedEnrollment
+	if err := enrollGrantAs(root, i, grants, p, id, time.Now()); err == nil || errors.As(err, &unconfirmed) {
+		t.Fatal("a write that never started must be a certain failure:", err)
 	}
 	if err := os.Chmod(path, 0600); err != nil {
 		t.Fatal(err)

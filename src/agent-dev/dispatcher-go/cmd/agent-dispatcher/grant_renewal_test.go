@@ -124,8 +124,8 @@ func TestGrantRenewalNeedsAnActiveSlotOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan, _, err := renewGrant(root, id, expiry, 4, 0, "")
-	if err != nil || plan.SlotsRemaining != 1 {
-		t.Fatal(plan.SlotsRemaining, err)
+	if err != nil || plan.SlotsRemaining != 1 || plan.Enrollable != 1 {
+		t.Fatal(plan.SlotsRemaining, plan.Enrollable, err)
 	}
 	if _, newID, err := renewGrant(root, id, expiry, 4, 0, plan.ApprovalSHA); err != nil || newID == "" {
 		t.Fatal("33 retained grants prevented renewal", err)

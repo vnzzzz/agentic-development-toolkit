@@ -26,6 +26,7 @@ type grantRenewalPlan struct {
 	MaxTasks         int               `json:"max_tasks"`
 	After            int64             `json:"after_comment_id"`
 	SlotsRemaining   int               `json:"grant_slots_remaining"`
+	Enrollable       int               `json:"enrollable_grants"`
 	Retained         int               `json:"retained_grants"`
 	ApprovalSHA      string            `json:"approval_sha256"`
 	DynamicWorkItems *DynamicWorkItems `json:"dynamic_work_items,omitempty"`
@@ -148,11 +149,13 @@ func planGrantRenewalSelected(root string, i grantInventory, grants []retainedGr
 	if err != nil {
 		return plan, p, err
 	}
+	active := activeGrants(grants, time.Now())
 	plan = grantRenewalPlan{
 		SourceGrant: source, SourcePolicySHA: old.Journal.PolicySHA, SourceJournalSHA: journalSHA,
 		Repo: p.Repo, Issue: p.Issue, ApprovedHeads: p.ApprovedHeads, ApprovedBranches: p.ApprovedBranches,
 		ProfileNames: profileNames(p), Expires: p.Expires, MaxTasks: p.MaxTasks, After: p.After,
-		SlotsRemaining: grantSlotsLeft(grants, time.Now()), Retained: len(grants), ApprovalSHA: digest(binding),
+		SlotsRemaining: grantSlotsLeft(active), Enrollable: enrollableGrants(active, len(grants)),
+		Retained: len(grants), ApprovalSHA: digest(binding),
 		DynamicWorkItems: p.DynamicWorkItems, SourceNamespace: dynamicNamespace(old.Policy),
 		ContinuedPRs: continued,
 	}

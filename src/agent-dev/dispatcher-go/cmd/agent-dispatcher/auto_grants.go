@@ -366,6 +366,44 @@ func issueAutoLocked(root string, now time.Time, cache *grantCache) (string, err
 	return entry.ID, enrollGrantAs(root, i, grants, p, entry.ID, now)
 }
 
+// Put a new approval in force by issuing its first grant, on the same path as
+// every later one. The caller holds inventory.lock.
+//
+// Exactly one approval may account for the grant. When the grant certainly does
+// not exist, the earlier approval returns, or without one the new approval is
+// left stopped. When it exists or may exist, the new approval stays: it has
+// recorded the ID, so the grant is counted and only that ID can be completed.
+func startAuto(root string, a, previous *autoAuthorization) (string, error) {
+	err := writeAuto(root, a)
+	if err != nil && !errors.Is(err, errReplaceUnconfirmed) {
+		return "", fmt.Errorf("the approval was not saved; nothing was changed: %w", err)
+	}
+	if err == nil {
+		var id string
+		if id, err = issueAutoLocked(root, time.Now(), nil); err == nil && id != "" {
+			return id, nil
+		}
+		if err == nil {
+			err = errors.New("no first grant could be issued")
+		}
+	}
+	var unconfirmed *unconfirmedEnrollment
+	if errors.As(err, &unconfirmed) {
+		return "", fmt.Errorf("the new automatic approval stays in force and counts this grant; auto-stop ends further issuance: %w", err)
+	}
+	restore, outcome := previous, "no grant was issued and the earlier automatic approval was kept"
+	if restore == nil {
+		now := time.Now().UTC()
+		stopped := *a
+		stopped.StoppedAt = &now
+		restore, outcome = &stopped, "no grant was issued and automatic grants stay off"
+	}
+	if restoreErr := writeAuto(root, restore); restoreErr != nil {
+		return "", errors.Join(err, fmt.Errorf("no grant was issued, but the new automatic approval may still be in force and issue one; check summary, and run auto-stop to prevent it: %w", restoreErr))
+	}
+	return "", fmt.Errorf("%s: %w", outcome, err)
+}
+
 // The Supervisor's issuance step. Contention with a local Owner command only
 // defers it to the next pass. While disabled it takes no lock at all.
 func replenishGrants(root string, cache *grantCache) (string, error) {

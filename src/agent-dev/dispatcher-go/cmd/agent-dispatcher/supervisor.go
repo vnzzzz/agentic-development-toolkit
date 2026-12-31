@@ -557,8 +557,9 @@ func supervisorStatusSnapshot(root string) (map[string]any, error) {
 			issuable = 1 // starting the supervisor issues it
 		}
 	}
-	slots := grantSlotsLeft(grants, now)
-	action := supervisorNextAction(lifecycle, lockStatus, stopped, blocked != nil, eligible+issuable, slots)
+	inUse := activeGrants(grants, now)
+	enrollable := enrollableGrants(inUse, len(i.Grants))
+	action := supervisorNextAction(lifecycle, lockStatus, stopped, blocked != nil, eligible+issuable, enrollable)
 	if len(issues) > 0 {
 		action = issueNextAction(issues)
 	}
@@ -568,8 +569,8 @@ func supervisorStatusSnapshot(root string) (map[string]any, error) {
 	}
 	report := map[string]any{
 		"repo": i.Repo, "identity": i.Identity, "grants": rows, "lifecycle": lifecycle,
-		"grant_capacity": maxActiveGrants, "grant_slots_remaining": slots,
-		"active_grants": activeGrants(grants, now), "retained_grants": len(i.Grants), "retained_grant_capacity": maxRetainedGrants,
+		"grant_capacity": maxActiveGrants, "grant_slots_remaining": grantSlotsLeft(inUse), "enrollable_grants": enrollable,
+		"active_grants": inUse, "retained_grants": len(i.Grants), "retained_grant_capacity": maxRetainedGrants,
 		"lock": lockStatus, "stopped": stopped, "admission_blocked_by_history": blocked != nil,
 		"eligible_grants": eligible, "next_action": action, "recovery_advice": advice, "halt_review": supervisorHaltReview(lifecycle),
 		"state_persistence_verified": false, "remaining_worker_processes": nil,

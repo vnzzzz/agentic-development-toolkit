@@ -291,8 +291,13 @@ func activeGrants(grants []retainedGrant, now time.Time) int {
 	return n
 }
 
-func grantSlotsLeft(grants []retainedGrant, now time.Time) int {
-	return max(0, min(maxActiveGrants-activeGrants(grants, now), maxRetainedGrants-len(grants)))
+// Free active slots. History does not change this number.
+func grantSlotsLeft(active int) int { return max(0, maxActiveGrants-active) }
+
+// Grants that can still be added now: free slots, bounded by what the history
+// can still take.
+func enrollableGrants(active, retained int) int {
+	return max(0, min(grantSlotsLeft(active), maxRetainedGrants-retained))
 }
 
 // Checked before anything is written for a new grant.
@@ -332,6 +337,16 @@ func saveInventory(root string, i grantInventory) error {
 	return replacePrivate(path, data)
 }
 
+// Variables only so that tests can fail one step of a state change.
+var (
+	renameState  = os.Rename
+	syncStateDir = syncDir
+)
+
+// The replacement was attempted, so the new content may be in place. Any other
+// error of replacePrivate means the old content is untouched.
+var errReplaceUnconfirmed = errors.New("state replacement not confirmed")
+
 // Atomically create or replace an owner-private state file.
 func replacePrivate(path string, data []byte) error {
 	root := filepath.Dir(path)
@@ -350,10 +365,14 @@ func replacePrivate(path string, data []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(f.Name(), path); err != nil {
-		return err
+	err = renameState(f.Name(), path)
+	if err == nil {
+		err = syncStateDir(root)
 	}
-	return syncDir(root)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errReplaceUnconfirmed, err)
+	}
+	return nil
 }
 
 func initSupervisor(root string, p Policy) (string, error) {
@@ -436,6 +455,37 @@ func checkEnrollment(root string, p Policy, id string) (Policy, error) {
 	return p, nil
 }
 
+// An enrollment that failed at or after its commit: the grant exists, or may
+// exist. Every other enrollment error means that it does not.
+type unconfirmedEnrollment struct {
+	ID         string
+	Registered bool // false when the inventory could not be read back
+	Err        error
+}
+
+func (e *unconfirmedEnrollment) Error() string {
+	state := "may be registered"
+	if e.Registered {
+		state = "is registered and can become usable"
+	}
+	return fmt.Sprintf("enrollment not confirmed: grant %s %s; check summary before repeating it: %v", e.ID, state, e.Err)
+}
+
+func (e *unconfirmedEnrollment) Unwrap() error { return e.Err }
+
+// Classify a failed inventory write. The caller still holds inventory.lock, so
+// an inventory that reads back without the grant proves it was not enrolled.
+func uncommittedEnrollment(root, id string, cause error) error {
+	if errors.Is(cause, errReplaceUnconfirmed) {
+		i, err := readInventoryIndex(root)
+		registered := err == nil && slices.ContainsFunc(i.Grants, func(e grantEntry) bool { return e.ID == id })
+		if err != nil || registered {
+			return &unconfirmedEnrollment{ID: id, Registered: registered, Err: cause}
+		}
+	}
+	return fmt.Errorf("grant not enrolled: %w", cause)
+}
+
 // The inventory write is the commit. Until then the new grant exists only in
 // its enrollment directory, which grants nothing and is ignored; afterwards any
 // reader holding the lock can finish the rename. An interruption therefore
@@ -475,10 +525,10 @@ func enrollGrantAs(root string, i grantInventory, grants []retainedGrant, p Poli
 	entry := grantEntry{ID: id, PolicySHA: j.PolicySHA}
 	i.Grants = append(slices.Clone(i.Grants), entry)
 	if err := saveInventory(root, i); err != nil {
-		return fmt.Errorf("enrollment not confirmed; check summary before repeating it: %w", err)
+		return uncommittedEnrollment(root, id, err)
 	}
 	if err := completeEnrollment(root, entry); err != nil {
-		return fmt.Errorf("enrollment not confirmed; check summary before repeating it: %w", err)
+		return &unconfirmedEnrollment{ID: id, Registered: true, Err: err}
 	}
 	return nil
 }
@@ -494,10 +544,15 @@ func completeEnrollment(root string, entry grantEntry) error {
 	if _, j, err := loadHistory(staging); err != nil || j.PolicySHA != entry.PolicySHA {
 		return errors.New("committed grant state missing or changed")
 	}
-	if err := os.Rename(staging, dir); err != nil {
+	// The grant can run once it has its name. An earlier failure may have left
+	// the inventory entry visible but not durable, so make sure of it first.
+	if err := syncStateDir(root); err != nil {
 		return err
 	}
-	return syncDir(root)
+	if err := renameState(staging, dir); err != nil {
+		return err
+	}
+	return syncStateDir(root)
 }
 
 // Reconstruct replay protection from retained journals, not an expendable

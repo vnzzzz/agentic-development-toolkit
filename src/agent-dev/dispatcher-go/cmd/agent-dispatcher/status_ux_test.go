@@ -80,11 +80,11 @@ func TestSupervisorActionAndGrantState(t *testing.T) {
 	active := &daemonLifecycle{Phase: "ACTIVE"}
 	recovery := &daemonLifecycle{Phase: "ACTIVE", ReadRecovery: &readRecoveryEvidence{ConsecutiveTimeouts: 1}}
 	for _, tc := range []struct {
-		state            *daemonLifecycle
-		lock             string
-		stopped, blocked bool
-		eligible, slots  int
-		want             string
+		state                *daemonLifecycle
+		lock                 string
+		stopped, blocked     bool
+		eligible, enrollable int
+		want                 string
 	}{
 		{nil, "idle", false, false, 1, 1, "START_SUPERVISOR"},
 		{active, "idle", false, false, 1, 1, "REVIEW_AND_RECOVER_SUPERVISOR"},
@@ -96,7 +96,7 @@ func TestSupervisorActionAndGrantState(t *testing.T) {
 		{active, "locked_or_unavailable", false, false, 0, 1, "ADD_OR_RENEW_GRANT"},
 		{active, "locked_or_unavailable", false, false, 0, 0, "GRANT_CAPACITY_REACHED"},
 	} {
-		if got := supervisorNextAction(tc.state, tc.lock, tc.stopped, tc.blocked, tc.eligible, tc.slots); got != tc.want {
+		if got := supervisorNextAction(tc.state, tc.lock, tc.stopped, tc.blocked, tc.eligible, tc.enrollable); got != tc.want {
 			t.Fatal(got, tc.want)
 		}
 	}

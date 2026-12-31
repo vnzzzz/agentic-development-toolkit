@@ -241,11 +241,13 @@ inventory、policy、journalは一体で保持する。欠落・未登録・不�
 
 grantは、task上限到達、取消、期限切れ、または確認後の放棄で枠を空けます。未解決の作業があるgrantは、期限切れや取消の後も、Ownerが解決するまで枠を使います。移動や削除は行いません。重複防止、予算、未解決履歴、成果物の参照は、引き続きすべての保持grantを対象とします。そのためdisk使用量は履歴とともに増えます。`agent-dispatcher workspace` で確認してください。
 
-`summary` は常に両方の件数を表示します。`supervisor-status` では、稼働枠が `active_grants`・`grant_slots_remaining`・`grant_capacity`（32）、履歴が `retained_grants`・`retained_grant_capacity` です。`grant_slots_remaining` は、履歴が増えても減らなくなりました。
+`summary` は常に両方の件数を表示します。`supervisor-status` では、稼働枠が `active_grants`・`grant_slots_remaining`・`grant_capacity`（32）、履歴が `retained_grants`・`retained_grant_capacity` です。`grant_slots_remaining` は稼働枠の空きだけを数えるため、履歴が増えても減らなくなりました。実際に今追加できる件数は `enrollable_grants` で、稼働枠の空きと、履歴に追加できる残り件数の小さい方です。例えば、稼働中のgrantがなく保持件数が7999件なら、空き枠は32件、追加できるのは1件です。8000件なら追加できません。履歴の残りの方が少ない場合、`summary` はその旨を1行追加します。`authorize` と `grant-renew` のpreviewは両方の値を表示します。どちらも容量だけを示し、STOP、未解決の作業、破損したstateがあれば登録できないことがあります。
 
 **期限切れは取り消せません。** Supervisorと各登録処理は、枠や予算を再利用する前に、期限切れのgrantへSTOP markerを書き込みます。時計が戻っても復活しません。逆に、時計を誤って進めた場合、その時刻で期限切れになったgrantは、時計を直しても終了したままです。再認可してください。
 
-**拒否と中断。** `grant-add`、`authorize`、`grant-renew`、自動発行のいずれも、何かを書き込む前に容量を確認します。新しいgrantは `enroll-<id>` として作成し、inventoryに記録してから `grant-<id>` に改名します。inventoryへの記録前は、grantは存在しません。残った `enroll-<id>` は何も許可せず、何も妨げません。記録後は、lockを取得してstateを読む次のcommandが改名を完了します。`enrollment not confirmed` と表示された場合は、再実行の前に `summary` を確認してください。
+**拒否と中断。** `grant-add`、`authorize`、`grant-renew`、自動発行のいずれも、何かを書き込む前に容量を確認します。新しいgrantは `enroll-<id>` として作成し、inventoryに記録してから `grant-<id>` に改名します。inventoryへの記録前は、grantは存在しません。残った `enroll-<id>` は何も許可せず、何も妨げません。記録後は、lockを取得してstateを読む次のcommandが改名を完了します。`enrollment not confirmed` と表示された場合、示されたgrantは登録済みか、登録された可能性があります。再実行の前に `summary` を確認してください。
+
+**`authorize --total-tasks` の失敗。** どの場合に当たるかをerrorに示します。最初のgrantが確実に未登録なら、以前の自動発行の承認が有効なままです。以前の承認がなければ、自動発行は無効のままです。grantが登録済み、またはinventoryを読み戻せない場合は、新しい承認が有効なままで、以前の承認は復活しません。新しい承認はgrant IDを記録済みなので、そのgrantは新しい累計に含まれ、完了処理の対象もそのIDだけです。inventoryを読めない間は何も発行しません。`summary` を確認し、以後の発行を止めるには `auto-stop`、そのgrantを終了するには `grant-revoke` を使ってください。grantが登録済みで有効なら、`authorize` を再実行しても拒否します。
 
 **破損したstate。** 欠落や不整合は、従来どおり実行と登録を止めます。`summary` と `supervisor-status` は、正常なgrantとともに、固定の理由とgrant IDを `state_issues` として示し、次の操作を `REVIEW_STATE_INTEGRITY` とします。`grant-revoke` と `supervisor-stop` は引き続き使え、他のgrantが正常である必要はありません。`inventory.json` が読めない場合、状態は表示できませんが、この2つは使えます。破損したfileは自分のbackupから復元してください。表示を消すために履歴を削除・編集しないでください。
 

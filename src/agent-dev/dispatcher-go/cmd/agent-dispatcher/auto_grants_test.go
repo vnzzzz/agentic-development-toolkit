@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -656,6 +657,197 @@ func TestAutoGrantsFailedReplacementKeepsPreviousApproval(t *testing.T) {
 	after, err := readPrivate(autoPath(f.root), maxAutoFile)
 	if err != nil || !bytes.Equal(before, after) {
 		t.Fatal("previous approval changed by a failed command", err)
+	}
+}
+
+// A root for replacing an approval (3 tasks, 1 used by a finished grant), or a
+// new one. Returns the approval file as it was, nil without one.
+func (f *autoFixture) earlierApproval(exists bool) []byte {
+	f.t.Helper()
+	if !exists {
+		return nil
+	}
+	f.consume(f.authorize(deadline(), 1, autoLimits{TotalTasks: 3}), 1, 0)
+	before, err := os.ReadFile(autoPath(f.root))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return before
+}
+
+// Approve 5 tasks, one per grant, while inject makes a state change fail.
+func (f *autoFixture) failAuthorize(inject func()) error {
+	f.t.Helper()
+	limits, end := autoLimits{TotalTasks: 5}, deadline()
+	plan, _, err := authorizeProjectWith(f.root, end, 1, &limits, "", afterHundred)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.t.Cleanup(healState)
+	inject()
+	_, id, err := authorizeProjectWith(f.root, end, 1, &limits, plan["approval_sha256"].(string), afterHundred)
+	healState()
+	if !errors.Is(err, errInjected) || id != "" {
+		f.t.Fatal("failure not reported", id, err)
+	}
+	return err
+}
+
+// Every state change of the first issuance fails once. Either the grant does
+// not exist and the earlier approval is back, or it exists and only the new
+// approval counts it.
+func TestAutoGrantsFirstIssuanceFailure(t *testing.T) {
+	for _, tc := range []struct {
+		target      string
+		nth         int
+		afterRename bool
+		registered  bool
+	}{
+		// The approval, then the recorded ID.
+		{"auto.json", 1, false, false}, {"auto.json", 1, true, false},
+		{"auto.json", 2, false, false}, {"auto.json", 2, true, false},
+		// The commit, then the final name.
+		{"inventory.json", 1, false, false}, {"inventory.json", 1, true, true},
+		{"grant-", 1, false, true}, {"grant-", 1, true, true},
+	} {
+		for _, replacing := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s-%d-sync=%t-replacing=%t", tc.target, tc.nth, tc.afterRename, replacing), func(t *testing.T) {
+				f := newAutoFixture(t, false)
+				before := f.earlierApproval(replacing)
+				err := f.failAuthorize(func() { failState(t, tc.target, tc.nth, tc.afterRename) })
+				var unconfirmed *unconfirmedEnrollment
+				if errors.As(err, &unconfirmed) != tc.registered {
+					t.Fatal("outcome", err)
+				}
+				retained := 0
+				if replacing {
+					retained = 1
+				}
+
+				if !tc.registered {
+					if len(f.grants()) != retained {
+						t.Fatal("grant registered", len(f.grants()))
+					}
+					if !replacing {
+						if s := f.status(time.Now()); s.State != "OWNER_STOPPED" || f.issue(time.Now()) != "" {
+							t.Fatalf("failed command left authority: %+v", s)
+						}
+						f.authorize(deadline(), 1, autoLimits{TotalTasks: 5})
+						return
+					}
+					if after, err := os.ReadFile(autoPath(f.root)); err != nil || !bytes.Equal(before, after) {
+						t.Fatal("earlier approval not kept", err)
+					}
+					if f.issue(time.Now()) == "" || f.status(time.Now()).Tasks != (autoBudget{3, 1, 1, 1}) {
+						t.Fatalf("earlier approval: %+v", f.status(time.Now()))
+					}
+					return
+				}
+
+				if !unconfirmed.Registered || !strings.Contains(err.Error(), unconfirmed.ID) || !strings.Contains(err.Error(), "check summary") {
+					t.Fatal("Owner cannot identify the grant:", err)
+				}
+				// The Owner checks first, before anything else reads the state.
+				var out bytes.Buffer
+				if err := summaryCLI([]string{"--state", f.root}, &out); err != nil || !strings.Contains(out.String(), "Last issued "+unconfirmed.ID) || !strings.Contains(out.String(), "of 5") {
+					t.Fatalf("summary: %v\n%s", err, out.String())
+				}
+				if g := f.grant(unconfirmed.ID); !allowed(g.Dir, g.Policy) {
+					t.Fatal("registered grant not usable")
+				}
+				limits := autoLimits{TotalTasks: 5}
+				if _, _, err := authorizeProjectWith(f.root, deadline(), 1, &limits, "", afterHundred); err == nil || !strings.Contains(err.Error(), unconfirmed.ID) {
+					t.Fatal("repeated command not refused:", err)
+				}
+				if f.issue(time.Now()) != "" || len(f.grants()) != retained+1 || f.status(time.Now()).Tasks != (autoBudget{5, 0, 1, 4}) {
+					t.Fatalf("issued twice or not counted: %d %+v", len(f.grants()), f.status(time.Now()))
+				}
+				f.consume(unconfirmed.ID, 1, 0)
+				if f.issue(time.Now()) == "" || f.status(time.Now()).Tasks != (autoBudget{5, 1, 1, 3}) {
+					t.Fatalf("budget after the uncertain grant: %+v", f.status(time.Now()))
+				}
+			})
+		}
+	}
+}
+
+// The inventory cannot be read back, so nobody knows whether the grant exists.
+// Nothing is issued meanwhile, and either way only the recorded ID remains.
+func TestAutoGrantsUnknownFirstIssuance(t *testing.T) {
+	for _, written := range []bool{false, true} {
+		f := newAutoFixture(t, false)
+		f.earlierApproval(true)
+		inventory := filepath.Join(f.root, "inventory.json")
+		err := f.failAuthorize(func() {
+			renameState = func(from, to string) error {
+				if to != inventory {
+					return os.Rename(from, to)
+				}
+				if written {
+					if err := os.Rename(from, to); err != nil {
+						return err
+					}
+				}
+				if err := os.Chmod(to, 0644); err != nil {
+					return err
+				}
+				return errInjected
+			}
+		})
+		var unconfirmed *unconfirmedEnrollment
+		if !errors.As(err, &unconfirmed) || unconfirmed.Registered || !strings.Contains(err.Error(), "may be registered") {
+			t.Fatal("unknown outcome not reported:", err)
+		}
+		if id, err := replenishGrants(f.root, nil); err == nil || id != "" {
+			t.Fatal("issued on unknown state", id, err)
+		}
+		a, err := readAuto(f.root)
+		if err != nil || a.TotalTasks != 5 || len(a.Grants) != 1 || a.Grants[0].ID != unconfirmed.ID {
+			t.Fatalf("recorded ID lost: %+v %v", a, err)
+		}
+		if err := os.Chmod(inventory, 0600); err != nil {
+			t.Fatal(err)
+		}
+		want := unconfirmed.ID // completed under the same ID
+		if written {
+			want = "" // already registered
+		}
+		if id := f.issue(time.Now()); id != want || f.issue(time.Now()) != "" {
+			t.Fatal("not resolved to the recorded grant", id)
+		}
+		f.grant(unconfirmed.ID)
+		if s := f.status(time.Now()); len(f.grants()) != 2 || s.Tasks != (autoBudget{5, 0, 1, 4}) {
+			t.Fatalf("budget: %d %+v", len(f.grants()), s)
+		}
+	}
+}
+
+// The new approval could not be withdrawn: the Owner is told how to end it.
+func TestAutoGrantsFailedWithdrawalIsReported(t *testing.T) {
+	f := newAutoFixture(t, false)
+	f.earlierApproval(true)
+	approvals := 0
+	err := f.failAuthorize(func() {
+		renameState = func(from, to string) error {
+			switch filepath.Base(to) {
+			case "inventory.json":
+				return errInjected
+			case "auto.json":
+				if approvals++; approvals > 2 {
+					return errInjected
+				}
+			}
+			return os.Rename(from, to)
+		}
+	})
+	if !strings.Contains(err.Error(), "may still be in force") || !strings.Contains(err.Error(), "auto-stop") {
+		t.Fatal(err)
+	}
+	if _, err := stopAuto(f.root); err != nil {
+		t.Fatal(err)
+	}
+	if s := f.status(time.Now()); s.State != "OWNER_STOPPED" || f.issue(time.Now()) != "" || len(f.grants()) != 1 {
+		t.Fatalf("%+v", s)
 	}
 }
 

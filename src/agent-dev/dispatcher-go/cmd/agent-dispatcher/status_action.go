@@ -36,7 +36,7 @@ func grantAuthorizationState(g retainedGrant, rootStopped bool, now time.Time) s
 	return "ELIGIBLE"
 }
 
-func supervisorNextAction(lifecycle *daemonLifecycle, lock string, stopped, blocked bool, eligible, slots int) string {
+func supervisorNextAction(lifecycle *daemonLifecycle, lock string, stopped, blocked bool, eligible, enrollable int) string {
 	if lock != "idle" {
 		switch {
 		case stopped:
@@ -61,7 +61,7 @@ func supervisorNextAction(lifecycle *daemonLifecycle, lock string, stopped, bloc
 			return "START_SUPERVISOR"
 		}
 	}
-	if slots == 0 {
+	if enrollable == 0 {
 		return "GRANT_CAPACITY_REACHED"
 	}
 	return "ADD_OR_RENEW_GRANT"

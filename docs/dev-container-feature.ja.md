@@ -69,6 +69,12 @@ Node Featureが管理するnvmのnpm prefixは変更しません。`NPM_CONFIG_P
 }
 ```
 
+### 任意の共有開発サービス
+
+[docker-manager](https://github.com/vnzzzz/docker-manager/blob/main/docs/integration.md) を使う場合は、利用側のCompose設定を別のoverrideファイルに分ける。単独開発時は読み込まない。ホスト上の共有stackのディレクトリで `docker compose ps` を実行し、必要なnetwork名と、Keycloakを使う場合はそのhealthを確認する。共有stackを利用できなければoverrideは無効のままにする。
+
+リンク先の例に従い、対象serviceだけに経路を設定する。default networkを維持し、転送先にはコンテナ内の待受portを指定してホストからURLを確認する。コンテナから名前解決する場合は呼び出し元serviceでもDNSを確認する。FeatureにDocker socketや管理者の認証情報を渡す必要はない。
+
 ## 更新
 
 Dev Containers CLIで確認・更新します。

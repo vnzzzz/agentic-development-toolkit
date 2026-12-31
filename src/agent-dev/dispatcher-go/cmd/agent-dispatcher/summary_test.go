@@ -331,6 +331,31 @@ func TestSummaryRemainingBudget(t *testing.T) {
 	}
 }
 
+// The grant counts are always shown, so they cost one line and no blank ones.
+// The history limit adds a line only when it is lower than the free slots.
+func TestSummaryGrantCountsStayCompact(t *testing.T) {
+	root, _, id, _ := grantFixture(t)
+	report, err := supervisorStatusSnapshot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := "    Grant     " + id + "  (eligible)\n"
+	for _, tc := range []struct {
+		retained, enrollable int
+		want                 string
+	}{
+		{1, 31, grant + "  Grant slots   1 of 32 active  |  1 retained as history (limit 8000)\nLocal snapshot only  "},
+		{7999, 1, grant + "  Grant slots   1 of 32 active  |  7999 retained as history (limit 8000)\n" +
+			"  New grants    1 can still be added; the history limit is lower than the 31 free slots\nLocal snapshot only  "},
+	} {
+		report["retained_grants"], report["enrollable_grants"] = tc.retained, tc.enrollable
+		var out bytes.Buffer
+		if err := writeSupervisorSummary(&out, report, false, false); err != nil || !strings.Contains(out.String(), tc.want) {
+			t.Fatalf("missing %q:\n%s (%v)", tc.want, out.String(), err)
+		}
+	}
+}
+
 func TestSummaryTerminalCommandWrap(t *testing.T) {
 	root := "/var/lib/agentic-dev/dispatcher-state/owner's project"
 	for _, argv := range [][]string{

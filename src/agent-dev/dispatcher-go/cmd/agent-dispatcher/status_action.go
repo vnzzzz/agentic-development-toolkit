@@ -36,7 +36,7 @@ func grantAuthorizationState(g retainedGrant, rootStopped bool, now time.Time) s
 	return "ELIGIBLE"
 }
 
-func supervisorNextAction(lifecycle *daemonLifecycle, lock string, stopped, blocked bool, eligible, slots int) string {
+func supervisorNextAction(lifecycle *daemonLifecycle, lock string, stopped, blocked bool, eligible, enrollable int) string {
 	if lock != "idle" {
 		switch {
 		case stopped:
@@ -61,10 +61,21 @@ func supervisorNextAction(lifecycle *daemonLifecycle, lock string, stopped, bloc
 			return "START_SUPERVISOR"
 		}
 	}
-	if slots == 0 {
+	if enrollable == 0 {
 		return "GRANT_CAPACITY_REACHED"
 	}
 	return "ADD_OR_RENEW_GRANT"
+}
+
+// Damaged state comes before any other action. A lock that is merely held
+// hides nothing permanently, so it alone only asks to look at its holder.
+func issueNextAction(issues []inventoryIssue) string {
+	for _, issue := range issues {
+		if issue.Reason != issueLocked {
+			return "REVIEW_STATE_INTEGRITY"
+		}
+	}
+	return "CHECK_INVENTORY_LOCK"
 }
 
 // What to check before recovering a HALTED supervisor. Advisory only: it
@@ -124,6 +135,8 @@ func supervisorRecoveryAdvice(root string, grants []retainedGrant, action, lockS
 		return append([]string{"agent-dispatcher", name, "--state", root}, args...)
 	}
 	switch action {
+	case "REVIEW_STATE_INTEGRITY":
+		advice = append(advice, recoveryAdvice{Reason: action, OwnerDecision: true})
 	case "START_SUPERVISOR":
 		advice = append(advice, recoveryAdvice{Reason: action, Commands: [][]string{command("supervisor-start", "--detach")}})
 	case "REVIEW_AND_RECOVER_SUPERVISOR":

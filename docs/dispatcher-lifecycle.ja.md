@@ -128,7 +128,7 @@ agent-dispatcher grant-add --state ROOT --policy /private/next-policy.json
 agent-dispatcher supervisor-status --state ROOT
 ```
 
-`grant-add` にはpreviewも承認digestもなく、実行そのものが承認になる。実行前に、workspace外のowner専用policy fileを自分で確認する。確認項目は、Supervisorと同じ `repo`・`workspace`・`author_id`・`publisher_id`、`issue`、未来の `expires_at`、`max_tasks`、そのIssueの最新commentを下回らない `after_comment_id`、`publish_scope`、各profileの `argv` と `command_variants`。identity不一致、root満杯（32 grant）、STOPは拒否し、新しい `GRANT_ID` を割り当てる。同じIssueの有効grantは拒否しない。2つのgrantが同じIssueを共有する場合、指示者は各taskに対象の `grant_id` を入れる必要がある。各grantは自分のIDを指定したtaskだけを受け付け、他は無視する。task UUIDとcomment identityはroot内の全保持grantで重複排除されるため、再利用したUUIDは二重実行されず拒否される。Supervisorは全grantを通して一度に1 taskだけ実行し、どれかのgrantに未解決recordがあれば全grantの受付を止める。意図的な重複でなければ、1 Issueにつき有効grantは1つにする。
+`grant-add` にはpreviewも承認digestもなく、実行そのものが承認になる。実行前に、workspace外のowner専用policy fileを自分で確認する。確認項目は、Supervisorと同じ `repo`・`workspace`・`author_id`・`publisher_id`、`issue`、未来の `expires_at`、`max_tasks`、そのIssueの最新commentを下回らない `after_comment_id`、`publish_scope`、各profileの `argv` と `command_variants`。identity不一致、[稼働枠](#稼働枠と保持履歴)の空きなし、STOPは拒否し、新しい `GRANT_ID` を割り当てる。同じIssueの有効grantは拒否しない。2つのgrantが同じIssueを共有する場合、指示者は各taskに対象の `grant_id` を入れる必要がある。各grantは自分のIDを指定したtaskだけを受け付け、他は無視する。task UUIDとcomment identityはroot内の全保持grantで重複排除されるため、再利用したUUIDは二重実行されず拒否される。Supervisorは全grantを通して一度に1 taskだけ実行し、どれかのgrantに未解決recordがあれば全grantの受付を止める。意図的な重複でなければ、1 Issueにつき有効grantは1つにする。
 
 ### 承認した累計の範囲でgrantを自動発行する
 
@@ -149,11 +149,11 @@ agent-dispatcher authorize --interactive --total-tasks 20 --total-items 6 \
 | `--max-tasks` | 任意のgrantごとのtask上限（1〜32）。既定は累計をwork item枠の補充回数で割った値（最大32） |
 | `--grant-duration` | 任意の各grantの有効時間。既定は絶対期限までで、work itemを最も長く継続できる |
 
-発行するgrantは、未使用で期限切れになるものも含め、rootの保持枠32件を1件ずつ使います。指定したgrantごとの上限では累計が空き枠に収まらない場合は、承認を拒否します。期限切れやwork item枠の補充では、この最小件数より多く使うことがあります。
+1回の承認で発行するgrantは、未使用で期限切れになるものも含めて最大32件です。指定したgrantごとの上限では累計が32件に収まらない場合は、承認を拒否します。期限切れやwork item枠の補充では、この最小件数より多く使うことがあります。終了していないgrantは、rootの[稼働枠](#稼働枠と保持履歴)32件も1件ずつ使います。以前の作業で保持しているgrantは、どちらの上限にも数えません。
 
 grantは承認時に1件発行し、以後は最後に発行したgrantが期限切れ、task上限到達、または新規work item枠を使い切ったときに発行します。枠を使い切った場合、前のgrantは既存itemのために有効なままなので、同じIssueに有効なgrantが2件になり得ます。新規itemは最新のgrantへ、追加作業はそのitemを作ったgrantへ依頼してください。coordinatorは新しいgrant IDをそのlive status commentから読むため、`live_status` が必須です。
 
-**予算の数え方。** 消費カウンタは持たず、保持しているjournalから計算します。各単位は「使用済み」（予約したtask、登録したitem）、まだ使えるgrantが「保持中」、「未発行」のいずれかです。割り当てるのは未発行分だけです。task上限に達した、または期限切れのgrantは未使用分を戻します。期限切れのgrantは先に恒久的に閉じるため、時計が戻っても同じ予算を二重には使えません。発行はinventory lockの下で、登録前に記録します。中断した発行は同じgrant IDで完了させます。新しいstate rootの最初のgrantの発行が中断した場合は、`authorize` を再実行してください。inventoryに未登録のgrant directoryが残った場合は、従来どおりOwnerの確認が必要です。
+**予算の数え方。** 消費カウンタは持たず、保持しているjournalから計算します。各単位は「使用済み」（予約したtask、登録したitem）、まだ使えるgrantが「保持中」、「未発行」のいずれかです。割り当てるのは未発行分だけです。task上限に達した、または期限切れのgrantは未使用分を戻します。期限切れのgrantは先に恒久的に閉じるため、時計が戻っても同じ予算を二重には使えません。発行はinventory lockの下で、登録前に記録します。中断した発行は同じgrant IDで完了させます。新しいstate rootの最初のgrantの発行が中断した場合は、`authorize` を再実行してください。inventoryに未登録の `grant-<id>` directoryは、従来どおりOwnerの確認が必要です。発行の中断では残らなくなりました（[詳細](#稼働枠と保持履歴)）。
 
 **継続中の作業は移りません。** 新しいgrantは独自の `agent/<grant-id>/` namespaceを持ち、終了したgrantのPRやbranchを進められません。その作業を続ける必要があれば下記の `grant-renew --continue-pr` を使います（この累計の外の別承認です）。grantごとの上限は、始めたwork itemを終えられる大きさにしてください。
 
@@ -164,7 +164,9 @@ grantは承認時に1件発行し、以後は最後に発行したgrantが期限
 | `OWNER_STOPPED` | `agent-dispatcher auto-stop --state ROOT`。発行済みgrantは各自の上限まで使える。commandは該当grantと `grant-revoke` を表示する |
 | `GRANT_REVOKED` | 発行済みgrantが取消または放棄された（`recover` を含む）。確認して再認可する |
 | `DEADLINE_REACHED`、`TASK_BUDGET_EXHAUSTED`、`WORK_ITEM_BUDGET_EXHAUSTED` | 追加するには再認可する |
-| `GRANT_CAPACITY_REACHED` | rootが既に32件のgrantを保持している。保持grantは削除しないため、このrootには追加できない |
+| `APPROVAL_GRANT_LIMIT_REACHED` | この承認で32件を発行済み、または2.15.0での承認でrootが32件を保持している。追加するには再認可する |
+| `ACTIVE_GRANT_LIMIT_REACHED` | 稼働枠32件をすべて使用中。grantが終了すると発行を続ける |
+| `GRANT_CAPACITY_REACHED` | rootが8000件のgrantを保持している。履歴は削除しないため、このrootには追加できない |
 | `SUPERVISOR_STOPPED`、`UNRESOLVED_HISTORY` | 一時停止。[State storageと再開](#state-storageと再開)に従う。何も自動解除しない |
 | `CONFIGURATION_CHANGED` | 保存設定が承認時と異なる間は一時停止。元に戻すか再認可する |
 | `MANUAL_GRANT_ACTIVE` | 同じIssueの別途認可したgrantが有効な間は待つ |
@@ -173,7 +175,7 @@ grantは承認時に1件発行し、以後は最後に発行したgrantが期限
 
 **Ownerの操作。** 手動運用はgrantごとに `authorize` 1回と `y` 1回です。毎日のgrantを7日分なら14操作です。自動発行では、発行されるgrantの数にかかわらず同じ期間で2操作です。これは確認手順の数え上げで、所要時間の測定ではありません。
 
-**互換性。** 枠はstate rootの `auto.json` に保存します。grant policy、journal、inventoryの形式は変わりません。旧versionはこのfileを無視し、発行済みgrantは通常のgrantのままで、追加発行はしません。再upgrade後に再開させたくなければ、downgrade前に `auto-stop` を実行してください。upgrade後は、稼働中のSupervisorを再起動してから自動発行を使ってください。このfileは他のprivate stateと同じく他userからは保護されますが、同じuserで動くprocessからは保護されません。
+**互換性。** 枠はstate rootの `auto.json` に保存します。grant policy、journal、inventoryの形式は変わりません。自動発行に対応しないversionはこのfileを無視し、発行済みgrantは通常のgrantのままで、追加発行はしません。2.15.0より後の承認は発行件数の上限を `max_grants` に記録し、2.15.0はこれを不正として拒否します（[旧version](#稼働枠と保持履歴)を参照）。再upgrade後に再開させたくなければ、downgrade前に `auto-stop` を実行してください。upgrade後は、稼働中のSupervisorを再起動してから自動発行を使ってください。このfileは他のprivate stateと同じく他userからは保護されますが、同じuserで動くprocessからは保護されません。
 
 ### 起動・再接続の自動化（opt-in）
 
@@ -198,7 +200,7 @@ agent-dispatcher grant-renew --state ROOT --grant OLD_ID --expires-at RFC3339 --
 agent-dispatcher grant-renew --state ROOT --grant OLD_ID --expires-at RFC3339 --max-tasks 16 --approve APPROVAL_SHA
 ```
 
-previewは新policy全体と元journalをsupervisorに結び付け、command引数・agent home・credentialは出力しない。変更は期限・task上限・comment下限のみ。既定の下限は同じrouteのlocal保持済みcomment IDの最大値で、`--after-comment-id` で明示的に引き上げられる。元grantは期限切れ・予算消化・明示失効のいずれかで、不明な副作用がないことを要求する。承認時はinventory lock下で計画を再検証し、同一policyの登録を拒否して新規grant IDを割り当てる。元grantと履歴は変更しない。動的work itemの委譲ではpreviewに委譲base・profile・item上限・元namespaceも表示する。新grantはこれらの制限を維持し（task上限はitem上限以上）、空のwork item登録と新しい `GRANT_ID` による `agent/<grant-id>/<initial-task-uuid>` で開始する。旧branch・PR binding・task UUID・journal recordは移植しない。既存PRの継続には後述の明示選択・承認、その他のscope変更には別の認可が必要。自動更新、履歴削除、保存上限拡張は行わない。
+previewは新policy全体と元journalをsupervisorに結び付け、command引数・agent home・credentialは出力しない。変更は期限・task上限・comment下限のみ。既定の下限は同じrouteのlocal保持済みcomment IDの最大値で、`--after-comment-id` で明示的に引き上げられる。元grantは期限切れ・予算消化・明示失効のいずれかで、不明な副作用がないことを要求する。承認時はinventory lock下で計画を再検証し、同一policyの登録を拒否して新規grant IDを割り当てる。元grantと履歴は変更しない。動的work itemの委譲ではpreviewに委譲base・profile・item上限・元namespaceも表示する。新grantはこれらの制限を維持し（task上限はitem上限以上）、空のwork item登録と新しい `GRANT_ID` による `agent/<grant-id>/<initial-task-uuid>` で開始する。旧branch・PR binding・task UUID・journal recordは移植しない。既存PRの継続には後述の明示選択・承認、その他のscope変更には別の認可が必要。更新には稼働枠の空きが必要で、退役済みの元grantは枠を使わない。自動更新と履歴削除は行わない。
 
 解決済み・退役済みgrantで作業中の既存PRを継続する場合、対象PRを明示選択する。
 
@@ -226,7 +228,36 @@ grantの期限切れ・失効・予算消化は当該grantの受理を停止す�
 
 `grant-revoke --state ROOT --grant ID` は当該grantを永久停止し、`supervisor-stop --state ROOT` はsupervisorと全受理を停止する。`supervisor-status` は認可gate・lifecycle・lock・履歴metadataを表示しtask本文は出さない。不明recordはroot全体の新規受理を阻止する。設定workspaceの明示的App認証sessionで `supervisor-reconcile --state ROOT --grant ID` は既存status作成/POST/PR advance intentのreadbackのみを行い（元worker・scanner・agent homeは不要だが、設定workspaceとrepository-scoped App読取権限は必要）、`supervisor-publish` は有効grantの既存READY recordに限定した別の明示操作。worker起動やpush再試行は行わない。readbackで確定できない場合は証跡を維持し、grant失効とOwner review後に `grant-abandon --state ROOT --grant ID --journal-sha256 HASH` で対象journalを不明効果のまま退役させる。task identityは削除しない。`supervisor-recover --state ROOT` は排他lockと未確認の不明recordなしを要求し、旧lifecycleを記録してroot STOPを解除するだけでprocessを起動しない。
 
-inventory、policy、journalは一体で保持する。欠落・未登録・不整合grant stateは実行を阻止する。1 rootにつき32 grantまでを保持し、journal/worktreeを自動archive・削除しない。replayや不明実行を迂回するroot交換は禁止。長期archiveとresource実測は受入課題。過去stateは証跡であり再認可ではない。
+inventory、policy、journalは一体で保持する。欠落・未登録・不整合grant stateは実行を阻止する。1 rootの稼働枠は32件で、終了したgrantは枠とは別に履歴として保持する。journal/worktreeを自動archive・削除しない。replayや不明実行を迂回するroot交換は禁止。過去stateは証跡であり再認可ではない。
+
+### 稼働枠と保持履歴
+
+2.15.0より後に適用します。2.15.0までは、終了分も含めて1 rootに合計32件です。
+
+| 上限 | 値 | 数える対象 |
+| --- | --- | --- |
+| 稼働枠 | 32 | まだ実行できるgrantと、未解決の作業があるgrant |
+| 保持件数 | 8000 | これまでに登録したすべてのgrant。`inventory.json` は最大1 MiB |
+
+grantは、task上限到達、取消、期限切れ、または確認後の放棄で枠を空けます。未解決の作業があるgrantは、期限切れや取消の後も、Ownerが解決するまで枠を使います。移動や削除は行いません。重複防止、予算、未解決履歴、成果物の参照は、引き続きすべての保持grantを対象とします。そのためdisk使用量は履歴とともに増えます。`agent-dispatcher workspace` で確認してください。
+
+`summary` は常に両方の件数を表示します。`supervisor-status` では、稼働枠が `active_grants`・`grant_slots_remaining`・`grant_capacity`（32）、履歴が `retained_grants`・`retained_grant_capacity` です。`grant_slots_remaining` は稼働枠の空きだけを数えるため、履歴が増えても減らなくなりました。実際に今追加できる件数は `enrollable_grants` で、稼働枠の空きと、履歴に追加できる残り件数の小さい方です。例えば、稼働中のgrantがなく保持件数が7999件なら、空き枠は32件、追加できるのは1件です。8000件なら追加できません。履歴の残りの方が少ない場合、`summary` はその旨を1行追加します。`authorize` と `grant-renew` のpreviewは両方の値を表示します。どちらも容量だけを示し、STOP、未解決の作業、破損したstateがあれば登録できないことがあります。
+
+**期限切れは取り消せません。** Supervisorと各登録処理は、枠や予算を再利用する前に、期限切れのgrantへSTOP markerを書き込みます。時計が戻っても復活しません。逆に、時計を誤って進めた場合、その時刻で期限切れになったgrantは、時計を直しても終了したままです。再認可してください。
+
+**拒否と中断。** `grant-add`、`authorize`、`grant-renew`、自動発行のいずれも、何かを書き込む前に容量を確認します。新しいgrantは `enroll-<id>` として作成し、inventoryに記録してから `grant-<id>` に改名します。inventoryへの記録前は、grantは存在しません。残った `enroll-<id>` は何も許可せず、何も妨げません。記録後は、lockを取得してstateを読む次のcommandが改名を完了します。`enrollment not confirmed` と表示された場合、示されたgrantは登録済みか、登録された可能性があります。再実行の前に `summary` を確認してください。
+
+**`authorize --total-tasks` の失敗。** どの場合に当たるかをerrorに示します。最初のgrantが確実に未登録なら、以前の自動発行の承認が有効なままです。以前の承認がなければ、自動発行は無効のままです。grantが登録済み、またはinventoryを読み戻せない場合は、新しい承認が有効なままで、以前の承認は復活しません。新しい承認はgrant IDを記録済みなので、そのgrantは新しい累計に含まれ、完了処理の対象もそのIDだけです。inventoryを読めない間は何も発行しません。`summary` を確認し、以後の発行を止めるには `auto-stop`、そのgrantを終了するには `grant-revoke` を使ってください。grantが登録済みで有効なら、`authorize` を再実行しても拒否します。
+
+**破損したstate。** 欠落や不整合は、従来どおり実行と登録を止めます。`summary` と `supervisor-status` は、正常なgrantとともに、固定の理由とgrant IDを `state_issues` として示し、次の操作を `REVIEW_STATE_INTEGRITY` とします。`grant-revoke` と `supervisor-stop` は引き続き使え、他のgrantが正常である必要はありません。`inventory.json` が読めない場合、状態は表示できませんが、この2つは使えます。破損したfileは自分のbackupから復元してください。表示を消すために履歴を削除・編集しないでください。
+
+**lockの競合。** commandはinventory lockを最大5秒待ちます。Supervisorは競合では停止せず、何も受け付けずに1秒ごとに再試行し、その間もSTOPに応じます。lockが保持され続ける場合、`summary` は `CHECK_INVENTORY_LOCK` を示します。lockを保持しているlocalのdispatcher commandを確認してください。`supervisor-stop` にこのlockは不要ですが、`grant-revoke` には必要です。
+
+**繰り返しの読込。** 稼働中のSupervisorは、検証済みの終了grantを、resultやprofileを除いてメモリに保持します。起動のたび、grantが有効な間、そしてdirectory・policy・journal・STOP・放棄記録の実体、所有者、mode、サイズ、時刻のいずれかが変わったときは、そのgrantをすべて読み直します。他のcommandは常に全件を検証します。そのため、状態表示と起動の時間は、引き続き履歴とともに増えます。この変更の所要時間は未計測です。任意実行のtest `TestGrantHistoryScale`（`AGENT_DISPATCHER_SCALE=1`）で32〜1024件を計測できます。
+
+**移行。** 不要です。既存のrootをそのまま読み込みます。upgrade後は、稼働中のSupervisorを再起動してください。2.15.0での承認は、保持合計32件という当時の上限のままで、拡大しません。それを超えて続けるには再認可してください。
+
+**旧version。** 2.15.0までのversionは、保持grantが32件を超えるroot、または64 KiBを超えるinventoryを拒否します（`invalid supervisor inventory`）。2.15.0は `max_grants` を含む承認も拒否します。その場合、実行も状態表示もできませんが、`supervisor-stop` は使えます。履歴は壊れていません。そのrootでは新しいversionを再び使ってください。旧versionを動かすために、grantの削除、`inventory.json` の編集、新しいrootの作成をしないでください。downgrade後も動作させる必要がある場合は、先にSupervisorを停止し、`retained_grants` が32以下で、`max_grants` を含む `auto.json` がないことを確認してください。
 
 ## State storageと再開
 

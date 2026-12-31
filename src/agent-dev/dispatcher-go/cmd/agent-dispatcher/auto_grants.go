@@ -14,7 +14,12 @@ import (
 )
 
 const (
-	maxAutoTasks = maxGrants * 32
+	// One approval issues at most this many grants of at most 32 tasks each.
+	maxAutoGrants = 32
+	maxAutoTasks  = maxAutoGrants * 32
+	// Approvals recorded before max_grants existed were given for a root that
+	// could retain 32 grants in total. They keep that bound.
+	legacyRetainedGrants = 32
 	// A full project scope plus the issuance records.
 	maxAutoFile = 2 * 65536
 	// STOP content of an expired grant whose unused allocation was returned
@@ -26,15 +31,17 @@ const (
 // inventory, not in any grant policy, so retained grants stay ordinary grants
 // and a version without this file simply stops issuing.
 type autoAuthorization struct {
-	Version      int        `json:"version"`
-	Scope        Policy     `json:"scope"`
-	Expires      time.Time  `json:"expires_at"`
-	TotalTasks   int        `json:"total_tasks"`
-	TotalItems   int        `json:"total_work_items,omitempty"`
-	GrantTasks   int        `json:"grant_tasks"`
-	GrantSeconds int64      `json:"grant_seconds,omitempty"`
-	After        int64      `json:"after_comment_id"`
-	StoppedAt    *time.Time `json:"stopped_at,omitempty"`
+	Version      int       `json:"version"`
+	Scope        Policy    `json:"scope"`
+	Expires      time.Time `json:"expires_at"`
+	TotalTasks   int       `json:"total_tasks"`
+	TotalItems   int       `json:"total_work_items,omitempty"`
+	GrantTasks   int       `json:"grant_tasks"`
+	GrantSeconds int64     `json:"grant_seconds,omitempty"`
+	// Absent in an approval given while a root retained at most 32 grants.
+	MaxGrants int        `json:"max_grants,omitempty"`
+	After     int64      `json:"after_comment_id"`
+	StoppedAt *time.Time `json:"stopped_at,omitempty"`
 	// Written before enrollment. An allocation exists from that moment.
 	Grants []autoGrant `json:"grants"`
 }
@@ -81,7 +88,9 @@ func readAuto(root string) (*autoAuthorization, error) {
 	var a autoAuthorization
 	if err := decodeStrict(data, &a); err != nil || a.Version != 1 || a.Expires.IsZero() || a.After < 1 ||
 		a.TotalTasks < 1 || a.TotalTasks > maxAutoTasks || a.TotalItems < 0 || a.TotalItems > a.TotalTasks ||
-		a.GrantTasks < 1 || a.GrantTasks > 32 || a.GrantSeconds < 0 || len(a.Grants) > maxGrants ||
+		a.GrantTasks < 1 || a.GrantTasks > 32 || a.GrantSeconds < 0 ||
+		a.MaxGrants < 0 || a.MaxGrants > maxAutoGrants || len(a.Grants) > maxAutoGrants ||
+		(a.MaxGrants > 0 && len(a.Grants) > a.MaxGrants) ||
 		(a.Scope.DynamicWorkItems == nil) != (a.TotalItems == 0) {
 		return nil, errors.New("invalid automatic authorization")
 	}
@@ -177,6 +186,20 @@ func (a *autoAuthorization) configurationCurrent(root string) bool {
 	return err == nil && decodeStrict(data, &c) == nil && a.covers(c.Scope)
 }
 
+// Why no further grant fits, or "". issued excludes an allocation that is
+// recorded but not enrolled yet, since completing it needs no new one.
+func (a *autoAuthorization) grantLimit(issued int, grants []retainedGrant, now time.Time) string {
+	switch {
+	case a.MaxGrants == 0 && len(grants) >= legacyRetainedGrants, a.MaxGrants > 0 && issued >= a.MaxGrants:
+		return "APPROVAL_GRANT_LIMIT_REACHED"
+	case len(grants) >= maxRetainedGrants:
+		return "GRANT_CAPACITY_REACHED"
+	case activeGrants(grants, now) >= maxActiveGrants:
+		return "ACTIVE_GRANT_LIMIT_REACHED"
+	}
+	return ""
+}
+
 // Read-only decision shared by issuance and status. All consumption comes from
 // retained journals; there is no counter that could be reset or double spent.
 func evaluateAuto(root string, a *autoAuthorization, grants []retainedGrant, now time.Time) (autoStatus, error) {
@@ -248,18 +271,22 @@ func evaluateAuto(root string, a *autoAuthorization, grants []retainedGrant, now
 			return s, nil
 		}
 	}
-	blocked := ""
+	issued := len(a.Grants)
+	if pending != nil {
+		issued--
+	}
+	blocked := a.grantLimit(issued, grants, now)
 	switch {
-	case pending != nil && len(grants) < maxGrants:
-		// Already allocated; only the enrollment is missing.
-		s.issue = pending.Reason
-		return s, nil
+	case pending != nil:
+		if blocked == "" {
+			// Already allocated; only the enrollment is missing.
+			s.issue = pending.Reason
+			return s, nil
+		}
 	case s.Tasks.Unissued == 0:
 		blocked = "TASK_BUDGET_EXHAUSTED"
 	case dynamic && s.WorkItems.Unissued == 0:
 		blocked = "WORK_ITEM_BUDGET_EXHAUSTED"
-	case len(grants) >= maxGrants:
-		blocked = "GRANT_CAPACITY_REACHED"
 	}
 	if blocked != "" {
 		// Grants already issued may still have work to finish.
@@ -282,12 +309,12 @@ func evaluateAuto(root string, a *autoAuthorization, grants []retainedGrant, now
 }
 
 // The caller holds inventory.lock. Returns the enrolled grant ID, or "".
-func issueAutoLocked(root string, now time.Time) (string, error) {
+func issueAutoLocked(root string, now time.Time, cache *grantCache) (string, error) {
 	a, err := readAuto(root)
 	if err != nil || a == nil {
 		return "", err
 	}
-	i, grants, err := readInventory(root)
+	i, grants, err := readInventoryWith(root, cache)
 	if err != nil {
 		return "", err
 	}
@@ -307,13 +334,8 @@ func issueAutoLocked(root string, now time.Time) (string, error) {
 	}
 	// Retire expired grants durably before reusing what they did not spend,
 	// so a clock change cannot make the same allocation spendable twice.
-	for _, g := range grants {
-		if now.Before(g.Policy.Expires) || !slices.ContainsFunc(a.Grants, func(e autoGrant) bool { return e.ID == g.Policy.GrantID }) {
-			continue
-		}
-		if err := sealGrant(g.Dir); err != nil {
-			return "", err
-		}
+	if err := sealExpired(grants, now); err != nil {
+		return "", err
 	}
 	var entry autoGrant
 	n := len(a.Grants)
@@ -332,9 +354,7 @@ func issueAutoLocked(root string, now time.Time) (string, error) {
 		}
 	}
 	p := a.policy(entry, max(a.After, renewalWatermark(grants, a.Scope.Issue)))
-	preview := p
-	preview.GrantID = entry.ID
-	if err := checkPolicy(filepath.Join(root, "grant-"+entry.ID), preview); err != nil {
+	if _, err := checkEnrollment(root, p, entry.ID); err != nil {
 		return "", err
 	}
 	if !resume {
@@ -343,12 +363,50 @@ func issueAutoLocked(root string, now time.Time) (string, error) {
 			return "", err
 		}
 	}
-	return entry.ID, enrollGrantAs(root, i, p, entry.ID)
+	return entry.ID, enrollGrantAs(root, i, grants, p, entry.ID, now)
+}
+
+// Put a new approval in force by issuing its first grant, on the same path as
+// every later one. The caller holds inventory.lock.
+//
+// Exactly one approval may account for the grant. When the grant certainly does
+// not exist, the earlier approval returns, or without one the new approval is
+// left stopped. When it exists or may exist, the new approval stays: it has
+// recorded the ID, so the grant is counted and only that ID can be completed.
+func startAuto(root string, a, previous *autoAuthorization) (string, error) {
+	err := writeAuto(root, a)
+	if err != nil && !errors.Is(err, errReplaceUnconfirmed) {
+		return "", fmt.Errorf("the approval was not saved; nothing was changed: %w", err)
+	}
+	if err == nil {
+		var id string
+		if id, err = issueAutoLocked(root, time.Now(), nil); err == nil && id != "" {
+			return id, nil
+		}
+		if err == nil {
+			err = errors.New("no first grant could be issued")
+		}
+	}
+	var unconfirmed *unconfirmedEnrollment
+	if errors.As(err, &unconfirmed) {
+		return "", fmt.Errorf("the new automatic approval stays in force and counts this grant; auto-stop ends further issuance: %w", err)
+	}
+	restore, outcome := previous, "no grant was issued and the earlier automatic approval was kept"
+	if restore == nil {
+		now := time.Now().UTC()
+		stopped := *a
+		stopped.StoppedAt = &now
+		restore, outcome = &stopped, "no grant was issued and automatic grants stay off"
+	}
+	if restoreErr := writeAuto(root, restore); restoreErr != nil {
+		return "", errors.Join(err, fmt.Errorf("no grant was issued, but the new automatic approval may still be in force and issue one; check summary, and run auto-stop to prevent it: %w", restoreErr))
+	}
+	return "", fmt.Errorf("%s: %w", outcome, err)
 }
 
 // The Supervisor's issuance step. Contention with a local Owner command only
 // defers it to the next pass. While disabled it takes no lock at all.
-func replenishGrants(root string) (string, error) {
+func replenishGrants(root string, cache *grantCache) (string, error) {
 	if _, err := os.Lstat(autoPath(root)); errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
@@ -360,7 +418,7 @@ func replenishGrants(root string) (string, error) {
 		return "", err
 	}
 	defer lock.Close()
-	id, err := issueAutoLocked(root, time.Now())
+	id, err := issueAutoLocked(root, time.Now(), cache)
 	if err != nil && supervisorStopped(root) {
 		// A STOP that landed during issuance ends the run cleanly; a
 		// recorded intent is completed after recovery.
@@ -444,8 +502,8 @@ func usableGrants(grants []retainedGrant, now time.Time) []retainedGrant {
 	return out
 }
 
-// Retained grants are never removed, so approved totals must fit the free
-// slots. This is a lower bound: expiry and item refills can need more.
+// Approved totals must be reachable within the grants one approval can issue.
+// This is a lower bound: expiry and item refills can need more.
 func (a *autoAuthorization) minimumGrants() int {
 	needed := (a.TotalTasks + a.GrantTasks - 1) / a.GrantTasks
 	if d := a.Scope.DynamicWorkItems; d != nil {
@@ -456,17 +514,19 @@ func (a *autoAuthorization) minimumGrants() int {
 }
 
 var autoStateText = map[string]string{
-	"ACTIVE":                     "No Owner action needed.",
-	"OWNER_STOPPED":              "Stopped by the Owner. Authorize again to resume.",
-	"DEADLINE_REACHED":           "The approved deadline passed. Authorize again for more work.",
-	"SUPERVISOR_STOPPED":         "Paused by the supervisor STOP. Review it before recovery.",
-	"UNRESOLVED_HISTORY":         "Paused: resolve the task history first.",
-	"CONFIGURATION_CHANGED":      "Paused: the saved project configuration is not the approved one. Restore it, or authorize again.",
-	"GRANT_REVOKED":              "Stopped: an issued grant was revoked or abandoned. Authorize again after review.",
-	"MANUAL_GRANT_ACTIVE":        "Waiting for a separately authorized grant on this Issue to end.",
-	"TASK_BUDGET_EXHAUSTED":      "The task budget is used up. Authorize again for more work.",
-	"WORK_ITEM_BUDGET_EXHAUSTED": "The new work-item budget is used up. Authorize again for new items.",
-	"GRANT_CAPACITY_REACHED":     "This state root already retains 32 grants; no more can be added to it.",
+	"ACTIVE":                       "No Owner action needed.",
+	"OWNER_STOPPED":                "Stopped by the Owner. Authorize again to resume.",
+	"DEADLINE_REACHED":             "The approved deadline passed. Authorize again for more work.",
+	"SUPERVISOR_STOPPED":           "Paused by the supervisor STOP. Review it before recovery.",
+	"UNRESOLVED_HISTORY":           "Paused: resolve the task history first.",
+	"CONFIGURATION_CHANGED":        "Paused: the saved project configuration is not the approved one. Restore it, or authorize again.",
+	"GRANT_REVOKED":                "Stopped: an issued grant was revoked or abandoned. Authorize again after review.",
+	"MANUAL_GRANT_ACTIVE":          "Waiting for a separately authorized grant on this Issue to end.",
+	"TASK_BUDGET_EXHAUSTED":        "The task budget is used up. Authorize again for more work.",
+	"WORK_ITEM_BUDGET_EXHAUSTED":   "The new work-item budget is used up. Authorize again for new items.",
+	"APPROVAL_GRANT_LIMIT_REACHED": "This approval cannot issue more grants. Authorize again for more work.",
+	"ACTIVE_GRANT_LIMIT_REACHED":   "Waiting for one of the 32 active grants to end.",
+	"GRANT_CAPACITY_REACHED":       "The grant history of this state root is full; no more can be added to it.",
 }
 
 var autoReasonText = map[string]string{

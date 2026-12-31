@@ -109,6 +109,29 @@ func TestGrantRenewalRejectsUnresolvedOrStoppedRoot(t *testing.T) {
 	}
 }
 
+func TestGrantRenewalNeedsAnActiveSlotOnly(t *testing.T) {
+	root, p, id, _ := grantFixture(t)
+	if err := revokeGrant(root, id); err != nil {
+		t.Fatal(err)
+	}
+	others := seedGrants(t, root, p, maxActiveGrants, false)
+	expiry := time.Now().UTC().Add(2 * time.Hour).Truncate(time.Second)
+	before := rootState(t, root)
+	if _, _, err := renewGrant(root, id, expiry, 4, 0, ""); err == nil || rootState(t, root) != before {
+		t.Fatal("renewed without an active slot", err)
+	}
+	if err := revokeGrant(root, others[0]); err != nil {
+		t.Fatal(err)
+	}
+	plan, _, err := renewGrant(root, id, expiry, 4, 0, "")
+	if err != nil || plan.SlotsRemaining != 1 || plan.Enrollable != 1 {
+		t.Fatal(plan.SlotsRemaining, plan.Enrollable, err)
+	}
+	if _, newID, err := renewGrant(root, id, expiry, 4, 0, plan.ApprovalSHA); err != nil || newID == "" {
+		t.Fatal("33 retained grants prevented renewal", err)
+	}
+}
+
 func TestManagedPolicyExampleRequiresExplicitApproval(t *testing.T) {
 	p, err := policyExample("supervisor")
 	if err != nil || p.StateStorage != "persistent" || p.ExecutionBudget != "grant" ||

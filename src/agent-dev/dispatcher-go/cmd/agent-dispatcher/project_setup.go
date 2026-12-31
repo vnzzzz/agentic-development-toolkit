@@ -186,7 +186,7 @@ func defaultGrantTasks(totalTasks, totalItems, itemsPerGrant int) int {
 func newAutoAuthorization(c projectConfig, expires time.Time, tasks int, l autoLimits) (*autoAuthorization, error) {
 	a := &autoAuthorization{Version: 1, Scope: c.Scope, Expires: expires.UTC().Truncate(time.Second),
 		TotalTasks: l.TotalTasks, TotalItems: l.TotalItems, GrantTasks: tasks,
-		GrantSeconds: int64(l.GrantDuration / time.Second), Grants: []autoGrant{}}
+		GrantSeconds: int64(l.GrantDuration / time.Second), MaxGrants: maxAutoGrants, Grants: []autoGrant{}}
 	if !c.Scope.LiveStatus {
 		return nil, errors.New("automatic grants require live status so the new grant ID is visible")
 	}
@@ -259,14 +259,20 @@ func authorizeProjectWith(root string, expires time.Time, tasks int, limits *aut
 	exists := false
 	if _, err := os.Lstat(root); err == nil {
 		exists = true
-		il, err := lockNamedState(root, "inventory.lock")
+		il, err := lockInventoryWait(root)
 		if err != nil {
 			return nil, "", err
 		}
 		defer il.Close()
 		i, grants, err = readInventory(root)
-		if err != nil || !i.matches(c.Scope) || supervisorStopped(root) || len(grants) >= maxGrants {
-			return nil, "", errors.New("supervisor identity, STOP or grant capacity prevents authorization")
+		if err != nil {
+			return nil, "", fmt.Errorf("supervisor state prevents authorization; nothing was changed: %w", err)
+		}
+		if !i.matches(c.Scope) || supervisorStopped(root) {
+			return nil, "", errors.New("supervisor identity or STOP prevents authorization")
+		}
+		if err := enrollmentCapacity(grants, time.Now()); err != nil {
+			return nil, "", err
 		}
 		if _, err := grantHistory(grants, ""); err != nil {
 			return nil, "", err
@@ -286,13 +292,14 @@ func authorizeProjectWith(root string, expires time.Time, tasks int, limits *aut
 	}
 	if automatic != nil {
 		automatic.After = p.After
-		if needed := automatic.minimumGrants(); needed > maxGrants-len(grants) {
-			return nil, "", fmt.Errorf("these totals need at least %d grants but only %d slots remain; raise --max-tasks or lower the totals", needed, maxGrants-len(grants))
+		room := min(automatic.MaxGrants, maxRetainedGrants-len(grants))
+		if needed := automatic.minimumGrants(); needed > room {
+			return nil, "", fmt.Errorf("these totals need at least %d grants but this approval can issue only %d; raise --max-tasks or lower the totals", needed, room)
 		}
 		if d := automatic.GrantSeconds; d > 0 {
-			// Expiry alone must not consume more grant slots than exist.
-			if needed := int64(time.Until(automatic.Expires)/time.Second)/d + 1; needed > int64(maxGrants-len(grants)) {
-				return nil, "", fmt.Errorf("--grant-duration needs up to %d grants but only %d slots remain; lengthen it", needed, maxGrants-len(grants))
+			// Expiry alone must not use up the grants of this approval.
+			if needed := int64(time.Until(automatic.Expires)/time.Second)/d + 1; needed > int64(room) {
+				return nil, "", fmt.Errorf("--grant-duration needs up to %d grants but this approval can issue only %d; lengthen it", needed, room)
 			}
 		}
 	}
@@ -307,8 +314,10 @@ func authorizeProjectWith(root string, expires time.Time, tasks int, limits *aut
 		return nil, "", err
 	}
 	approval := digest(binding)
+	inUse := activeGrants(grants, time.Now())
 	plan := map[string]any{"configuration": c, "expires_at": p.Expires, "max_tasks": tasks,
-		"after_comment_id": p.After, "grant_slots_remaining": maxGrants - len(grants), "approval_sha256": approval}
+		"after_comment_id": p.After, "grant_slots_remaining": grantSlotsLeft(inUse),
+		"enrollable_grants": enrollableGrants(inUse, len(grants)), "retained_grants": len(grants), "approval_sha256": approval}
 	active := previous != nil && previous.StoppedAt == nil && time.Now().Before(previous.Expires)
 	if automatic != nil {
 		plan["automatic_grants"] = automatic
@@ -338,32 +347,17 @@ func authorizeProjectWith(root string, expires time.Time, tasks int, limits *aut
 			if err := createSupervisor(root, p); err != nil {
 				return nil, "", err
 			}
-			il, err := lockNamedState(root, "inventory.lock")
+			il, err := lockInventoryWait(root)
 			if err != nil {
 				return nil, "", err
 			}
 			defer il.Close()
 		}
-		if err := writeAuto(root, automatic); err != nil {
+		if id, err = startAuto(root, automatic, previous); err != nil {
 			return nil, "", err
 		}
-		// The first grant takes the same path as every later one.
-		if id, err = issueAutoLocked(root, time.Now()); err == nil && id == "" {
-			err = errors.New("no first grant could be issued")
-		}
-		if err != nil {
-			// A failed command leaves the earlier approval as it was, and
-			// never authority that issues later.
-			restore := previous
-			if restore == nil {
-				now := time.Now().UTC()
-				automatic.StoppedAt = &now
-				restore = automatic
-			}
-			return nil, "", errors.Join(err, writeAuto(root, restore))
-		}
 	case exists:
-		id, err = enrollGrantLocked(root, i, p)
+		id, err = enrollGrantLocked(root, i, grants, p)
 	default:
 		id, err = initSupervisor(root, p)
 	}

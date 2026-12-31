@@ -69,6 +69,12 @@ Add the Feature to `features` in `.devcontainer/devcontainer.json`.
 }
 ```
 
+### Optional shared development services
+
+Projects that use [docker-manager](https://github.com/vnzzzz/docker-manager/blob/main/docs/integration.md) can keep the integration in a separate Compose override. Leave it out for standalone development. Check the existing stack on the host with `docker compose ps` in its directory. Confirm the required network names and Keycloak health if used. If the stack is unavailable, leave the override disabled.
+
+Follow the linked routing example for the target service only. Keep its default network, route to the container's listening port and check the URL from the host. For container-side names, check DNS from the calling service too. The Feature needs no Docker socket or admin credentials.
+
 ## Updating
 
 Use the Dev Containers CLI to inspect and apply updates.

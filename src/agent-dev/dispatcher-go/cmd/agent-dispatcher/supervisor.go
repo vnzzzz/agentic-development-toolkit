@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -145,9 +146,9 @@ type supervisorCycle func(context.Context, retainedGrant, *replayHistory) (bool,
 // Issue a due automatic grant, else run one pass. Issuance is local, counts as
 // work so the next iteration reloads the inventory, and does nothing unless the
 // Owner enabled it.
-func supervisorStep(ctx context.Context, root string, grants []retainedGrant, next *int, cycle supervisorCycle) (bool, bool, error) {
+func supervisorStep(ctx context.Context, root string, cache *grantCache, grants []retainedGrant, next *int, cycle supervisorCycle) (bool, bool, error) {
 	if ctx.Err() == nil {
-		issued, err := replenishGrants(root)
+		issued, err := replenishGrants(root, cache)
 		if err != nil {
 			return false, false, stageReason("INVENTORY", "FAILED", err)
 		}
@@ -200,6 +201,33 @@ func supervisorPass(ctx context.Context, grants []retainedGrant, next *int, cycl
 	return false, active, nil
 }
 
+// The Supervisor's inventory read before each pass. It never waits for the
+// lock: the caller retries, so STOP is noticed between attempts. A grant seen
+// expired is sealed here, which also makes it reusable from the cache.
+func pollInventory(root string, cache *grantCache, now time.Time) (grantInventory, []retainedGrant, error) {
+	lock, err := lockNamedState(root, "inventory.lock")
+	if err != nil {
+		return grantInventory{}, nil, err
+	}
+	defer lock.Close()
+	i, grants, err := readInventoryWith(root, cache)
+	if err == nil {
+		err = sealExpired(grants, now)
+	}
+	return i, grants, err
+}
+
+// The closing history check. Another command keeping the inventory lock must
+// not turn a clean stop into a halt; the caller's root lock already excludes
+// every other writer of journals, so reading without the lock is sound.
+func finalInventory(root string, cache *grantCache) (grantInventory, []retainedGrant, error) {
+	i, grants, err := snapshotInventoryWith(root, cache)
+	if errors.Is(err, errDispatcherLocked) {
+		return requireIntact(scanInventory(root, cache, false))
+	}
+	return i, grants, err
+}
+
 func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 	containerLock, err := lockDispatcher()
 	if err != nil {
@@ -211,7 +239,9 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 		return err
 	}
 	defer lock.Close()
-	i, grants, err := snapshotInventory(root)
+	// Starts empty, so every start verifies all retained grants in full.
+	cache := newGrantCache()
+	i, grants, err := snapshotInventoryWith(root, cache)
 	if err != nil {
 		return err
 	}
@@ -267,7 +297,14 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 		}
 	}()
 	cycle := func(_ context.Context, g retainedGrant, prior *replayHistory) (bool, error) {
-		lock, err := lockState(g.Dir)
+		// An inspecting command may probe this lock for a moment.
+		lock, err := lockStateWait(ctx, g.Dir, "lock")
+		if ctx.Err() != nil {
+			if err == nil {
+				lock.Close()
+			}
+			return false, errStopped
+		}
 		if err != nil {
 			return false, stageReason("INVENTORY", "FAILED", err)
 		}
@@ -332,9 +369,17 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 	next, idle, failures := 0, 0, 0
 	readFailures := 0
 	for ctx.Err() == nil {
-		current, grants, err := snapshotInventory(root)
+		current, grants, err := pollInventory(root, cache, time.Now())
+		if errors.Is(err, errDispatcherLocked) {
+			// A local command is reading or enrolling. This is not a failure
+			// however long it lasts, but nothing is admitted from a previous
+			// snapshot; status reports a lock that stays held.
+			if err := waitForRead(ctx, time.Second); err != nil {
+				break
+			}
+			continue
+		}
 		if err != nil {
-			// A local enrollment may hold the inventory lock briefly.
 			// Do not admit anything from a previous snapshot on failure.
 			failures++
 			if failures >= 3 {
@@ -369,7 +414,7 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 				}
 			}
 		}
-		worked, active, err := supervisorStep(ctx, root, grants, &next, cycle)
+		worked, active, err := supervisorStep(ctx, root, cache, grants, &next, cycle)
 		if errors.Is(err, errStopped) && ctx.Err() != nil {
 			break
 		}
@@ -428,7 +473,7 @@ func runSupervisor(root string, handshake *startupHandshake) (runErr error) {
 			break
 		}
 	}
-	_, grants, err = snapshotInventory(root)
+	_, grants, err = finalInventory(root, cache)
 	if err != nil {
 		return stageReason("INVENTORY", "FAILED", err)
 	}
@@ -445,14 +490,17 @@ func supervisorStatus(root string) error {
 }
 
 // Share one read-only snapshot between legacy JSON and the human summary.
+// Damaged state is reported beside what is intact: the Owner needs the status
+// most when something is wrong. Everything that acts on state stays strict.
 func supervisorStatusSnapshot(root string) (map[string]any, error) {
-	i, grants, err := snapshotInventory(root)
+	i, grants, issues, err := inspectInventory(root)
 	if err != nil {
 		return nil, err
 	}
 	lifecycle, err := readLifecycle(root, i.Identity)
 	if err != nil {
-		return nil, err
+		lifecycle = nil
+		issues = append(issues, inventoryIssue{Reason: issueLifecycleInvalid})
 	}
 	_, blocked := grantHistory(grants, "")
 	rows := make([]map[string]any, 0, len(grants))
@@ -494,10 +542,12 @@ func supervisorStatusSnapshot(root string) (map[string]any, error) {
 	}
 	var automatic *autoStatus
 	issuable := 0
+	now := time.Now()
 	if a, err := readAuto(root); err != nil {
-		return nil, err
-	} else if a != nil {
-		s, err := evaluateAuto(root, a, grants, time.Now())
+		issues = append(issues, inventoryIssue{Reason: issueAutoInvalid})
+	} else if a != nil && len(issues) == 0 {
+		// Budgets are only meaningful over the complete history.
+		s, err := evaluateAuto(root, a, grants, now)
 		if err != nil {
 			return nil, err
 		}
@@ -507,14 +557,19 @@ func supervisorStatusSnapshot(root string) (map[string]any, error) {
 			issuable = 1 // starting the supervisor issues it
 		}
 	}
-	action := supervisorNextAction(lifecycle, lockStatus, stopped, blocked != nil, eligible+issuable, maxGrants-len(grants))
+	slots := grantSlotsLeft(grants, now)
+	action := supervisorNextAction(lifecycle, lockStatus, stopped, blocked != nil, eligible+issuable, slots)
+	if len(issues) > 0 {
+		action = issueNextAction(issues)
+	}
 	advice, err := supervisorRecoveryAdvice(root, grants, action, lockStatus)
 	if err != nil {
 		return nil, err
 	}
 	report := map[string]any{
 		"repo": i.Repo, "identity": i.Identity, "grants": rows, "lifecycle": lifecycle,
-		"grant_capacity": maxGrants, "grant_slots_remaining": maxGrants - len(grants),
+		"grant_capacity": maxActiveGrants, "grant_slots_remaining": slots,
+		"active_grants": activeGrants(grants, now), "retained_grants": len(i.Grants), "retained_grant_capacity": maxRetainedGrants,
 		"lock": lockStatus, "stopped": stopped, "admission_blocked_by_history": blocked != nil,
 		"eligible_grants": eligible, "next_action": action, "recovery_advice": advice, "halt_review": supervisorHaltReview(lifecycle),
 		"state_persistence_verified": false, "remaining_worker_processes": nil,
@@ -522,27 +577,35 @@ func supervisorStatusSnapshot(root string) (map[string]any, error) {
 	if automatic != nil {
 		report["automatic_grants"] = automatic
 	}
+	if len(issues) > 0 {
+		report["state_issues"] = issues
+	}
 	return report, nil
 }
 
 // The inventory lock is held until STOP is durable, so no grant is issued
-// between the revocation and the latch that stops further issuance.
+// between the revocation and the latch that stops further issuance. Revoking
+// only narrows authority, so damage to any grant, or to the inventory file
+// itself, does not prevent it.
 func revokeGrant(root, id string) error {
+	if !grantIDRE.MatchString(id) {
+		return errors.New("unknown grant")
+	}
 	lock, err := lockInventoryWait(root)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	_, grants, err := readInventory(root)
-	if err != nil {
-		return err
-	}
-	for _, g := range grants {
-		if g.Policy.GrantID == id {
-			return stopState(g.Dir)
+	if i, err := readInventoryIndex(root); err == nil {
+		k := slices.IndexFunc(i.Grants, func(e grantEntry) bool { return e.ID == id })
+		if k < 0 {
+			return errors.New("unknown grant")
+		}
+		if err := completeEnrollment(root, i.Grants[k]); err != nil {
+			return err
 		}
 	}
-	return errors.New("unknown grant")
+	return stopState(grantDir(root, id))
 }
 
 // Owner recovery is local and explicit. It never clears grant revocation,

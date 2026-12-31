@@ -27,7 +27,8 @@ type artifactReference struct {
 
 // Private handoff is opt-in for bounded persistent sessions, and never
 // publishes the raw stdout/tail. Task and grant limits bound retained bytes
-// (at most 32 MiB per grant, 1 GiB per 32-grant supervisor).
+// (at most 32 MiB per grant). Finished grants keep theirs, so the total of a
+// supervisor grows with its retained history.
 func validateArtifactCatalog(p Policy) error {
 	links := 0
 	for _, s := range p.Profiles {

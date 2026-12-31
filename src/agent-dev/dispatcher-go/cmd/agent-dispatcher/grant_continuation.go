@@ -150,7 +150,7 @@ func renewGrantContinuing(root, source string, expires time.Time, tasks int, aft
 	if err != nil {
 		return empty, "", err
 	}
-	lock, err := lockNamedState(root, "inventory.lock")
+	lock, err := lockInventoryWait(root)
 	if err != nil {
 		return empty, "", err
 	}
@@ -173,7 +173,7 @@ func renewGrantContinuing(root, source string, expires time.Time, tasks int, aft
 	if approve != plan.ApprovalSHA {
 		return plan, "", errors.New("renewal approval digest mismatch; preview again")
 	}
-	id, err := enrollGrantLocked(root, i, p)
+	id, err := enrollGrantLocked(root, i, grants, p)
 	return plan, id, err
 }
 

@@ -69,7 +69,11 @@ func summaryNextAction(action string) string {
 	case "START_SUPERVISOR":
 		return "Start the supervisor to accept authorized tasks."
 	case "GRANT_CAPACITY_REACHED":
-		return "Review retained grants. Keep the history intact."
+		return "No grant can be added now. Review the grant counts below. Keep the history intact."
+	case "REVIEW_STATE_INTEGRITY":
+		return "Review the state problems below. Nothing runs until they are resolved; do not delete history."
+	case "CHECK_INVENTORY_LOCK":
+		return "Check which local dispatcher command keeps the inventory lock. grant-revoke needs it; supervisor-stop does not."
 	case "ADD_OR_RENEW_GRANT":
 		return "Authorize or renew a grant only when more work is needed."
 	default:
@@ -191,6 +195,10 @@ func summaryHeadline(action string) (string, string) {
 		return "Recovery needs review", "33"
 	case "GRANT_CAPACITY_REACHED":
 		return "Grant capacity reached", "33"
+	case "REVIEW_STATE_INTEGRITY":
+		return "Retained state needs review", "31"
+	case "CHECK_INVENTORY_LOCK":
+		return "Inventory lock unavailable", "33"
 	case "INSPECT_LOCK_AND_LIFECYCLE":
 		return "Supervisor state unclear", "33"
 	default:
@@ -276,8 +284,15 @@ func writeSupervisorSummary(out io.Writer, report map[string]any, styled, detail
 	if report["lock"] != "idle" {
 		lock = "held or unavailable"
 	}
-	if action == "GRANT_CAPACITY_REACHED" {
-		fmt.Fprintf(&b, "  Retained grant capacity: %d/%d remaining\n", report["grant_slots_remaining"], report["grant_capacity"])
+	if issues, ok := report["state_issues"].([]inventoryIssue); ok {
+		// Many grants can share one cause; the JSON lists them all.
+		const shown = 5
+		for _, issue := range issues[:min(shown, len(issues))] {
+			fmt.Fprintf(&b, "  %s %s\n", accent("31", "Problem:"), issue.Error())
+		}
+		if more := len(issues) - shown; more > 0 {
+			fmt.Fprintf(&b, "  %s more; see --json\n", plural(more, "problem"))
+		}
 	}
 	if report["stopped"] == true && action != "VERIFY_STOP_COMPLETION" {
 		fmt.Fprintln(&b, accent("33", "  Stop requested"))
@@ -377,6 +392,8 @@ func writeSupervisorSummary(out io.Writer, report map[string]any, styled, detail
 		sort.Strings(other)
 		fmt.Fprintf(&b, "\n  Other grants  %s\n", strings.Join(other, "  |  "))
 	}
+	fmt.Fprintf(&b, "\n  Grant slots   %d of %d active  |  %d retained as history (limit %d)\n",
+		report["active_grants"], report["grant_capacity"], report["retained_grants"], report["retained_grant_capacity"])
 	fmt.Fprintf(&b, "\n%s  %s  |  lock %s  |  see --json\n", accent("2", "Local snapshot only"), phase, lock)
 	_, err := io.WriteString(out, b.String())
 	return err

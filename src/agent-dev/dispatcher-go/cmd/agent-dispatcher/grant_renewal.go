@@ -26,6 +26,7 @@ type grantRenewalPlan struct {
 	MaxTasks         int               `json:"max_tasks"`
 	After            int64             `json:"after_comment_id"`
 	SlotsRemaining   int               `json:"grant_slots_remaining"`
+	Retained         int               `json:"retained_grants"`
 	ApprovalSHA      string            `json:"approval_sha256"`
 	DynamicWorkItems *DynamicWorkItems `json:"dynamic_work_items,omitempty"`
 	SourceNamespace  string            `json:"source_namespace,omitempty"`
@@ -63,8 +64,11 @@ func planGrantRenewalSelected(root string, i grantInventory, grants []retainedGr
 	if !grantIDRE.MatchString(source) || !time.Now().Before(expires) || tasks < 1 || tasks > 32 || after < 0 {
 		return plan, p, errors.New("explicit future expiry, 1–32 tasks and source grant required")
 	}
-	if supervisorStopped(root) || len(grants) >= maxGrants {
-		return plan, p, errors.New("supervisor stopped or grant capacity exhausted")
+	if supervisorStopped(root) {
+		return plan, p, errors.New("supervisor stopped; owner recovery required")
+	}
+	if err := enrollmentCapacity(grants, time.Now()); err != nil {
+		return plan, p, err
 	}
 	if _, err := grantHistory(grants, ""); err != nil {
 		return plan, p, err
@@ -148,7 +152,7 @@ func planGrantRenewalSelected(root string, i grantInventory, grants []retainedGr
 		SourceGrant: source, SourcePolicySHA: old.Journal.PolicySHA, SourceJournalSHA: journalSHA,
 		Repo: p.Repo, Issue: p.Issue, ApprovedHeads: p.ApprovedHeads, ApprovedBranches: p.ApprovedBranches,
 		ProfileNames: profileNames(p), Expires: p.Expires, MaxTasks: p.MaxTasks, After: p.After,
-		SlotsRemaining: maxGrants - len(grants), ApprovalSHA: digest(binding),
+		SlotsRemaining: grantSlotsLeft(grants, time.Now()), Retained: len(grants), ApprovalSHA: digest(binding),
 		DynamicWorkItems: p.DynamicWorkItems, SourceNamespace: dynamicNamespace(old.Policy),
 		ContinuedPRs: continued,
 	}
@@ -157,7 +161,7 @@ func planGrantRenewalSelected(root string, i grantInventory, grants []retainedGr
 
 func renewGrant(root, source string, expires time.Time, tasks int, after int64, approve string) (grantRenewalPlan, string, error) {
 	var plan grantRenewalPlan
-	lock, err := lockNamedState(root, "inventory.lock")
+	lock, err := lockInventoryWait(root)
 	if err != nil {
 		return plan, "", err
 	}
@@ -173,7 +177,7 @@ func renewGrant(root, source string, expires time.Time, tasks int, after int64, 
 	if approve != plan.ApprovalSHA {
 		return plan, "", errors.New("renewal approval digest mismatch; preview again")
 	}
-	id, err := enrollGrantLocked(root, i, p)
+	id, err := enrollGrantLocked(root, i, grants, p)
 	return plan, id, err
 }
 

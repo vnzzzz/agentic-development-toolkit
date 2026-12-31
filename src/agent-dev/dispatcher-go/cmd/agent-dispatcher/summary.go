@@ -392,13 +392,14 @@ func writeSupervisorSummary(out io.Writer, report map[string]any, styled, detail
 		sort.Strings(other)
 		fmt.Fprintf(&b, "\n  Other grants  %s\n", strings.Join(other, "  |  "))
 	}
-	fmt.Fprintf(&b, "\n  Grant slots   %d of %d active  |  %d retained as history (limit %d)\n",
+	// Always shown, so no blank lines around it: the view must stay concise.
+	fmt.Fprintf(&b, "  Grant slots   %d of %d active  |  %d retained as history (limit %d)\n",
 		report["active_grants"], report["grant_capacity"], report["retained_grants"], report["retained_grant_capacity"])
 	// Free slots alone would suggest more than a nearly full history can take.
 	if room, slots := report["enrollable_grants"].(int), report["grant_slots_remaining"].(int); room < slots {
 		fmt.Fprintf(&b, "  New grants    %d can still be added; the history limit is lower than the %d free slots\n", room, slots)
 	}
-	fmt.Fprintf(&b, "\n%s  %s  |  lock %s  |  see --json\n", accent("2", "Local snapshot only"), phase, lock)
+	fmt.Fprintf(&b, "%s  %s  |  lock %s  |  see --json\n", accent("2", "Local snapshot only"), phase, lock)
 	_, err := io.WriteString(out, b.String())
 	return err
 }

@@ -67,7 +67,7 @@ func notifyTaskFinished(ctx context.Context, dir string, p Policy, api remote, r
 			return
 		}
 		content := "hooray"
-		if m.ExitCode != nil && *m.ExitCode != 0 {
+		if (m.ExitCode != nil && *m.ExitCode != 0) || m.Outcome == "DEVELOPMENT_VERIFICATION_FAILED" {
 			content = "confused"
 		}
 		notifyTaskReaction(ctx, dir, p, api, r.CommentID, content)

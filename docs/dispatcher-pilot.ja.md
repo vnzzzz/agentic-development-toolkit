@@ -45,7 +45,7 @@ managed supervisor（Feature 2.2.0以降）では、同じv3 task metadataに `g
 | `goal-readonly`（既定） | Claude の非対話 print リクエスト、Read のみ、Goal ループなし | 120秒 |
 | `goal-validation` | 通常の制限付きprint、Read/Glob/Grepとlocal literal許可rule付きBash | `max_seconds` 1〜14400、`validation_commands` 1〜32 |
 
-両profileでexact origin/HEAD、tracked/index差分・untracked pathを確認するが、ignored scratch・既存untracked内容は対象外。validationはEdit/Writeなし、許可validation commandをwrapperやredirectなしで個別実行する。Bashを公開する場合、Claude Codeは`dontAsk`でも組込み読み取り系commandを自動許可する。`--allowedTools`は排他的なshell command allowlistではない。Read/Glob/Grepを優先し、組込み読み取りはtask worktree内に限定するようagentへ指示するがOSによる強制ではない。[Claude Code read-only commands](https://code.claude.com/docs/en/permissions#read-only-commands)参照。信頼済み設定とvalidation commandが呼び出すcodeも信頼境界に含む。agent選択のshell呼出なしで固定commandを実行する場合は`command` profileを用いる。CLIのuser/project/managed設定・hookの実効監査は別途必要。readonlyはvalidation command不可。時間上限は明示local設定で変更可能。turn数は証跡として記録し、Dispatcherで制限しない。permission denialは `UNCERTAIN` / `PERMISSION_DENIED` と記録し、先行副作用なしとは見なさない。localの診断は[権限拒否を診断する](dispatcher-lifecycle.ja.md#権限拒否を診断する)、確認付きの復旧は[権限拒否から復旧する](dispatcher-lifecycle.ja.md#権限拒否から復旧する)を参照。結果投稿・自動再試行なし。
+両profileでexact origin/HEAD、tracked/index差分・untracked pathを確認するが、ignored scratch・既存untracked内容は対象外。validationはEdit/Writeなし、許可validation commandをwrapperやredirectなしで個別実行する。Bashを公開する場合、Claude Codeは`dontAsk`でも組込み読み取り系commandを自動許可する。`--allowedTools`は排他的なshell command allowlistではない。Read/Glob/Grepを優先し、組込み読み取りはtask worktree内に限定するようagentへ指示するがOSによる強制ではない。[Claude Code read-only commands](https://code.claude.com/docs/en/permissions#read-only-commands)参照。信頼済み設定とvalidation commandが呼び出すcodeも信頼境界に含む。agent選択のshell呼出なしで固定commandを実行する場合は`command` profileを用いる。CLIのuser/project/managed設定・hookの実効監査は別途必要。readonlyはvalidation command不可。時間上限は明示local設定で変更可能。turn数は証跡として記録し、Dispatcherで制限しない。permission denialは `UNCERTAIN` / `PERMISSION_DENIED` と記録し、先行副作用なしとは見なさない。localの診断は[権限拒否を診断する](dispatcher-lifecycle.ja.md#権限拒否を診断する)、確認付きの復旧は[権限拒否から復旧する](dispatcher-lifecycle.ja.md#権限拒否から復旧する)を参照。結果投稿・自動再試行なし。拒否の後に完了できるのは[候補の検証](#採用前に候補を検証するopt-in)を設定したprofileだけで、そこに示す条件を満たす場合に限る。
 
 ## Operator workflow
 
@@ -97,7 +97,7 @@ Execute the locally authorized fixed command. No remote arguments.
 
 ### タスクコメントのリアクション
 
-受理済みtaskへの `eyes` は永続reserve、`rocket` は起動試行直前、`hooray` は結果公開確認（受入ではない）、`confused` は非zero終了または不明失敗を表す。リアクションは補助情報で、欠落しても承認・再実行の根拠にはならず、未受理commentには付与しない。期限付きbest effort書込で再試行せず、GET-only照合中・STOP/期限後は書き込まない。所要時間は期限に含む。journalと検証済み結果を正本とする。
+受理済みtaskへの `eyes` は永続reserve、`rocket` は起動試行直前、`hooray` は結果公開確認（受入ではない）、`confused` は非zero終了、候補の検証不合格、または不明失敗を表す。リアクションは補助情報で、欠落しても承認・再実行の根拠にはならず、未受理commentには付与しない。期限付きbest effort書込で再試行せず、GET-only照合中・STOP/期限後は書き込まない。所要時間は期限に含む。journalと検証済み結果を正本とする。
 
 ### 稼働状態付き限定session
 
@@ -172,6 +172,52 @@ CLI正常完了後、Dispatcherが観測したtracked/untracked変更をlocal sc
 `DEVELOPMENT_READY` はcandidate SHA/tree/ref/diff digest/file件数をresultに含み、raw sourceやremote output SHAではない。`DEVELOPMENT_NO_CHANGE` はcandidateなし。受入判定ではない。capture失敗は不明として後続停止。既定captureはlocal-onlyでPR作成・patch伝送・新GitHub権限なし。下記の明示承認 `pr_publication` のみexact candidateの限定pushを許可し、それ以外はOwner明示のlocal確認/転送とする。release前に実agent/edit permission・candidate整合・resourceをconsumerで検証する。
 
 candidate captureは特殊index flag・intent-to-addを拒否し、clean filter適用後の実stage blob type/sizeを検査、既存symbolic candidate refを拒否して非dereferenceで保持する。candidate namespaceに外部同時ref writerがいない前提であり、悪意ある同一UID processからの隔離ではない。
+
+### 採用前に候補を検証する（opt-in）
+
+2.16.0の後（未公開）で利用できます。Claudeのdevelopment profileに、Dispatcher自身が候補ごとに実行するlocalの `command` profileを1つ指定できます。編集と検証が分かれ、agentが使えるのはRead・Glob・Grep・Edit・Writeだけになります。shellはなく、commandの選択・変更・起動もできません。[setup](dispatcher-lifecycle.ja.md#検証付きの開発)で設定できます。
+
+```json
+"develop": {"mode": "goal-development", "write_paths": ["src/"],
+            "verify_profile": "check", "verify_paths": ["Makefile", "ci/"]},
+"check": {"mode": "command", "argv": ["/usr/bin/make", "validate"]}
+```
+
+| 項目 | 規則 |
+| --- | --- |
+| `verify_profile` | variantとartifactを使わない既存の `command` profile。`validation_commands` とは併用できず、Codexでは使えない |
+| `verify_paths` | 必須。検証を定義するrepository内のfileまたはdirectoryを1〜64件。`write_paths` とは、どちらがどちらを含む形でも重複できない |
+
+**実行内容。** 候補の取得後、Dispatcherは候補commitを新しいworktree `verify-<task_id>` にcheckoutし、承認済みのargvをshellなしで1回実行します。agentと検証はtaskの時間予算を共有し、検証側の `max_seconds` でさらに短くできます。実行前に、検証定義のpathがすべてcommit済みの通常fileで、入力commitと候補commitで同一であることを確認します。実行ファイルと、fileを指す絶対pathの引数は、agentの起動前・検証の直前・検証後で内容が同じでなければなりません。
+
+| 結果 | 状態 | 扱い |
+| --- | --- | --- |
+| 終了code 0、checkoutの変更なし | `PASSED` | `DEVELOPMENT_READY`。既存のscanと公開条件を適用する |
+| 終了codeが0以外 | `FAILED` | `DEVELOPMENT_VERIFICATION_FAILED` |
+| 正常終了したが、checkoutのtrackedまたはuntracked fileが変わった | `INPUT_CHANGED` | 終了code 0でも `DEVELOPMENT_VERIFICATION_FAILED`。Gitが無視するfileは対象外 |
+| 実行せず。検証定義のpath、または検証側の `source_path` がない、または通常のfile・directoryでない | `DEFINITION_UNAVAILABLE` | `DEVELOPMENT_VERIFICATION_FAILED` |
+| timeout、signal、processの残存、出力超過、command fileの変更、task worktree・候補・HEADの変更 | なし | `UNCERTAIN`。すべての受付を止める |
+
+`DEVELOPMENT_VERIFICATION_FAILED` は確定した結果です。pushも再実行もせず、結果だけを投稿します。候補refと2つのworktreeはlocalに残り、taskが使った予算は戻りません。後続のtaskと自動発行は続きます。結果に含めるのは、状態、終了code、argvと検証定義のdigest、検証側が `diagnostic_stdout` を設定していれば固定形式の診断です。command、その出力、検証定義のpathは公開しません。
+
+**拒否された要求。** `verify_profile` を持つprofileでは、権限拒否だけを理由に停止しなくなります。影響が限定されていると扱うのは、CLIのevent streamで次をすべて確認できた場合だけです。それ以外は従来どおり `UNCERTAIN` / `PERMISSION_DENIED` です。
+
+- CLIが終了code 0で終わり、想定どおりのtool構成を報告し、正常な成功の結果eventで終わっている。
+- すべてのtool要求に応答がちょうど1つある。拒否された各要求は、IDとtool名が一致する要求に対応し、その応答がerrorである。
+- 実行された要求はRead・Glob・Grep・Edit・Writeだけである。EditとWriteのpathは、task worktreeと `write_paths` の中にあり、途中にsymlinkがない。
+- hookのeventも、Dispatcherが知らない種類のeventや内容もない。
+- 通常の規則で候補を取得できた。
+
+toolの分類、終了code、agentの自己申告だけでは判断しません。拒否は、分類ごとの件数としてjournalと結果に残します。agentの報告本文は、拒否された入力を引用している可能性があるため、固定文に置き換えます。候補を採用するのは検証に合格した場合だけです。変更がなければ `DEVELOPMENT_NO_CHANGE` になります。
+
+**証明の限界。**
+
+- event streamはCLI自身の報告であり、OSによる観測ではありません。受け入れるevent形式は合成streamで試験したもので、実際のCLIではまだ確認していません。未知の形式は受け入れず、停止します。
+- OS sandboxはありません。承認済みcommandはDispatcherと同じuser権限で動きます。通信や切り離されたprocessなど、検証用checkout・task worktree・候補の外への影響は検出しません。候補のcodeを実行させてよいcommandだけを承認してください。
+- 保護するのは宣言したpathだけです。検証定義が、testなど `write_paths` 内のfileを読み込む、または実行する場合、agentはそのfileを変更できます。結果を左右するfileをすべて宣言し、差分を確認してください。
+- 検証の合格は、このcommandがこのcommitで終了code 0を返したことを示します。受入ではありません。
+
+旧versionの実行ファイルは、これらの項目を含むpolicy・journal・結果を拒否します。利用後はdowngradeしないでください。既存のgrantのpolicyは変わらず、古い `UNCERTAIN` recordの扱いも変わりません。
 
 ### 既存PRへの継続作業（opt-in）
 

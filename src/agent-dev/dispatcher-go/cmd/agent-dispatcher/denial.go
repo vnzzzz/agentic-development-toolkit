@@ -1,6 +1,10 @@
 package main
 
-import "strings"
+import (
+	"fmt"
+	"reflect"
+	"strings"
+)
 
 // Fixed classes of denied tool requests. Never persist a tool name, input,
 // command, path, diff or the CLI's own denial text: only these classes and
@@ -74,6 +78,16 @@ func claudeDenial(entries []any) *permissionDenialError {
 	return &permissionDenialError{PermissionDenial{Total: len(entries), Tools: tools}}
 }
 
+func (d PermissionDenial) markdown(language string) string {
+	var classes []string
+	for _, class := range denialClasses {
+		if n := d.Tools[class]; n > 0 {
+			classes = append(classes, fmt.Sprintf("%s %d", class, n))
+		}
+	}
+	return fmt.Sprintf(tr(language, "| Denied requests, not run | %d (%s) |\n", "| 実行前に拒否された要求 | %d（%s） |\n"), d.Total, strings.Join(classes, ", "))
+}
+
 func validDenialClass(class string) bool {
 	for _, known := range denialClasses {
 		if class == known {
@@ -84,13 +98,25 @@ func validDenialClass(class string) bool {
 }
 
 // Older journals have no evidence, which stays valid and means "not recorded".
+// A completed record keeps the denial only when its result reports the same one.
 func validPermissionDenial(r Record) bool {
 	d := r.PermissionDenial
 	if d == nil {
 		return true
 	}
-	if r.State != "UNCERTAIN" || r.Outcome != "PERMISSION_DENIED" || d.Total < 1 ||
-		(d.BaseSHA != "" && !shaRE.MatchString(d.BaseSHA)) {
+	if !d.valid() {
+		return false
+	}
+	if completedOutcome(r.Outcome) {
+		m, err := parseResultMetadata(r.Body)
+		return err == nil && r.State != "UNCERTAIN" && reflect.DeepEqual(m.PermissionDenial, d)
+	}
+	return r.State == "UNCERTAIN" && (r.Outcome == "PERMISSION_DENIED" ||
+		r.Outcome == "EXECUTION_UNCERTAIN" || r.Outcome == "SECRET_SCAN_BLOCKED")
+}
+
+func (d PermissionDenial) valid() bool {
+	if d.Total < 1 || (d.BaseSHA != "" && !shaRE.MatchString(d.BaseSHA)) {
 		return false
 	}
 	sum := 0

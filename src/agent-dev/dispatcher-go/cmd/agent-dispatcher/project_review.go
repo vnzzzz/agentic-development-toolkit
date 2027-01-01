@@ -33,10 +33,15 @@ func runProjectSteps(command string, in io.Reader, out io.Writer, step func(stri
 	if err != nil {
 		return err
 	}
+	verification, err := verificationReview(c.Scope)
+	if err != nil {
+		return err
+	}
 	var prompt strings.Builder
 	fmt.Fprintf(&prompt, "\n%s  Issue #%d  |  coordinator %d\n", c.Scope.Repo, c.Scope.Issue, c.Scope.Author)
 	fmt.Fprintf(&prompt, "State     %q\nProfiles  %s\n", c.Root, strings.Join(profileNames(c.Scope), ", "))
 	prompt.WriteString(commands)
+	prompt.WriteString(verification)
 	question, legacy := "Save this configuration?", "save"
 	if command == "authorize" {
 		tasks, ok := plan["max_tasks"].(int)

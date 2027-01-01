@@ -90,6 +90,10 @@ func validateAdvanceRecord(p Policy, r Record) error {
 		body.Advance == nil || *body.Advance != *a {
 		return errors.New("PR advance result binding mismatch")
 	}
+	if name := p.Profiles[body.Profile].VerifyProfile; name != "" &&
+		(body.Verification == nil || body.Verification.Profile != name || body.Verification.State != verifyPassed) {
+		return errors.New("PR advance without the authorized verification")
+	}
 	return nil
 }
 

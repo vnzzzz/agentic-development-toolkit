@@ -31,6 +31,10 @@ type ExecutionProfile struct {
 	CodexExecutable        string              `json:"codex_executable,omitempty"`
 	CodexHome              string              `json:"codex_home,omitempty"`
 	WritePaths             []string            `json:"write_paths,omitempty"`
+	// The command profile the Dispatcher runs on each candidate, and the
+	// repository paths defining it, which no write path may reach.
+	VerifyProfile string   `json:"verify_profile,omitempty"`
+	VerifyPaths   []string `json:"verify_paths,omitempty"`
 }
 
 var profileNameRE = regexp.MustCompile("^[a-z][a-z0-9-]{0,63}$")
@@ -156,6 +160,9 @@ func validateCatalogShape(p Policy) error {
 		if s.Agent != "" && s.Agent != "claude" && s.Agent != "codex" {
 			return errors.New("unknown local agent")
 		}
+		if err := validateVerification(p, s); err != nil {
+			return err
+		}
 		if err := validateCommandVariants(s); err != nil {
 			return err
 		}
@@ -240,6 +247,18 @@ func profileEnv(workspace, source string) ([]string, error) {
 	return append(env, "PYTHONPATH="+path), nil
 }
 
+// A fixed command does not need either agent's configuration. Keep the
+// existing trusted-command boundary; this is not an OS sandbox.
+func fixedCommandEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, v := range env {
+		if !strings.HasPrefix(v, "CLAUDE_CONFIG_DIR=") && !strings.HasPrefix(v, "CODEX_HOME=") {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 func executeCommand(ctx context.Context, p Policy, t Task, s ExecutionProfile, env []string) (Terminal, error) {
 	argv, err := selectedCommandArgv(s, t.CommandVariant)
 	if err != nil || t.Prompt != commandPrompt(t) || !validArtifactSelection(s, t) ||
@@ -250,16 +269,8 @@ func executeCommand(ctx context.Context, p Policy, t Task, s ExecutionProfile, e
 	if err != nil {
 		return Terminal{}, err
 	}
-	// A fixed command does not need either agent's configuration. Keep the
-	// existing trusted-command boundary; this is not an OS sandbox.
-	commandEnv := make([]string, 0, len(env))
-	for _, v := range env {
-		if !strings.HasPrefix(v, "CLAUDE_CONFIG_DIR=") && !strings.HasPrefix(v, "CODEX_HOME=") {
-			commandEnv = append(commandEnv, v)
-		}
-	}
 	data, code, err := runCommandExit(ctx, workerTimeout(ctx, p, t), 16<<20,
-		p.Workspace, commandEnv, stdin, argv[0], argv[1:]...)
+		p.Workspace, fixedCommandEnv(env), stdin, argv[0], argv[1:]...)
 	if err != nil {
 		return Terminal{}, err
 	}
@@ -308,7 +319,8 @@ func executeCommand(ctx context.Context, p Policy, t Task, s ExecutionProfile, e
 
 func completedOutcome(outcome string) bool {
 	return outcome == "GOAL_CLI_OK" || outcome == "COMMAND_EXITED" ||
-		outcome == "DEVELOPMENT_READY" || outcome == "DEVELOPMENT_NO_CHANGE"
+		outcome == "DEVELOPMENT_READY" || outcome == "DEVELOPMENT_NO_CHANGE" ||
+		outcome == "DEVELOPMENT_VERIFICATION_FAILED"
 }
 
 func policyProfile(p Policy) string {

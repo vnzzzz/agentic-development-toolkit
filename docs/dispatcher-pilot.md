@@ -45,7 +45,7 @@ For the managed supervisor (Feature 2.2.0 and later), the same v3 task metadata 
 | `goal-readonly` (default) | Claude noninteractive print request, Read only, no Goal loop | 120 seconds |
 | `goal-validation` | Normal bounded print, Read/Glob/Grep and Bash with locally authored literal allow rules | `max_seconds` 1–14400, `validation_commands` 1–32 |
 
-Both check exact origin/HEAD and tracked/index changes/untracked paths, not ignored scratch or contents of pre-existing untracked files. Validation has no Edit/Write tools; execute approved validation commands separately, without shell wrappers or redirects. If Bash is exposed, Claude Code also auto-approves its built-in read-only commands even in `dontAsk` mode; `--allowedTools` is not an exclusive shell-command allowlist. Prefer Read/Glob/Grep and restrict native read-only inspection to the task worktree as agent guidance, not OS enforcement. See [Claude Code read-only commands](https://code.claude.com/docs/en/permissions#read-only-commands). Trusted settings and code invoked by validation commands remain part of the boundary. For a fixed command without agent-selected shell calls, use the `command` profile. Effective CLI user/project/managed settings and hooks still need review. Read-only cannot specify validation commands; explicit local time bounds are supported; turns are recorded as evidence, not capped by Dispatcher. A permission denial is recorded as `UNCERTAIN` / `PERMISSION_DENIED`, not proof of no prior side effects; [Diagnose a permission denial](dispatcher-lifecycle.md#diagnose-a-permission-denial) describes its local diagnosis and [Recover from a permission denial](dispatcher-lifecycle.md#recover-from-a-permission-denial) the reviewed recovery. No result publication or automatic retry.
+Both check exact origin/HEAD and tracked/index changes/untracked paths, not ignored scratch or contents of pre-existing untracked files. Validation has no Edit/Write tools; execute approved validation commands separately, without shell wrappers or redirects. If Bash is exposed, Claude Code also auto-approves its built-in read-only commands even in `dontAsk` mode; `--allowedTools` is not an exclusive shell-command allowlist. Prefer Read/Glob/Grep and restrict native read-only inspection to the task worktree as agent guidance, not OS enforcement. See [Claude Code read-only commands](https://code.claude.com/docs/en/permissions#read-only-commands). Trusted settings and code invoked by validation commands remain part of the boundary. For a fixed command without agent-selected shell calls, use the `command` profile. Effective CLI user/project/managed settings and hooks still need review. Read-only cannot specify validation commands; explicit local time bounds are supported; turns are recorded as evidence, not capped by Dispatcher. A permission denial is recorded as `UNCERTAIN` / `PERMISSION_DENIED`, not proof of no prior side effects; [Diagnose a permission denial](dispatcher-lifecycle.md#diagnose-a-permission-denial) describes its local diagnosis and [Recover from a permission denial](dispatcher-lifecycle.md#recover-from-a-permission-denial) the reviewed recovery. No result publication or automatic retry. Only a profile with [candidate verification](#verify-each-candidate-before-adoption-opt-in) can finish after a denial, under the conditions listed there.
 
 ## Operator workflow
 
@@ -68,7 +68,7 @@ Alternatively set `approved_branches` (1–32 exact branch names or slash-termin
 
 ### Task comment reactions
 
-For an admitted task, `eyes` means durable reservation, `rocket` means launch is about to be attempted, `hooray` means verified result publication (not acceptance), and `confused` means a nonzero exit or unresolved failure. Reactions are advisory, may be missing, never authorize or replay work, and do not appear for unadmitted comments. They are bounded best-effort writes without retry, not permitted during GET-only reconciliation or after STOP/expiry; their latency counts against deadlines. The journal and verified result remain authoritative.
+For an admitted task, `eyes` means durable reservation, `rocket` means launch is about to be attempted, `hooray` means verified result publication (not acceptance), and `confused` means a nonzero exit, a failed candidate verification or an unresolved failure. Reactions are advisory, may be missing, never authorize or replay work, and do not appear for unadmitted comments. They are bounded best-effort writes without retry, not permitted during GET-only reconciliation or after STOP/expiry; their latency counts against deadlines. The journal and verified result remain authoritative.
 
 ### Local execution catalog
 
@@ -172,6 +172,52 @@ After successful CLI completion the Dispatcher checks observed tracked/untracked
 `DEVELOPMENT_READY` includes candidate SHA/tree/ref/diff digest/file count in the result, not raw source or a remote output SHA. `DEVELOPMENT_NO_CHANGE` has no candidate. Neither means acceptance. A failed capture is uncertain and blocks subsequent work. Default capture is local-only, with no PR creation, patch transmission or new GitHub permissions. Only explicitly authorized `pr_publication` below permits bounded push of the exact candidate; otherwise use explicit Owner-controlled local review/transfer. Actual agent/edit permission, candidate integrity and resource usage require consumer validation before release.
 
 Candidate capture rejects nonordinary index flags and intent-to-add, checks actual staged blob types and sizes after clean filters, and rejects existing symbolic candidate refs with non-dereferencing retention. The candidate namespace must not have concurrent external ref writers; this is not isolation from malicious same-UID processes.
+
+### Verify each candidate before adoption (opt-in)
+
+Available after 2.16.0 (not yet released). A Claude development profile can name one local `command` profile that the Dispatcher itself runs on every candidate. Editing and verification are then separate: the agent has Read, Glob, Grep, Edit and Write but no shell, and it cannot choose, change or trigger the command. [Setup](dispatcher-lifecycle.md#verified-development) has an option for this.
+
+```json
+"develop": {"mode": "goal-development", "write_paths": ["src/"],
+            "verify_profile": "check", "verify_paths": ["Makefile", "ci/"]},
+"check": {"mode": "command", "argv": ["/usr/bin/make", "validate"]}
+```
+
+| Field | Rule |
+| --- | --- |
+| `verify_profile` | An existing `command` profile without variants or artifacts. Cannot be combined with `validation_commands`, and not available for Codex |
+| `verify_paths` | Required. 1–64 repository files or directories that define the verification. They must not overlap `write_paths` in either direction |
+
+**What runs.** After capture, the Dispatcher checks out the candidate commit in a new worktree, `verify-<task_id>`, and runs the approved argv there once, without a shell. Agent and verification share the task's time budget; `max_seconds` of the check narrows it further. Before the run, every definition path must consist of ordinary committed files and be identical in the input and candidate commits. The executable, and every argument that is an absolute path to a file, must have the same content before the agent starts, before the run and after it.
+
+| Result | State | Effect |
+| --- | --- | --- |
+| Exit 0, checkout unchanged | `PASSED` | `DEVELOPMENT_READY`; the existing scan and publication conditions apply |
+| Nonzero exit | `FAILED` | `DEVELOPMENT_VERIFICATION_FAILED` |
+| Normal exit, but tracked or untracked files of the checkout changed | `INPUT_CHANGED` | `DEVELOPMENT_VERIFICATION_FAILED`, even with exit 0. Files ignored by Git do not count |
+| Not run: a definition path or the check's `source_path` is missing or not ordinary | `DEFINITION_UNAVAILABLE` | `DEVELOPMENT_VERIFICATION_FAILED` |
+| Timeout, signal, leftover process, output overflow, changed command file, or a changed task worktree, candidate or HEAD | none | `UNCERTAIN`; blocks all admission |
+
+`DEVELOPMENT_VERIFICATION_FAILED` is final. Nothing is pushed and nothing is rerun; only the result is posted. The candidate ref and both worktrees stay on the local machine, and the task keeps its slot in the budget. Later tasks and automatic grants continue. The result contains the state, exit code and digests of the argv and the definition, plus the fixed diagnostic if the check sets `diagnostic_stdout`. The command, its output and the definition paths are not published.
+
+**Denied requests.** In a profile with `verify_profile`, a permission denial no longer blocks by itself. It is treated as limited only if all of the following hold in the CLI's event stream; otherwise the task is `UNCERTAIN` / `PERMISSION_DENIED` as before.
+
+- The CLI exited 0, reported the expected tool set and ended with a normal, successful result event.
+- Every tool request has exactly one answer, and every denied request is matched by ID and tool name to a request answered with an error.
+- Every request that ran was Read, Glob, Grep, Edit or Write, and each Edit or Write names a path inside the task worktree and `write_paths`, with no symlink on the way.
+- There is no hook event and no event or content type the Dispatcher does not know.
+- The candidate could be captured under the ordinary rules.
+
+The tool class, the exit code or the agent's own report is never enough. The denial stays in the journal and the result as counts per class. The agent's report is replaced with a fixed sentence, because it could quote the denied input. The candidate is adopted only if its verification passed; without a change the outcome is `DEVELOPMENT_NO_CHANGE`.
+
+**Limits of proof.**
+
+- The event stream is the CLI's own report, not an observation by the operating system. The accepted event shapes are tested with synthetic streams, not yet against a live CLI. An unknown shape blocks instead of being accepted.
+- There is no OS sandbox. The approved command runs with the Dispatcher's user rights. Effects outside its checkout, the task worktree and the candidate, such as network access or a detached process, are not detected. Approve only commands you trust with candidate code.
+- Only declared paths are protected. If the definition includes or runs files under `write_paths`, such as tests, the agent can change those. Declare every file that decides the result, and review the diff.
+- A passed verification means that this command exited 0 on this commit. It is not acceptance.
+
+Older executables reject a policy, journal or result with these fields; do not downgrade after using them. An existing grant keeps its policy, and an old `UNCERTAIN` record is not reinterpreted.
 
 ### Continue an existing PR (opt-in)
 

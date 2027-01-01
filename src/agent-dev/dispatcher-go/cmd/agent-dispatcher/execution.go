@@ -19,6 +19,9 @@ type Terminal struct {
 	Candidate         *Candidate          `json:"-"`
 	artifactStdout    *[]byte             `json:"-"`
 	artifactFile      *artifactDescriptor `json:"-"`
+	// Set only when every denied request is known not to have run.
+	denial       *PermissionDenial
+	verification *candidateVerification
 }
 
 func execute(ctx context.Context, p Policy, t Task) (Terminal, error) {
@@ -34,6 +37,16 @@ func execute(ctx context.Context, p Policy, t Task) (Terminal, error) {
 	if err != nil {
 		return Terminal{}, err
 	}
+	var commandFiles string
+	if spec.VerifyProfile != "" {
+		_, argv, err := verificationCommand(p, spec)
+		if err != nil {
+			return Terminal{}, err
+		}
+		if commandFiles, err = commandFileDigest(argv); err != nil {
+			return Terminal{}, err
+		}
+	}
 	var result Terminal
 	if spec.Mode == "command" {
 		result, err = executeCommand(ctx, p, t, spec, env)
@@ -45,16 +58,30 @@ func execute(ctx context.Context, p Policy, t Task) (Terminal, error) {
 	if err != nil {
 		return Terminal{}, err
 	}
+	// Without a captured candidate a denial is again an ordinary denied task.
+	uncaptured := func(err error) (Terminal, error) {
+		if result.denial != nil {
+			return Terminal{}, &permissionDenialError{*result.denial}
+		}
+		return Terminal{}, err
+	}
 	after, signatureAfter, err := workspaceState(ctx, p)
 	if err != nil || before != after {
-		return Terminal{}, errors.New("workspace drift")
+		return uncaptured(errors.New("workspace drift"))
 	}
 	if spec.Mode == "goal-development" {
 		candidate, err := buildCandidate(ctx, p, t, spec.WritePaths)
 		if err != nil {
-			return Terminal{}, err
+			return uncaptured(err)
 		}
 		result.Candidate = &candidate
+		if spec.VerifyProfile != "" && candidate.SHA != "" {
+			v, err := verifyCandidate(ctx, p, t, spec, candidate, commandFiles)
+			if err != nil {
+				return Terminal{denial: result.denial}, err
+			}
+			result.verification = &v
+		}
 	} else if signature != signatureAfter {
 		return Terminal{}, errors.New("workspace drift")
 	}

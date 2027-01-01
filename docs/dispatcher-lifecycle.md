@@ -64,6 +64,7 @@ For initial managed setup, `policy-example supervisor` prints an intentionally e
 | Permission-denial diagnosis in `summary` / `supervisor-status`, and `summary --details` ([Diagnose a permission denial](#diagnose-a-permission-denial)) | After 2.13.0 (not yet released) |
 | `recover`: retire a permission-denied grant and recover the supervisor in one reviewed interaction ([Recover from a permission denial](#recover-from-a-permission-denial)) | After 2.13.0 (not yet released) |
 | Short `[y/N]` confirmation in `setup --interactive` and `authorize --interactive`, answered the same way as `recover` | After 2.13.0 (not yet released) |
+| `setup --verify-path`: candidate verification by the Dispatcher, and completion after a limited permission denial ([Verified development](#verified-development)) | After 2.16.0 (not yet released) |
 
 None of the 2.13.0 additions changes automatic recovery, retry or the scope of authorization.
 
@@ -88,6 +89,30 @@ The default state root is `/var/lib/agentic-dev/dispatcher-state/supervisor`; in
 Setup saves only a reusable owner-private configuration beside the supervisor root. It does not enroll a grant or start a worker. To change configuration, run setup again and review the old/new values before approving. Authorize uses a fresh finite expiry/task cap and a current remote comment lower bound, preserves retained journals, and refuses an already eligible grant on the same route. Both previews bind approval to the proposed values; a changed preview requires fresh approval. The displayed configuration is local only; do not put credentials in command arguments. Verify native setup and rebuild in the consumer before adoption.
 
 In the interactive confirmation, `agent-dev` 2.12.0 shows only profile names; review the argv in the printed plan JSON. From 2.13.0, the confirmation also lists each runnable direct command as resolved by the worker: the executable, the argv as a JSON array with one element per argument (no shell), and its `argv_sha256`, which a result for that selection reports (file-artifact slots are replaced per task, so no digest is shown for them). With named variants, each variant is listed with its full argv; the variant name only selects its suffix and is never an argument. A final line states what the Issue status publishes: with `publish_scope`, profile names, modes, limits and variant names; executables and argv are never published. If setup rejects a command, it names the profile and the fix: pass the absolute executable (for example from `command -v make`) as the first `--command-arg`, then each argument as its own `--command-arg`. Run setup again; an approval of the previous preview cannot save the corrected command.
+
+#### Verified development
+
+Available after 2.16.0 (not yet released). This setup lets the agent edit `src/` without a shell, and has the Dispatcher run `make validate` on every candidate before a push:
+
+```sh
+agent-dispatcher setup --interactive --issue 42 --author 12345 --base main \
+  --claude-home /private/dispatcher-claude --write-path src/ --max-items 2 --publish-scope \
+  --command-arg=/usr/bin/make --command-arg=validate \
+  --verify-path Makefile --verify-path ci/
+```
+
+Repeat `--verify-path` for every repository file or directory that defines the check. It requires `--write-path` and `--command-arg`, and a path that overlaps a write path is refused. The confirmation shows the command, the definition paths and that the agent has no shell. Without `--verify-path` nothing changes, and the confirmation states that candidates are not verified by the Dispatcher. Existing grants keep their policy: run `setup`, then `authorize` a new grant. Dependencies are not installed; the check must work in a fresh checkout. See [the contract and its limits](dispatcher-pilot.md#verify-each-candidate-before-adoption-opt-in).
+
+| Event | Owner operations |
+| --- | --- |
+| First setup and authorization | 4: `setup`, `authorize` and two `y` |
+| Limited denial, verification passed or failed | 0 |
+| Denial with unknown effects, no changes left | 2: `recover` and one `y` |
+| Denial with unknown effects and changes left, or a verification with unknown effects | The [manual decision](#diagnose-a-permission-denial) |
+
+These are counts of the confirmation flow, not a measurement. Guided `recover` covers only `PERMISSION_DENIED`; a verification with unknown effects is `EXECUTION_UNCERTAIN` and always needs the manual decision.
+
+After `DEVELOPMENT_VERIFICATION_FAILED`, the change is in the local ref `refs/agent-dispatcher/candidates/<task_id>` and in `worktree-<task_id>`; `verify-<task_id>` is the checkout the command ran in, where you can rerun it yourself. The Dispatcher carries nothing over. To continue, submit a new task with a new UUID. Each verified candidate adds one checkout to disk use, which `workspace` lists.
 
 #### Add a grant while another is active
 
@@ -287,9 +312,11 @@ A persistent declaration is intent. Check each path separately. `verify-remount`
 
 ### Diagnose a permission denial
 
+This section applies to denials that block admission. In a profile with [candidate verification](dispatcher-pilot.md#verify-each-candidate-before-adoption-opt-in), a denial whose effects are shown to be limited is completed with a result instead, and needs no diagnosis or recovery.
+
 When the terminal event of the Claude Code CLI lists denied tool requests, the task is recorded as `UNCERTAIN` / `PERMISSION_DENIED`, even if the CLI exited with code 0. A nonzero exit is still classified as `CLAUDE_CLI_EXIT` and carries no denial evidence. A denial is neither a validation result nor proof that nothing ran before it. As for any unresolved record, admission stays blocked until the Owner resolves the history. On an idle root, `agent-dispatcher summary` shows the diagnosis beside the existing Owner decision, and `--details` adds the preservation steps. `summary --json` and `supervisor-status` carry the same fixed fields as `recovery_advice[].permission_denial` with the reason `REVIEW_PERMISSION_DENIAL`; `--details` does not change JSON.
 
-**Denied requests.** The journal records the total and a count per fixed class: `READ` (Read, Glob, Grep), `EDIT` (Edit, Write and similar), `SHELL` (Bash), `WEB`, `MCP` and `UNKNOWN`. Classification uses the exact tool name; anything else is `UNKNOWN` and is never guessed from its input. The reason for a denial is neither recorded nor inferred. A declined Codex command stops stream parsing at the first denial, so it is recorded as a lower bound (`partial`). The journal also keeps the commit the task worktree started from. Tool names, tool input, commands, paths, diffs, file names and credentials are neither stored nor shown, and nothing is added to the GitHub status or result.
+**Denied requests.** The journal records the total and a count per fixed class: `READ` (Read, Glob, Grep), `EDIT` (Edit, Write and similar), `SHELL` (Bash), `WEB`, `MCP` and `UNKNOWN`. Classification uses the exact tool name; anything else is `UNKNOWN` and is never guessed from its input. The reason for a denial is neither recorded nor inferred. A declined Codex command stops stream parsing at the first denial, so it is recorded as a lower bound (`partial`). The journal also keeps the commit the task worktree started from. Tool names, tool input, commands, paths, diffs, file names and credentials are neither stored nor shown, and nothing is added to the GitHub status or result. Only a task completed under candidate verification publishes its counts per class and start commit in the result.
 
 **Task worktree.** The worktree is inspected read-only whenever a snapshot is taken, and never while the lock is held. Git runs without optional locks: nothing is created, refreshed or removed. Only counts are shown, never file names or contents.
 

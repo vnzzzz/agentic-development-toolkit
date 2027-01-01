@@ -123,6 +123,7 @@ func workspaceInventory(root string, mounts map[string]string) (workspaceReport,
 				usage = "abandoned"
 			}
 			add("worktree", filepath.Join(g.Dir, "worktree-"+id), usage)
+			add("worktree", filepath.Join(g.Dir, "verify-"+id), usage)
 			add("stdout", artifactPath(g.Dir, id), usage)
 			add("output", filepath.Join(fileArtifactDir(g.Dir, id), "output"), usage)
 		}

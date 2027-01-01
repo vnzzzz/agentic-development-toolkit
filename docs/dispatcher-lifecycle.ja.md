@@ -64,6 +64,7 @@ agent-dispatcher grant-add --state /absolute/supervisor --policy /private/next-p
 | `summary`・`supervisor-status` の権限拒否の診断と `summary --details`（[権限拒否を診断する](#権限拒否を診断する)） | 2.13.0の後（未公開） |
 | `recover`: 権限拒否で停止したgrantの退役とsupervisor復旧を、確認付きの1回の対話で行う（[権限拒否から復旧する](#権限拒否から復旧する)） | 2.13.0の後（未公開） |
 | `setup --interactive`・`authorize --interactive` の短い `[y/N]` 確認（`recover` と同じ答え方） | 2.13.0の後（未公開） |
+| `setup --verify-path`: Dispatcherによる候補の検証と、影響が限定された権限拒否の後の完了（[検証付きの開発](#検証付きの開発)） | 2.16.0の後（未公開） |
 
 2.13.0の追加機能は、自動復旧、再試行、認可範囲を変えません。
 
@@ -88,6 +89,30 @@ agent-dispatcher summary
 setupはSupervisor rootの隣にowner専用の再利用設定だけを保存し、grant登録やworker起動は行わない。設定変更時は再度setupし、変更前後の値を確認して承認する。authorizeは新しい有限期限/task上限と最新remote comment下限を使用し、保持journalを維持する。同じrouteに有効grantがある場合は拒否する。両previewの承認は提案値に結び付き、変更時は再承認が必要。設定表示はlocalのみとし、command引数にcredentialを含めない。consumer適用前に実機setup・rebuildを検証する。
 
 対話確認では、`agent-dev` 2.12.0 はprofile名だけを表示する。argvは出力されたplan JSONで確認する。2.13.0以降の確認画面では、workerと同じ解決処理で各実行可能な直接commandを表示する。表示するのは実行ファイル、引数1つを1要素とするJSON配列のargv（shellなし）、およびその選択の結果に記録される `argv_sha256` である（file artifact slotはtaskごとに置換されるため、digestは表示しない）。named variantは各variantの完全なargvを表示する。variant名はsuffixを選ぶだけで、引数としては渡されない。最終行にはIssue statusでの公開範囲を示す。`publish_scope` 有効時はprofile名・mode・上限・variant名を公開し、実行ファイルとargvは公開しない。setupがcommandを拒否した場合は、profile名と直し方を表示する。絶対パスの実行ファイル（例: `command -v make` の出力）を最初の `--command-arg` に、各引数をそれぞれ別の `--command-arg` に指定する。修正後は再度setupする。修正前のpreviewへの承認では保存できない。
+
+#### 検証付きの開発
+
+2.16.0の後（未公開）で利用できます。次の設定では、agentはshellなしで `src/` を編集し、push前にDispatcherが候補ごとに `make validate` を実行します。
+
+```sh
+agent-dispatcher setup --interactive --issue 42 --author 12345 --base main \
+  --claude-home /private/dispatcher-claude --write-path src/ --max-items 2 --publish-scope \
+  --command-arg=/usr/bin/make --command-arg=validate \
+  --verify-path Makefile --verify-path ci/
+```
+
+検証を定義するrepository内のfileまたはdirectoryごとに `--verify-path` を指定します。`--write-path` と `--command-arg` が必要で、書込先と重複するpathは拒否します。確認画面には、command、検証定義のpath、agentにshellがないことを表示します。`--verify-path` を付けなければ動作は変わらず、候補をDispatcherが検証しないことを確認画面に表示します。既存のgrantのpolicyは変わらないため、`setup` の後に新しいgrantを `authorize` してください。依存関係は導入しません。新しいcheckoutでそのまま動く検証が必要です。[契約と限界](dispatcher-pilot.ja.md#採用前に候補を検証するopt-in)も確認してください。
+
+| 場面 | Ownerの操作数 |
+| --- | --- |
+| 最初の設定と認可 | 4（`setup`、`authorize`、`y` を2回） |
+| 影響が限定された拒否（検証の合格・不合格とも） | 0 |
+| 影響が不明な拒否で、変更が残っていない | 2（`recover` と `y`） |
+| 影響が不明な拒否で変更が残っている、または検証の影響が不明 | [手動での判断](#権限拒否を診断する) |
+
+これは確認手順の数え上げで、測定ではありません。`recover` が扱うのは `PERMISSION_DENIED` だけです。影響が不明な検証は `EXECUTION_UNCERTAIN` となり、常に手動での判断が必要です。
+
+`DEVELOPMENT_VERIFICATION_FAILED` の後、変更はlocalのref `refs/agent-dispatcher/candidates/<task_id>` と `worktree-<task_id>` に残ります。`verify-<task_id>` はcommandを実行したcheckoutで、そこで自分で再実行できます。Dispatcherは何も引き継ぎません。続けるには、新しいUUIDで新しいtaskを投稿してください。検証した候補ごとにcheckoutが1つ増え、そのdisk使用量は `workspace` に表示されます。
 
 #### 稼働中に別のgrantを追加する
 
@@ -287,9 +312,11 @@ mount準備後にoperatorが所有者・mode（remote UID・0700）を確認し�
 
 ### 権限拒否を診断する
 
+この節は、受付を止める拒否を対象とする。[候補の検証](dispatcher-pilot.ja.md#採用前に候補を検証するopt-in)を設定したprofileでは、影響が限定されていると確認できた拒否は結果として完了し、診断も復旧も必要ない。
+
 Claude Code CLIの終端eventに拒否されたtool要求が記録されていると、CLIの終了codeが0でも、そのtaskは `UNCERTAIN` / `PERMISSION_DENIED` として記録される。終了codeが0以外の場合は従来どおり `CLAUDE_CLI_EXIT` に分類され、拒否の証跡は残らない。拒否は検証結果ではなく、拒否より前に何も実行されなかった証明でもない。他の未解決recordと同様に、Ownerが履歴を解決するまで受付は停止したままになる。idleなrootで `agent-dispatcher summary` を実行すると、既存のOwner判断の横に診断が表示され、`--details` を付けると保全手順が加わる。`summary --json` と `supervisor-status` は同じ固定項目を、理由 `REVIEW_PERMISSION_DENIAL` の `recovery_advice[].permission_denial` として返す。`--details` はJSONを変えない。
 
-**拒否されたrequest。** journalには合計と固定分類ごとの件数を記録する。分類は `READ`（Read・Glob・Grep）、`EDIT`（Edit・Writeなど）、`SHELL`（Bash）、`WEB`、`MCP`、`UNKNOWN`。分類はtool名の完全一致で行い、該当しないものは入力から推測せず `UNKNOWN` とする。拒否の理由は記録も推測もしない。Codexの拒否されたcommandは最初の拒否でstream解析を止めるため、下限値（`partial`）として記録する。task worktreeの作成元になった開始commitも保持する。tool名・tool入力・command・path・diff・file名・credentialは保存も表示もせず、GitHubのstatusやresultにも追加しない。
+**拒否されたrequest。** journalには合計と固定分類ごとの件数を記録する。分類は `READ`（Read・Glob・Grep）、`EDIT`（Edit・Writeなど）、`SHELL`（Bash）、`WEB`、`MCP`、`UNKNOWN`。分類はtool名の完全一致で行い、該当しないものは入力から推測せず `UNKNOWN` とする。拒否の理由は記録も推測もしない。Codexの拒否されたcommandは最初の拒否でstream解析を止めるため、下限値（`partial`）として記録する。task worktreeの作成元になった開始commitも保持する。tool名・tool入力・command・path・diff・file名・credentialは保存も表示もせず、GitHubのstatusやresultにも追加しない。候補の検証の下で完了したtaskだけは、分類ごとの件数と開始commitをresultで公開する。
 
 **task worktree。** snapshotを取るたびに読み取り専用で調べ、lock保持中は調べない。Gitは任意lockなしで実行し、作成・更新・削除をしない。表示するのは件数のみで、file名や内容は表示しない。
 

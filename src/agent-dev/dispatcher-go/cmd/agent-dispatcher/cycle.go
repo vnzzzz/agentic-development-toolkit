@@ -252,6 +252,15 @@ func prepareAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, 
 	return p, true, nil
 }
 
+func taskDenial(terminal Terminal, t Task) *PermissionDenial {
+	if terminal.denial == nil {
+		return nil
+	}
+	evidence := *terminal.denial
+	evidence.BaseSHA = t.BaseSHA
+	return &evidence
+}
+
 // Reservation and all subsequent execution/publication share one scope for
 // deadline cancellation, terminal notification and durable failure evidence.
 func runAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, api remote, launch func(context.Context, Policy, Task) (Terminal, error), obs *liveObserver, t *Task) (worked bool, runErr error) {
@@ -362,6 +371,7 @@ func runAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, api 
 			cause = context.Canceled
 		}
 		r.Failure = classifyTaskFailure(stage, err, cause, time.Since(started))
+		r.PermissionDenial = taskDenial(terminal, *t)
 		// A denial is useful diagnostic evidence, not proof of no side effects.
 		if errors.Is(err, errPermissionDenied) {
 			r.Outcome = "PERMISSION_DENIED"
@@ -388,7 +398,11 @@ func runAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, api 
 		if terminal.Candidate.SHA != "" {
 			outcome = "DEVELOPMENT_READY"
 		}
+		if v := terminal.verification; v != nil && v.State != verifyPassed {
+			outcome = "DEVELOPMENT_VERIFICATION_FAILED"
+		}
 	}
+	r.PermissionDenial = taskDenial(terminal, *t)
 	// Grant-lifetime mode separates outbound scanning and advance from the
 	// worker budget, without extending the absolute authorization deadline.
 	if grantLifetimeBudget(p) {
@@ -404,7 +418,8 @@ func runAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, api 
 		Language: p.CollaborationLanguage, Agent: selection.engine(), RequestedModel: selection.Model, RequestedEffort: selection.Effort,
 		TaskSHA: t.SHA, Profile: t.Profile, CommandVariant: t.CommandVariant, State: "COMPLETED", Outcome: outcome, NumTurns: terminal.Turns,
 		ResultSHA: digest([]byte(terminal.Result)), BaseSHA: t.BaseSHA, PolicySHA: j.PolicySHA,
-		Branch: t.Branch, ExitCode: terminal.CommandExit, Candidate: terminal.Candidate, CommandDiagnostic: terminal.commandDiagnostic}
+		Branch: t.Branch, ExitCode: terminal.CommandExit, Candidate: terminal.Candidate, CommandDiagnostic: terminal.commandDiagnostic,
+		Verification: terminal.verification, PermissionDenial: r.PermissionDenial}
 	if t.ArtifactTaskID != "" {
 		m.ArtifactInput = &artifactReference{TaskID: t.ArtifactTaskID, SHA256: t.ArtifactSHA}
 	}
@@ -424,7 +439,8 @@ func runAdmittedTask(ctx context.Context, dir string, p Policy, j *Journal, api 
 			return false, errors.New("artifact retention failed; owner review required")
 		}
 	}
-	if publicationTask(p, *t) && terminal.Candidate != nil && terminal.Candidate.SHA != "" {
+	// An unverified candidate stays local; only its result is published.
+	if publicationTask(p, *t) && outcome == "DEVELOPMENT_READY" {
 		r.Advance = &PRAdvance{PR: p.PRPublication.PR, Branch: p.PRPublication.Branch,
 			OldSHA: t.BaseSHA, NewSHA: terminal.Candidate.SHA}
 		m.Advance = r.Advance

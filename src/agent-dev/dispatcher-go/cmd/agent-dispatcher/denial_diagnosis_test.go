@@ -366,7 +366,9 @@ func TestPermissionDenialEvidenceValidation(t *testing.T) {
 		t.Fatal("valid evidence rejected")
 	}
 	bad := map[string]Record{
-		"wrong outcome":  with(Record{State: "UNCERTAIN", Outcome: "EXECUTION_UNCERTAIN"}, good),
+		"wrong outcome":  with(Record{State: "UNCERTAIN", Outcome: "GOAL_CLI_OK"}, good),
+		"no result":      with(Record{State: "PUBLISHED", Outcome: "DEVELOPMENT_READY", Body: "result"}, good),
+		"in flight":      with(Record{State: "RESERVED"}, good),
 		"published":      with(Record{State: "PUBLISHED", Outcome: "PERMISSION_DENIED"}, good),
 		"zero":           with(denied, PermissionDenial{}),
 		"sum mismatch":   with(denied, PermissionDenial{Total: 3, Tools: map[string]int{denialShell: 1, denialUnknown: 1}}),

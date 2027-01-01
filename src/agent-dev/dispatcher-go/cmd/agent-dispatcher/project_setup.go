@@ -445,7 +445,7 @@ func projectStep(command string, args []string, confirmation string) (map[string
 	var maxItems, tasks, totalTasks, totalItems *int
 	var grantDuration *time.Duration
 	var scope *bool
-	var paths, argv []string
+	var paths, argv, definitions []string
 	if command == "setup" {
 		source = fs.String("from-grant", "", "explicit retained grant to import")
 		base = fs.String("base", "", "approved base branch")
@@ -457,6 +457,7 @@ func projectStep(command string, args []string, confirmation string) (map[string
 		scope = fs.Bool("publish-scope", false, "explicitly disclose safe coordination scope")
 		fs.Func("write-path", "approved development path; repeat for each", func(v string) error { paths = append(paths, v); return nil })
 		fs.Func("command-arg", "literal fixed validation argv; repeat, executable first", func(v string) error { argv = append(argv, v); return nil })
+		fs.Func("verify-path", "repository path defining the fixed check; makes the Dispatcher run it on every candidate; repeat for each", func(v string) error { definitions = append(definitions, v); return nil })
 	} else {
 		expiry = fs.String("expires-at", "", "explicit RFC3339 expiry; the absolute deadline with --total-tasks")
 		tasks = fs.Int("max-tasks", 0, "explicit task cap (1–32); optional per-grant cap with --total-tasks")
@@ -611,6 +612,9 @@ func projectStep(command string, args []string, confirmation string) (map[string
 		}
 		if len(argv) != 0 {
 			p.Profiles["check"] = ExecutionProfile{Mode: "command", Argv: argv}
+		}
+		if err := bindVerification(p, definitions); err != nil {
+			return nil, err
 		}
 	}
 	c, err := projectTemplate(*root, p)

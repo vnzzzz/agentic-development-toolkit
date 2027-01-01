@@ -28,12 +28,15 @@ func parseTerminal(data []byte) (Terminal, error) {
 	if count == 1 && len(terminal.Denied) > 0 {
 		return terminal, claudeDenial(terminal.Denied)
 	}
-	if count != 1 || terminal.Subtype != "success" || terminal.Error == nil || *terminal.Error ||
-		terminal.Turns < 1 ||
-		len(terminal.Result) > 16384 || strings.TrimSpace(terminal.Result) == "" {
+	if count != 1 || !terminal.completed() {
 		return terminal, claudeResultInvalid
 	}
 	return terminal, nil
+}
+
+func (t Terminal) completed() bool {
+	return t.Subtype == "success" && t.Error != nil && !*t.Error && t.Turns >= 1 &&
+		len(t.Result) <= 16384 && strings.TrimSpace(t.Result) != ""
 }
 
 func claudeArgs(p Policy, t Task) ([]string, error) {
@@ -73,6 +76,12 @@ func claudeArgs(p Policy, t Task) ([]string, error) {
 			"Prefer Read/Glob/Grep for inspection. If Bash is available, use only CLI-native read-only inspection within this worktree or the explicitly approved validation commands. " +
 			"Use tool results to report success or failure; do not retry a denied command or claim unperformed work. " +
 			"Finish with a bounded report, including any blockers.\n\nTask:\n" + t.Prompt
+		if len(p.ValidationCommands) == 0 {
+			// Also used by profiles without verify_profile: promise no later check.
+			prompt = "No shell is available in this session, and no command can be run. " +
+				"Use only Read, Glob, Grep, Edit and Write. Do not retry a denied request, and do not claim unperformed work or that the changes were tested. " +
+				"Finish with a bounded report, including any blockers.\n\nTask:\n" + t.Prompt
+		}
 	}
 	if t.Profile == "goal-development" {
 		prompt = "Develop only inside this isolated task worktree and the locally specified candidate path scope. Do not stage, commit, push, change refs, use external services, or modify other workspaces. Leave edits for Dispatcher candidate capture. No production operations.\n\n" + prompt
@@ -214,5 +223,14 @@ func executeClaude(ctx context.Context, p Policy, t Task, spec ExecutionProfile,
 	if err := verifyClaudeInit(data, claudeToolList(args)); err != nil {
 		return result, err
 	}
-	return parseTerminal(data)
+	result, err = parseTerminal(data)
+	var denied *permissionDenialError
+	if spec.VerifyProfile != "" && errors.As(err, &denied) && result.completed() &&
+		deniedBeforeExecution(data, p.Workspace, claudeToolList(args), spec.WritePaths, result.Denied) {
+		result.denial = &denied.evidence
+		// The agent may quote the denied input in its report.
+		result.Result = tr(p.CollaborationLanguage, "Agent report withheld: the session contained denied requests.", "拒否された要求があるため、エージェントの報告本文は保存も公開もしない。")
+		return result, nil
+	}
+	return result, err
 }

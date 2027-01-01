@@ -88,13 +88,16 @@ type resultMetadata struct {
 	ArtifactInput     *artifactReference  `json:"artifact_input,omitempty"`
 	FileArtifact      *artifactDescriptor `json:"file_artifact,omitempty"`
 	CommandDiagnostic *commandDiagnostic  `json:"command_diagnostic,omitempty"`
+
+	Verification     *candidateVerification `json:"verification,omitempty"`
+	PermissionDenial *PermissionDenial      `json:"permission_denial,omitempty"`
 }
 
 func parseResultMetadata(body string) (resultMetadata, error) {
 	var m resultMetadata
 	_, visible, err := splitComment(body, resultMarker)
 	if err != nil || decodePublisherMetadata(body, resultMarker, &m) != nil ||
-		m.Version != 3 || !validDiagnosticResult(m) || !validArtifactResult(m) || (m.CommandVariant != "" && (!profileNameRE.MatchString(m.CommandVariant) || m.Agent != "command" || m.ExitCode == nil || m.Outcome != "COMMAND_EXITED")) || !validLanguage(m.Language) || !validAgentSelection(m.RequestedModel, m.RequestedEffort) || m.State != "COMPLETED" || m.DisplaySHA != digest([]byte(visible)) {
+		m.Version != 3 || !validDiagnosticResult(m) || !validArtifactResult(m) || !validVerificationResult(m) || (m.CommandVariant != "" && (!profileNameRE.MatchString(m.CommandVariant) || m.Agent != "command" || m.ExitCode == nil || m.Outcome != "COMMAND_EXITED")) || !validLanguage(m.Language) || !validAgentSelection(m.RequestedModel, m.RequestedEffort) || m.State != "COMPLETED" || m.DisplaySHA != digest([]byte(visible)) {
 		return m, errors.New("invalid result metadata")
 	}
 	return m, nil
@@ -144,6 +147,9 @@ func (m resultMetadata) body(issue int64, publishText bool, report string) (stri
 	if m.ExitCode != nil && *m.ExitCode != 0 {
 		title = tr(m.Language, "⚠️ Validation command returned nonzero", "⚠️ 検証コマンドが非ゼロで終了")
 	}
+	if m.Outcome == "DEVELOPMENT_VERIFICATION_FAILED" {
+		title = tr(m.Language, "⚠️ Candidate not verified; nothing was pushed", "⚠️ 候補の検証不合格（push なし）")
+	}
 	fmt.Fprintf(&s, tr(m.Language, "## %s\n\n| Evidence | Value |\n| --- | --- |\n", "## %s\n\n| 証跡 | 値 |\n| --- | --- |\n"), title)
 	fmt.Fprintf(&s, tr(m.Language, "| Outcome | `%s` |\n| Profile | `%s` |\n| Input commit | `%s` |\n", "| 実行結果 | `%s` |\n| プロファイル | `%s` |\n| 入力コミット | `%s` |\n"), m.Outcome, m.Profile, m.BaseSHA)
 	fmt.Fprintf(&s, tr(m.Language, "| Task | [Original instruction](https://github.com/%s/issues/%d#issuecomment-%d) |\n", "| タスク | [元の指示](https://github.com/%s/issues/%d#issuecomment-%d) |\n"), m.Repo, issue, m.CommentID)
@@ -178,6 +184,12 @@ func (m resultMetadata) body(issue int64, publishText bool, report string) (stri
 	}
 	if m.Candidate != nil && m.Candidate.SHA != "" {
 		fmt.Fprintf(&s, tr(m.Language, "| Candidate | `%s` (%d files) |\n", "| 候補コミット | `%s` (%d ファイル) |\n"), m.Candidate.SHA, m.Candidate.Files)
+	}
+	if m.Verification != nil {
+		s.WriteString(m.Verification.markdown(m.Language))
+	}
+	if m.PermissionDenial != nil {
+		s.WriteString(m.PermissionDenial.markdown(m.Language))
 	}
 	if m.Advance != nil {
 		fmt.Fprintf(&s, tr(m.Language, "| Published commit | [%s](https://github.com/%s/commit/%s) |\n", "| 公開コミット | [%s](https://github.com/%s/commit/%s) |\n"), m.Advance.NewSHA[:12], m.Repo, m.Advance.NewSHA)

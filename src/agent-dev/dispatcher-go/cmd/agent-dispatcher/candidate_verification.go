@@ -233,6 +233,12 @@ func verifyCandidate(ctx context.Context, p Policy, t Task, s ExecutionProfile, 
 	if check.MaxSeconds > 0 {
 		timeout = min(timeout, time.Duration(check.MaxSeconds)*time.Second)
 	}
+	// The agent's launch was authorized, this process is another one. Nothing
+	// else notices an Owner STOP set since then before the command starts. The
+	// state directory is the parent of the task worktree (see buildCandidate).
+	if ctx.Err() != nil || !allowed(filepath.Dir(p.Workspace), p) || !time.Now().Before(taskDeadline(p, t)) {
+		return out, errStopped
+	}
 	data, code, err := runCommandExit(ctx, timeout, 16<<20, q.Workspace, fixedCommandEnv(env), nil, argv[0], argv[1:]...)
 	if err != nil {
 		return out, err

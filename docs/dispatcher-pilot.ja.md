@@ -188,7 +188,7 @@ candidate captureは特殊index flag・intent-to-addを拒否し、clean filter�
 | `verify_profile` | variantとartifactを使わない既存の `command` profile。`validation_commands` とは併用できず、Codexでは使えない |
 | `verify_paths` | 必須。検証を定義するrepository内のfileまたはdirectoryを1〜64件。`write_paths` とは、どちらがどちらを含む形でも重複できない |
 
-**実行内容。** 候補の取得後、Dispatcherは候補commitを新しいworktree `verify-<task_id>` にcheckoutし、承認済みのargvをshellなしで1回実行します。agentと検証はtaskの時間予算を共有し、検証側の `max_seconds` でさらに短くできます。実行前に、検証定義のpathがすべてcommit済みの通常fileで、入力commitと候補commitで同一であることを確認します。実行ファイルと、fileを指す絶対pathの引数は、agentの起動前・検証の直前・検証後で内容が同じでなければなりません。
+**実行内容。** 候補の取得後、Dispatcherは候補commitを新しいworktree `verify-<task_id>` にcheckoutし、承認済みのargvをshellなしで1回実行します。agentと検証はtaskの時間予算を共有し、検証側の `max_seconds` でさらに短くできます。実行前に、検証定義のpathがすべてcommit済みの通常fileで、入力commitと候補commitで同一であることを確認します。実行ファイルと、fileを指す絶対pathの引数は、agentの起動前・検証の直前・検証後で内容が同じでなければなりません。commandを起動する直前に、OwnerのSTOP、取消、taskとgrantの期限をもう一度確認します。いずれかに該当すれば、commandを起動しません。
 
 | 結果 | 状態 | 扱い |
 | --- | --- | --- |
@@ -197,6 +197,7 @@ candidate captureは特殊index flag・intent-to-addを拒否し、clean filter�
 | 正常終了したが、checkoutのtrackedまたはuntracked fileが変わった | `INPUT_CHANGED` | 終了code 0でも `DEVELOPMENT_VERIFICATION_FAILED`。Gitが無視するfileは対象外 |
 | 実行せず。検証定義のpath、または検証側の `source_path` がない、または通常のfile・directoryでない | `DEFINITION_UNAVAILABLE` | `DEVELOPMENT_VERIFICATION_FAILED` |
 | timeout、signal、processの残存、出力超過、command fileの変更、task worktree・候補・HEADの変更 | なし | `UNCERTAIN`。すべての受付を止める |
+| 実行前または実行中のSTOP、取消、期限切れ | なし | `UNCERTAIN`。pushも投稿もしない |
 
 `DEVELOPMENT_VERIFICATION_FAILED` は確定した結果です。pushも再実行もせず、結果だけを投稿します。候補refと2つのworktreeはlocalに残り、taskが使った予算は戻りません。後続のtaskと自動発行は続きます。結果に含めるのは、状態、終了code、argvと検証定義のdigest、検証側が `diagnostic_stdout` を設定していれば固定形式の診断です。command、その出力、検証定義のpathは公開しません。
 
@@ -204,15 +205,16 @@ candidate captureは特殊index flag・intent-to-addを拒否し、clean filter�
 
 - CLIが終了code 0で終わり、想定どおりのtool構成を報告し、正常な成功の結果eventで終わっている。
 - すべてのtool要求に応答がちょうど1つある。拒否された各要求は、IDとtool名が一致する要求に対応し、その応答がerrorである。
+- sessionにないtoolへの要求は、それぞれが上記の拒否された要求に含まれる。同じsessionに別の拒否があっても、その要求自身が `permission_denials` になければ、errorの応答だけでは実行されなかったとは判断しない。
 - 実行された要求はRead・Glob・Grep・Edit・Writeだけである。EditとWriteのpathは、task worktreeと `write_paths` の中にあり、途中にsymlinkがない。
-- hookのeventも、Dispatcherが知らない種類のeventや内容もない。
+- Dispatcherが知らない種類のeventや内容がない。受け入れる `system` eventは `init` だけで、hookなど他のsubtypeがあれば停止する。内容のないmessageやtoolの応答があっても停止する。
 - 通常の規則で候補を取得できた。
 
 toolの分類、終了code、agentの自己申告だけでは判断しません。拒否は、分類ごとの件数としてjournalと結果に残します。agentの報告本文は、拒否された入力を引用している可能性があるため、固定文に置き換えます。候補を採用するのは検証に合格した場合だけです。変更がなければ `DEVELOPMENT_NO_CHANGE` になります。
 
 **証明の限界。**
 
-- event streamはCLI自身の報告であり、OSによる観測ではありません。受け入れるevent形式は合成streamで試験したもので、実際のCLIではまだ確認していません。未知の形式は受け入れず、停止します。
+- event streamはCLI自身の報告であり、OSによる観測ではありません。受け入れるevent形式は合成streamで試験したもので、実際のCLIではまだ確認していません。未知の形式は受け入れず、停止します。そのため、CLIが他の `system` eventを出す場合、その形式を確認して対応するまで、拒否のあったtaskは `UNCERTAIN` のままです。
 - OS sandboxはありません。承認済みcommandはDispatcherと同じuser権限で動きます。通信や切り離されたprocessなど、検証用checkout・task worktree・候補の外への影響は検出しません。候補のcodeを実行させてよいcommandだけを承認してください。
 - 保護するのは宣言したpathだけです。検証定義が、testなど `write_paths` 内のfileを読み込む、または実行する場合、agentはそのfileを変更できます。結果を左右するfileをすべて宣言し、差分を確認してください。
 - 検証の合格は、このcommandがこのcommitで終了code 0を返したことを示します。受入ではありません。

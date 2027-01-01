@@ -188,7 +188,7 @@ Available after 2.16.0 (not yet released). A Claude development profile can name
 | `verify_profile` | An existing `command` profile without variants or artifacts. Cannot be combined with `validation_commands`, and not available for Codex |
 | `verify_paths` | Required. 1–64 repository files or directories that define the verification. They must not overlap `write_paths` in either direction |
 
-**What runs.** After capture, the Dispatcher checks out the candidate commit in a new worktree, `verify-<task_id>`, and runs the approved argv there once, without a shell. Agent and verification share the task's time budget; `max_seconds` of the check narrows it further. Before the run, every definition path must consist of ordinary committed files and be identical in the input and candidate commits. The executable, and every argument that is an absolute path to a file, must have the same content before the agent starts, before the run and after it.
+**What runs.** After capture, the Dispatcher checks out the candidate commit in a new worktree, `verify-<task_id>`, and runs the approved argv there once, without a shell. Agent and verification share the task's time budget; `max_seconds` of the check narrows it further. Before the run, every definition path must consist of ordinary committed files and be identical in the input and candidate commits. The executable, and every argument that is an absolute path to a file, must have the same content before the agent starts, before the run and after it. Immediately before starting the command, the Dispatcher checks again for an Owner STOP, a cancellation and the expiry of the task and the grant. If any applies, the command is not started.
 
 | Result | State | Effect |
 | --- | --- | --- |
@@ -197,6 +197,7 @@ Available after 2.16.0 (not yet released). A Claude development profile can name
 | Normal exit, but tracked or untracked files of the checkout changed | `INPUT_CHANGED` | `DEVELOPMENT_VERIFICATION_FAILED`, even with exit 0. Files ignored by Git do not count |
 | Not run: a definition path or the check's `source_path` is missing or not ordinary | `DEFINITION_UNAVAILABLE` | `DEVELOPMENT_VERIFICATION_FAILED` |
 | Timeout, signal, leftover process, output overflow, changed command file, or a changed task worktree, candidate or HEAD | none | `UNCERTAIN`; blocks all admission |
+| STOP, cancellation or expiry before or during the run | none | `UNCERTAIN`; nothing is pushed or posted |
 
 `DEVELOPMENT_VERIFICATION_FAILED` is final. Nothing is pushed and nothing is rerun; only the result is posted. The candidate ref and both worktrees stay on the local machine, and the task keeps its slot in the budget. Later tasks and automatic grants continue. The result contains the state, exit code and digests of the argv and the definition, plus the fixed diagnostic if the check sets `diagnostic_stdout`. The command, its output and the definition paths are not published.
 
@@ -204,15 +205,16 @@ Available after 2.16.0 (not yet released). A Claude development profile can name
 
 - The CLI exited 0, reported the expected tool set and ended with a normal, successful result event.
 - Every tool request has exactly one answer, and every denied request is matched by ID and tool name to a request answered with an error.
+- Every request for a tool the session does not have is itself one of those denied requests. An error answer without its own entry in `permission_denials` does not show that the request never ran, even if another request in the session was denied.
 - Every request that ran was Read, Glob, Grep, Edit or Write, and each Edit or Write names a path inside the task worktree and `write_paths`, with no symlink on the way.
-- There is no hook event and no event or content type the Dispatcher does not know.
+- There is no event or content type the Dispatcher does not know. The only accepted `system` event is `init`, so hook events and other subtypes block. A message or a tool answer without content blocks too.
 - The candidate could be captured under the ordinary rules.
 
 The tool class, the exit code or the agent's own report is never enough. The denial stays in the journal and the result as counts per class. The agent's report is replaced with a fixed sentence, because it could quote the denied input. The candidate is adopted only if its verification passed; without a change the outcome is `DEVELOPMENT_NO_CHANGE`.
 
 **Limits of proof.**
 
-- The event stream is the CLI's own report, not an observation by the operating system. The accepted event shapes are tested with synthetic streams, not yet against a live CLI. An unknown shape blocks instead of being accepted.
+- The event stream is the CLI's own report, not an observation by the operating system. The accepted event shapes are tested with synthetic streams, not yet against a live CLI. An unknown shape blocks instead of being accepted, so a CLI that emits further `system` events keeps a denied task `UNCERTAIN` until that shape has been reviewed.
 - There is no OS sandbox. The approved command runs with the Dispatcher's user rights. Effects outside its checkout, the task worktree and the candidate, such as network access or a detached process, are not detected. Approve only commands you trust with candidate code.
 - Only declared paths are protected. If the definition includes or runs files under `write_paths`, such as tests, the agent can change those. Declare every file that decides the result, and review the diff.
 - A passed verification means that this command exited 0 on this commit. It is not acceptance.

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The verification reads the candidate's README.md, so the worker's mode also
@@ -16,6 +17,14 @@ echo private-diff-content
 if grep -q bad README.md; then exit 7; fi
 if grep -q dirty README.md; then echo x > stray.txt; fi
 if grep -q kill README.md; then kill -9 $$; fi
+if grep -q stall README.md; then sleep 60; fi
+exit 0
+`
+
+// Leaves evidence outside every checkout that the verification was started.
+const recordingCheck = `#!/bin/sh
+: > "$0.ran"
+if grep -q stop-during README.md; then (umask 077; echo OWNER_STOP > ../STOP); fi
 exit 0
 `
 
@@ -63,6 +72,7 @@ case "$mode" in
 outside) W=/private-path ;;
 definition) echo : >> ci/check.sh ;;
 swap) echo : >> "$0.check" ;;
+stop-before) (umask 077; echo OWNER_STOP > ../STOP) ;;
 esac
 cat <<EOF
 ` + strings.Join(events, "\n") + "\nEOF\n"
@@ -234,11 +244,15 @@ func TestUncontainedOrUnknownEffectsStillBlock(t *testing.T) {
 		"definition": "PERMISSION_DENIED",   // no candidate could be captured
 		"swap":       "EXECUTION_UNCERTAIN", // the command's own file was replaced
 		"kill":       "EXECUTION_UNCERTAIN", // the verification ended by a signal
+		"stall":      "EXECUTION_UNCERTAIN", // the verification reached its time limit
 	} {
 		t.Run(mode, func(t *testing.T) {
 			f := newVerifiedFixture(t, true, func(p *Policy) {
 				check := p.Profiles["check"]
 				check.Argv = []string{"/bin/sh", p.Claude + ".check"}
+				if mode == "stall" {
+					check.MaxSeconds = 1
+				}
 				p.Profiles["check"] = check
 			})
 			f.task(taskID, mode, 101)
@@ -255,6 +269,86 @@ func TestUncontainedOrUnknownEffectsStillBlock(t *testing.T) {
 				t.Fatal("unresolved task did not block admission", worked, err)
 			}
 			requireNoSecrets(t, "journal", f.journal())
+		})
+	}
+}
+
+// Reports a cancellation as soon as a file exists, but never closes Done. Git
+// therefore keeps working, and only an explicit check can notice it.
+type cancelledByFile struct {
+	context.Context
+	path string
+}
+
+func (c cancelledByFile) Err() error {
+	if _, err := os.Lstat(c.path); err == nil {
+		return context.Canceled
+	}
+	return c.Context.Err()
+}
+
+// The authorization ends after the agent was launched. No watcher runs here,
+// so each case depends on the check made right before the command starts, or,
+// for a STOP during the command, on the one before publication.
+func TestEndedAuthorizationStopsVerificationAndPush(t *testing.T) {
+	past := func() time.Time { return time.Now().Add(-time.Second) }
+	for name, tc := range map[string]struct {
+		mode   string
+		change func(context.Context, *Policy, *Task) context.Context
+		ran    bool
+		pushes int
+	}{
+		"still authorized":  {mode: "good", ran: true, pushes: 1},
+		"STOP before start": {mode: "stop-before"},
+		"STOP during run":   {mode: "stop-during", ran: true},
+		"cancelled": {mode: "good", change: func(ctx context.Context, p *Policy, task *Task) context.Context {
+			// This ref is the last thing candidate capture writes.
+			common := runGit(t, p.Workspace, "rev-parse", "--path-format=absolute", "--git-common-dir")
+			return cancelledByFile{ctx, filepath.Join(common, "refs", "agent-dispatcher", "candidates", task.ID)}
+		}},
+		"task expired": {mode: "good", change: func(ctx context.Context, _ *Policy, task *Task) context.Context {
+			task.Expires = past()
+			return ctx
+		}},
+		"grant expired": {mode: "good", change: func(ctx context.Context, p *Policy, _ *Task) context.Context {
+			p.Expires = past()
+			return ctx
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newVerifiedFixture(t, false, func(p *Policy) {
+				if err := os.WriteFile(p.Claude+".check", []byte(recordingCheck), 0600); err != nil {
+					t.Fatal(err)
+				}
+				check := p.Profiles["check"]
+				check.Argv = []string{"/bin/sh", p.Claude + ".check"}
+				p.Profiles["check"] = check
+			})
+			f.task(taskID, tc.mode, 101)
+			worked, err := runCycle(context.Background(), f.dir, f.p, f.j, f.api, func(ctx context.Context, p Policy, task Task) (Terminal, error) {
+				if tc.change != nil {
+					ctx = tc.change(ctx, &p, &task)
+				}
+				return execute(ctx, p, task)
+			})
+			if _, statErr := os.Lstat(f.p.Claude + ".check.ran"); (statErr == nil) != tc.ran {
+				t.Fatal("unexpected verification start state", statErr, err)
+			}
+			if f.api.pushes != tc.pushes {
+				t.Fatal("unexpected push count", f.api.pushes, err)
+			}
+			if tc.pushes != 0 {
+				if err != nil || !worked {
+					t.Fatal("authorized task not finished", worked, err)
+				}
+				return
+			}
+			f.restart()
+			r := f.j.Records[taskID]
+			if err == nil || worked || f.api.posts != 0 || r.State != "UNCERTAIN" || r.Outcome != "EXECUTION_UNCERTAIN" ||
+				r.Advance != nil || r.Failure == nil || r.Failure.Reason != "STOPPED" {
+				t.Fatalf("ended authorization not kept uncertain: %v %v %+v %+v", worked, err, r, r.Failure)
+			}
 		})
 	}
 }
@@ -392,6 +486,28 @@ func TestDenialContainmentConditions(t *testing.T) {
 	if !contained(good, denied) || !contained(append([]string{toolUse("r", "Read", "/etc/hostname"), toolResult("r", false)}, good...), denied) {
 		t.Fatal("accounted session not contained")
 	}
+	assistant := func(content string) string {
+		return `{"type":"assistant","message":{"content":` + content + `}}`
+	}
+	if !contained(append([]string{claudeInit(offered...), assistant(`[{"type":"thinking"},{"type":"text","text":"x"}]`), `{"type":"rate_limit_event"}`}, good...), denied) {
+		t.Fatal("ordinary events not accepted")
+	}
+	// A tool that was not offered needs its own denial entry. The failure
+	// answer alone is not evidence that it did not run.
+	mixed := append([]string{toolUse("b", "WebFetch", ""), toolResult("b", true)}, good...)
+	second := map[string]any{"tool_name": "WebFetch", "tool_use_id": "b"}
+	if !contained(mixed, []any{denied[0], second}) {
+		t.Fatal("individually denied requests not contained")
+	}
+	for name, list := range map[string][]any{
+		"no entry":              denied,
+		"entry for another ID":  {denied[0], map[string]any{"tool_name": "WebFetch", "tool_use_id": "c"}},
+		"entry of another name": {denied[0], map[string]any{"tool_name": "Bash", "tool_use_id": "b"}},
+	} {
+		if contained(mixed, list) {
+			t.Fatal("contained a failed tool that was not offered:", name)
+		}
+	}
 	for name, events := range map[string][]string{
 		"denied request returned a result": {toolUse("x", "Bash", ""), toolResult("x", false)},
 		"denied request unanswered":        {toolUse("x", "Bash", "")},
@@ -407,6 +523,14 @@ func TestDenialContainmentConditions(t *testing.T) {
 		"edit outside the write paths":     append(edit(work+"/Makefile"), refused...),
 		"edit through a symlink":           append(edit(work+"/src/x"), refused...),
 		"hook ran":                         append([]string{`{"type":"system","subtype":"hook_started"}`}, good...),
+		"unfamiliar system event":          append([]string{`{"type":"system","subtype":"unfamiliar"}`}, good...),
+		"system event without a subtype":   append([]string{`{"type":"system"}`}, good...),
+		"no message":                       append([]string{`{"type":"assistant"}`}, good...),
+		"no content":                       append([]string{`{"type":"assistant","message":{}}`}, good...),
+		"null content":                     append([]string{assistant(`null`)}, good...),
+		"empty content":                    append([]string{assistant(`[]`)}, good...),
+		"text instead of blocks":           append([]string{assistant(`"text"`)}, good...),
+		"answer without content":           append(edit(work+"/README.md"), toolUse("x", "Bash", ""), `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"x","is_error":true}]}}`),
 		"unfamiliar event":                 append([]string{`{"type":"stream_event"}`}, good...),
 		"unfamiliar block":                 append([]string{`{"type":"assistant","message":{"content":[{"type":"server_tool_use"}]}}`}, good...),
 		"unreadable event":                 append([]string{"text"}, good...),
@@ -459,6 +583,10 @@ func TestVerificationPolicyIsLocalAndSeparate(t *testing.T) {
 	args, err := claudeArgs(p.Profiles["develop"].legacy(p), Task{Profile: "goal-development", Timeout: 10, Prompt: "Edit"})
 	if err != nil || strings.Join(claudeToolList(args), ",") != "Read,Glob,Grep,Edit,Write" || strings.Contains(strings.Join(args, "\n"), "Bash") {
 		t.Fatal("the agent of a verified profile has a shell", err, args)
+	}
+	// The same guidance reaches profiles whose candidates nobody verifies.
+	if strings.Contains(args[len(args)-1], "erification") {
+		t.Fatal("guidance promises a verification")
 	}
 }
 

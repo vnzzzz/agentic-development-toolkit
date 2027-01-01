@@ -77,8 +77,9 @@ func claudeArgs(p Policy, t Task) ([]string, error) {
 			"Use tool results to report success or failure; do not retry a denied command or claim unperformed work. " +
 			"Finish with a bounded report, including any blockers.\n\nTask:\n" + t.Prompt
 		if len(p.ValidationCommands) == 0 {
-			prompt = "No shell is available in this session, and no command can be run. Verification happens separately after it ends. " +
-				"Use only Read, Glob, Grep, Edit and Write. Do not retry a denied request or claim unperformed work. " +
+			// Also used by profiles without verify_profile: promise no later check.
+			prompt = "No shell is available in this session, and no command can be run. " +
+				"Use only Read, Glob, Grep, Edit and Write. Do not retry a denied request, and do not claim unperformed work or that the changes were tested. " +
 				"Finish with a bounded report, including any blockers.\n\nTask:\n" + t.Prompt
 		}
 	}

@@ -15,6 +15,10 @@
 - Installation Tokenをdiskやcredential storeへ永続保存しない。
 - GitHub Appのpermissionsとinstallation repository scopeは利用者がleast privilegeで設定する。
 
+## ホストワーカーの試行
+
+[ワーカー](docs/worker.ja.md)はホスト、Dockerデーモン、固定イメージ、基点のコード、依頼するOwnerを信頼します。作業記録はすべてのcheckoutの外に非公開で置きます。単一リポジトリのGitHub Appインストールトークンはホストだけに渡します。どちらのコンテナにもホストのホームやDocker socket、本番・配信の認証情報、DBアクセスを渡しません。実装用は内部ネットワークで外部への通信先を別途制限します。Claudeの認証情報を読めるため、信頼できないコードは扱いません。検証用にはサービスの認証情報、セッション、ネットワークを渡しません。公開を有効にする前に連鎖するワークフローを確認し、Appにmain更新の例外を付与せず、独立CIとOwnerの最終承認を維持します。
+
 ## Credential storage
 
 Claude Code、Codex、Human用GitHub CLIの認証状態はDev Containerごとのnamed volumeへ分離します。

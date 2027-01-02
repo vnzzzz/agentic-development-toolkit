@@ -36,7 +36,8 @@
 ## Delegation and Owner control
 
 - Ownerの直接参加・pause/cancel・最終受入を尊重し、通常タスクの委譲範囲はOwnerが明示的に許可する。役割と協働原則は上記の開発目的を正本とする。
-- merge、破壊的操作、本番操作、credential/admin、保護された評価資産のgateは明示的なOwner承認を維持する。GitHub actorだけを承認の証拠にしない。既存DevContainer内の信頼されたAgentをMVPの前提とし、同一UIDの強制隔離は保証しない。追加container・DinD・Docker socketを導入しない。Ownerが明示したpolicyと実タスク検証なしに自動実行を有効化しない。
+- merge、破壊的操作、本番操作、credential/admin、保護された評価資産のgateは明示的なOwner承認を維持する。GitHub actorだけを承認の証拠にしない。Ownerが明示したpolicyと実タスク検証なしに自動実行を有効化しない。
+- 通常開発は[専用Dev ContainerのCLIワーカー](docs/worker.md)を検証して移行する。ホストで受付・公開し、実装と独立検証には別々のcontainerを使う。実装用にGitHub書込・本番・配信・DB権限を渡さない。DinD・Docker socketのmountは禁止。旧Dispatcherのgrant・journal互換を新経路に持ち込まない。既存の未公開成果は保全する。
 
 ## Documentation
 

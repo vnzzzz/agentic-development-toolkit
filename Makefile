@@ -1,4 +1,5 @@
 BASE_IMAGE ?= mcr.microsoft.com/devcontainers/base:bookworm
+.DEFAULT_GOAL := validate
 
 GO_MODULE := src/agent-dev/dispatcher-go
 
@@ -19,9 +20,20 @@ SHELL_SCRIPTS := \
 	test/release-version-check.sh \
 	test/skills-evidence.sh
 
-.PHONY: validate test dispatcher-build dispatcher-check dispatcher-fmt dispatcher-race
+.PHONY: validate test worker-check worker-container-check dispatcher-build dispatcher-check dispatcher-fmt dispatcher-race
 
-validate: dispatcher-check
+worker-check:
+	python3 -B -m unittest discover -v -s test -p test_worker.py
+
+worker-container-check:
+	docker pull $(BASE_IMAGE)
+	WORKER_TEST_IMAGE=$(BASE_IMAGE) python3 -B -m unittest -v test.test_worker.ContainerTest
+
+ifeq ($(GITHUB_ACTIONS),true)
+validate: worker-container-check
+endif
+
+validate: worker-check dispatcher-check
 	jq -e . src/agent-dev/devcontainer-feature.json >/dev/null
 	bash -n $(SHELL_SCRIPTS)
 	shellcheck $(SHELL_SCRIPTS)

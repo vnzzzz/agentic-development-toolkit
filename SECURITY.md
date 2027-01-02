@@ -15,6 +15,10 @@ Because `agent-dev` handles credentials, it is intended for use only with truste
 - Do not persist Installation Tokens to disk or credential stores.
 - Users must configure GitHub App permissions and installation repository scope with least privilege.
 
+## Host worker pilot
+
+The [worker](docs/worker.md) trusts the host, Docker daemon, pinned image, baseline code and requesting Owner. Use a private state directory outside every checkout. Only the host gets the single-repository GitHub App installation token. Never expose the host home, Docker socket, production or delivery credentials, or database access to either container. Use an internal network with a separately managed egress allowlist for the implementation container. It can read its Claude credential. Do not run untrusted code. The verification container gets no service credentials, session or network. Review downstream workflows before enabling publication. Keep the App out of main bypass lists and require independent CI and Owner acceptance.
+
 ## Credential storage
 
 Authentication state for Claude Code, Codex, and the human GitHub CLI is isolated in per-Dev-Container named volumes.

@@ -30,6 +30,8 @@ See [GitHub App authentication for agents](docs/github-agent-identity.md) for co
 
 ## Optional delegated development
 
+The [Claude CLI worker pilot](docs/worker.md) runs on a trusted host with a dedicated Dev Container image. It is opt-in and independent of the Feature and Dispatcher.
+
 The Dispatcher is an optional workflow for bounded, locally authorized agent tasks. Installing the Feature does not enable delegation or start a daemon. For routine managed use, start with [reusable project setup and authorization](docs/dispatcher-lifecycle.md#reusable-project-setup-and-authorization) and optional automatic startup. The [operations guide](docs/dispatcher-lifecycle.md) also covers manual sessions and recovery; see the [Dispatcher reference](docs/dispatcher-pilot.md) for policy and task/result formats.
 
 ## Documentation

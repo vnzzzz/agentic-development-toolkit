@@ -160,23 +160,29 @@ class Task:
                 and "pull_request" not in issue, "request changed or closed")
         require(not (self.root / "STOP").exists(), "stopped")
 
-    def git(self, *args):
-        return run(["git", "-c", "core.hooksPath=/dev/null", *args], self.repo)
+    def git(self, *args, cwd=None):
+        return run(["git", "-c", "core.hooksPath=/dev/null", *args], cwd or self.repo)
 
     def start(self):
         self.guard()
         require(not self.hub.head(self.branch) and not self.hub.prs(self.branch),
                 "branch or PR already exists")
-        self.dir.mkdir()
-        self.home.mkdir()
-        self.work.mkdir()
-        self.hub.remote("clone", "--no-checkout", "--no-tags", "--depth=1",
-                        "--branch=main", self.hub.url, str(self.repo))
-        self.git("read-tree", "HEAD")
-        self.git("checkout-index", "-a", f"--prefix={self.work}/")
-        self.record(request=self.comment["id"], body=self.comment["body"], policy=self.policy,
-                    repo=self.hub.repo, base=self.git("rev-parse", "HEAD").decode().strip(),
-                    session=str(uuid.uuid4()), attempt=0, phase="ready", parent=None)
+        # A failed fetch must not leave a half-created task blocking the next pass.
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+            stage = Path(tmp)
+            repo, work = stage / "trusted", stage / "work"
+            (stage / "session").mkdir()
+            work.mkdir()
+            self.hub.remote("clone", "--no-checkout", "--no-tags", "--depth=1",
+                            "--branch=main", self.hub.url, str(repo))
+            self.git("read-tree", "HEAD", cwd=repo)
+            self.git("checkout-index", "-a", f"--prefix={work}/", cwd=repo)
+            self.state = dict(request=self.comment["id"], body=self.comment["body"],
+                              repo=self.hub.repo, policy=self.policy, session=str(uuid.uuid4()),
+                              base=self.git("rev-parse", "HEAD", cwd=repo).decode().strip(),
+                              attempt=0, phase="ready", parent=None)
+            save(stage / "task.json", self.state)
+            stage.rename(self.dir)
 
     def candidate(self):
         # The worker never sees the real index, refs, hooks, config or remote.

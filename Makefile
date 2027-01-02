@@ -27,7 +27,7 @@ worker-check:
 
 worker-container-check:
 	docker pull $(BASE_IMAGE)
-	WORKER_TEST_IMAGE=$(BASE_IMAGE) python3 -B -m unittest -v test.test_worker.ContainerTest
+	WORKER_TEST_IMAGE=$(BASE_IMAGE) python3 -B -m unittest discover -v -s test -p test_worker.py -k ContainerTest
 
 ifeq ($(GITHUB_ACTIONS),true)
 validate: worker-container-check

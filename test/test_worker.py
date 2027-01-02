@@ -32,6 +32,8 @@ class LocalHub(worker.GitHub):
         self.open = True
 
     def remote(self, *args):
+        if "clone" in args and self.fault == "clone":
+            raise TimeoutError
         if "push" not in args:
             return super().remote(*args)
         self.pushes += 1
@@ -175,6 +177,14 @@ class WorkerTest(unittest.TestCase):
         self.hub.fault = None
         self.assertIn("not confirmed", self.tick())
         self.assertEqual((self.hub.pushes, self.hub.posts), (1, 0))
+
+    def test_clone_failure_recovers_without_owner_intervention(self):
+        self.hub.fault = "clone"
+        self.tick()
+        self.assertFalse((self.root / "1").exists())
+        self.hub.fault = None
+        self.assertIn("ci", self.tick())
+        self.assertEqual(len(self.calls), 1)
 
     def test_failed_notice_is_separate_and_reconciled(self):
         self.hub.comments.append(comment(2))
